@@ -24,7 +24,10 @@ app.commandLine.appendSwitch('force-ui-direction', 'ltr')
 const RTL_LOCALE = /^(ar|he|fa|ur|yi|dv|ps|sd|ug|ckb)\b/i
 
 const singleInstance = app.requestSingleInstanceLock()
-if (!singleInstance) app.quit()
+if (!singleInstance) {
+  process.stderr.write('Pilot is already running; the second instance was closed. Quit the running instance before starting another (or use it — it was brought to front).\n')
+  app.quit()
+}
 
 const startupAt = performance.now()
 let winRef: BrowserWindow | null = null

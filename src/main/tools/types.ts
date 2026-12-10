@@ -104,7 +104,9 @@ function valueIssues(path: string, v: unknown, p: SchemaProp): Issue[] {
   const types: string[] = p.type === undefined ? [] : Array.isArray(p.type) ? p.type : [p.type]
   if (types.length && !types.some((t) => typeMatches(v, t)))
     return at(`يجب أن يكون ${types.join('|')} لا ${kindOf(v)}، مثال: ${JSON.stringify(exampleValue(p))}`)
-  if (p.enum && !p.enum.includes(v))
+  const enumAliases: Record<string, string> = { in_progress: 'doing' }
+  const canonicalEnumValue = typeof v === 'string' && enumAliases[v] && p.enum?.includes(enumAliases[v]) ? enumAliases[v] : v
+  if (p.enum && !p.enum.includes(canonicalEnumValue))
     return at(`القيمة ${JSON.stringify(v)} غير مسموحة، المسموح: ${p.enum.map((e) => JSON.stringify(e)).join(' | ')}`)
   if (typeof v === 'number' || NUMERIC_STRING(v)) {
     const n = Number(v)
@@ -170,8 +172,11 @@ export function toolValidationError(tool: Pick<Tool, 'name' | 'schema'>, input: 
   ].join('\n')
 }
 
+const ENUM_ALIASES: Record<string, string> = { in_progress: 'doing' }
+
 function coerceValue(v: unknown, p: SchemaProp | undefined): unknown {
   if (!p || v === null || v === undefined) return v
+  if (typeof v === 'string' && ENUM_ALIASES[v] && p.enum?.includes(ENUM_ALIASES[v])) return ENUM_ALIASES[v]
   const types = p.type === undefined ? [] : Array.isArray(p.type) ? p.type : [p.type]
   if (NUMERIC_STRING(v) && (types.includes('number') || types.includes('integer'))) return Number(v)
   if (Array.isArray(v) && p.items) return v.map((el) => coerceValue(el, p.items))

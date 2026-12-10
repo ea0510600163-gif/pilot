@@ -1,4 +1,4 @@
-import { clipboard, desktopCapturer, nativeImage, screen } from 'electron'
+import { clipboard, desktopCapturer, nativeImage, screen, shell } from 'electron'
 import type {
   ComputerActionTrace,
   ComputerAgentStatus,
@@ -18,6 +18,7 @@ import { getSession } from '../agent/session'
 import { getWindow, send } from '../bus'
 import { log, redact } from '../logger'
 import { abortError, clip, sleep, uid } from '../util/index'
+import { externalUrlVerdict } from '../util/externalUrl'
 import { appQueryHint, launchApplication } from './appLaunch'
 import { floatingHud } from './floatingHud'
 import { actionUsesSystemCursor, virtualGlideMs } from './hudRules'
@@ -157,6 +158,8 @@ export interface ComputerStepInput {
   regions?: number[][]
   app_ref?: AppRef
   app?: string
+  url?: string
+  args?: string[]
   window_id?: number
   frame_id?: string
   strategy?: CuaStrategy
@@ -2065,7 +2068,28 @@ class DesktopController {
           if (iter > 0 && gapMs > 0) await sleep(gapMs, signal)
           this.assertControl(batchEpoch, signal)
           const isLastOverall = index === steps.length - 1 && iter === repeats - 1
+          const subKind = String(sub.action || '').trim().toLowerCase()
           try {
+            if (subKind === 'open_app' || subKind === 'open_url') {
+              let summary: string
+              if (subKind === 'open_url') {
+                const url = String(sub.url ?? '').trim()
+                if (!url) throw new Error('حدّد url: الرابط المطلوب فتحه.')
+                const verdict = externalUrlVerdict(url)
+                if (!verdict.ok) throw new Error(`${verdict.reason}: ${url}`)
+                await shell.openExternal(verdict.url)
+                summary = `فتح الرابط في المتصفح: ${url}`
+              } else {
+                const appName = String(sub.app ?? '').trim()
+                if (!appName) throw new Error('حدّد اسم البرنامج أو مساره في حقل app.')
+                const appArgs = Array.isArray(sub.args) ? sub.args.map(String) : []
+                const launched = await launchApplication(appName, appArgs, true, () => this.minimizeStudio())
+                if (!launched.ok) throw new Error(launched.message)
+                summary = launched.message
+              }
+              lastRes = { summary, shot: await this.capturedShot(false, isLastOverall) }
+              continue
+            }
             lastRes = await this.executeComputerAction(
               { ...sub, pose: sub.pose ?? input.pose, steps: undefined, fast: sub.fast ?? input.fast },
               signal,

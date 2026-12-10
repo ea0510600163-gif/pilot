@@ -156,11 +156,20 @@ export async function checkpoint(dir: string, message: string): Promise<GitOutco
     const missing = deny.filter((p) => !existing.has(p))
     if (missing.length) writeFileSync(giPath, base.replace(/\s*$/, '') + '\n' + missing.join('\n') + '\n')
   } catch {}
-  const add = await exec('git', ['add', '-A'], { cwd: dir, shell: sh })
-  if (add.code !== 0) return gitFailure('تعذّر إضافة الملفات', add)
-  const st = await exec('git', ['status', '--porcelain'], { cwd: dir, shell: sh })
-  if (st.code !== 0) return gitFailure('تعذّر قراءة الحالة', st)
-  if (!st.stdout.trim()) return { code: 0, text: 'لا تغييرات جديدة منذ آخر نقطة.' }
+  const statBefore = await exec('git', ['status', '--porcelain'], { cwd: dir, shell: sh })
+  if (statBefore.code !== 0) return gitFailure('تعذّر قراءة الحالة', statBefore)
+  const dirtyFiles = statBefore.stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => {
+    const rest = l.slice(3).trim()
+    return rest.includes(' -> ') ? rest.split(' -> ').pop()?.trim() ?? rest : rest.replace(/^"|"$/g, '')
+  }).filter((f) => f && f !== '.gitignore')
+  if (dirtyFiles.length) {
+    const add = await exec('git', ['add', '--', ...dirtyFiles], { cwd: dir, shell: sh })
+    if (add.code !== 0) return gitFailure('تعذّر إضافة الملفات', add)
+    const statAfter = await exec('git', ['status', '--porcelain'], { cwd: dir, shell: sh })
+    if (statAfter.code !== 0) return gitFailure('تعذّر قراءة الحالة', statAfter)
+    const remaining = statAfter.stdout.split(/\r?\n/).filter((l) => l.trim() && l[0] !== 'A' && l.slice(3).trim() !== '.gitignore')
+    if (remaining.length) return { code: 1, text: `لم تُنشأ نقطة استرجاع: بقيت ${remaining.length} ملفات معدّلة لم تُضَف — راجع git_status أولاً.` }
+  }
   const msg = commitMessageArgs(message)
   const r = await exec('git', [...GIT_ID, 'commit', '-q', ...msg.args], { cwd: dir, shell: sh })
   msg.cleanup?.()

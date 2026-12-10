@@ -53,6 +53,7 @@ function writeTextAtomic(p: string, data: string): void {
     rmSync(tmp, { force: true })
     writeFileSync(p, data)
   }
+  try { rememberRead('', p, statSync(p)) } catch {}
 }
 
 function globFragment(glob: string): string {
@@ -338,7 +339,7 @@ export const fileTools: Tool[] = [
       if (existed && !i.append && staleSinceRead(ctx.sessionId, p)) return fail(`write_file: ${STALE_GUIDANCE} (${p})`)
       mkdirSync(dirname(p), { recursive: true })
       const before = existed ? readForDiff(p) : ''
-      if (i.append) appendFileSync(p, content)
+      if (i.append) { appendFileSync(p, content); try { rememberRead(ctx.sessionId, p, statSync(p)) } catch {} }
       else writeTextAtomic(p, content)
       changed()
       const lines = content.split('\n').length
@@ -407,6 +408,7 @@ export const fileTools: Tool[] = [
       }
 
       writeTextAtomic(p, src)
+      try { rememberRead(ctx.sessionId, p, statSync(p)) } catch {}
       changed()
       const diff = makeDiff(p, 'modify', before, src)
       return ok(`عُدّل: ${p} (${totalCount} موضع)`, undefined, diff ?? undefined)
@@ -492,6 +494,7 @@ export const fileTools: Tool[] = [
         else {
           mkdirSync(dirname(s.p), { recursive: true })
           writeTextAtomic(s.p, s.next)
+          try { rememberRead(ctx.sessionId, s.p, statSync(s.p)) } catch {}
         }
       }
       changed()

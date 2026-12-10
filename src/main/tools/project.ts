@@ -63,7 +63,7 @@ export const projectTools: Tool[] = [
             type: 'object',
             properties: {
               text: { type: 'string', description: 'Task milestone description' },
-              status: { type: 'string', enum: ['pending', 'doing', 'done', 'blocked'] }
+              status: { type: 'string', enum: ['pending', 'doing', 'done', 'blocked'], description: 'One of pending/doing/done/blocked (in_progress is accepted as an alias for doing)' }
             },
             required: ['text', 'status'],
             additionalProperties: false
@@ -80,7 +80,8 @@ export const projectTools: Tool[] = [
       if (same)
         return fail('الخطة المُرسلة مطابقة للحالية بلا أي تغيير.')
       const prev = new Set<string>()
-      const items: TodoItem[] = (i.items as { text: string; status: TodoItem['status'] }[]).map((x, k) => ({ id: String(k + 1), text: x.text, status: x.status }))
+      const normalizeStatus = (s: string): TodoItem['status'] => (s === 'in_progress' ? 'doing' : s) as TodoItem['status']
+      const items: TodoItem[] = (i.items as { text: string; status: TodoItem['status'] }[]).map((x, k) => ({ id: String(k + 1), text: x.text, status: normalizeStatus(String(x.status)) }))
       const p = ctx.project()
       ctx.plan().filter((x) => x.status === 'done').forEach((x) => prev.add(x.text))
       if (p && !writeTodoFile(p.dir, items)) return fail('تعذّر حفظ TODO.md في مجلد المشروع — لم تُحدَّث الخطة.')
