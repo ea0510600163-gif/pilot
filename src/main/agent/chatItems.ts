@@ -26,22 +26,31 @@ export function toChatItems(msgs: Msg[]): ChatItem[] {
   const applyPlan = (rawItems: unknown) => {
     const list = Array.isArray(rawItems) ? (rawItems as { text: string; status: string }[]) : []
     const doingIdx = list.findIndex((x) => x.status === 'doing')
-    const nextKey = doingIdx >= 0 ? `t${doingIdx}` : curTask
-    const nextText = doingIdx >= 0 ? list[doingIdx].text : curTaskText
+    if (doingIdx < 0) {
+      if (curTask) items.push({ kind: 'task', id: `k${n++}`, text: curTaskText, status: 'done' })
+      curTask = undefined
+      curTaskText = ''
+      return
+    }
+    const nextKey = `t${doingIdx}`
+    const nextText = list[doingIdx].text
     if (curTask && nextKey !== curTask) {
       items.push({ kind: 'task', id: `k${n++}`, text: curTaskText, status: 'done' })
-      if (nextText) items.push({ kind: 'task', id: `k${n++}`, text: nextText, status: 'start' })
+      items.push({ kind: 'task', id: `k${n++}`, text: nextText, status: 'start' })
+    } else if (!curTask) {
+      items.push({ kind: 'task', id: `k${n++}`, text: nextText, status: 'start' })
     }
     curTask = nextKey
     curTaskText = nextText
   }
-  for (const m of msgs) {
+  for (let mi = 0; mi < msgs.length; mi++) {
+    const m = msgs[mi]
     if (m.role === 'user') {
       const text = m.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n').trim()
       const images = m.content.flatMap((b) => (b.type === 'image' ? [`data:${b.mediaType};base64,${b.data}`] : []))
       if (!text && !images.length) continue
       const origin = originOf(m)
-      if (origin === 'human') items.push({ kind: 'user', id: `u${n++}`, text: text.replace(/^\[توجيه من المستخدم[^\]]*\]\s*/, ''), images: images.length ? images : undefined, at: m.at })
+      if (origin === 'human') items.push({ kind: 'user', id: `u${n++}`, text: text.replace(/^\[توجيه من المستخدم[^\]]*\]\s*/, ''), images: images.length ? images : undefined, at: m.at, msg: mi })
       else if (origin === 'compaction') items.push({ kind: 'notice', id: `n${n++}`, level: 'info', text: 'جرى تلخيص الجزء القديم من المحادثة لتوفير السياق.', task: curTask, taskText: curTaskText })
       else items.push({ kind: 'notice', id: `n${n++}`, level: 'info', text, task: curTask, taskText: curTaskText })
     } else {
@@ -59,9 +68,17 @@ export function toChatItems(msgs: Msg[]): ChatItem[] {
           const r = results.get(b.id)
           items.push({ kind: 'tool', id: b.id, name: b.name, input: b.input, status: r ? (r.is_error ? 'error' : 'ok') : 'error', output: r?.content.slice(0, 6000) ?? 'لم تكتمل', task: curTask, taskText: curTaskText })
           if (b.name === 'todo_write') applyPlan((b.input as { items?: unknown } | undefined)?.items)
+          else if (b.name === 'progress') {
+            const inp = (b.input ?? {}) as { plan?: unknown; done?: unknown }
+            const plan = Array.isArray(inp.plan) ? inp.plan.map(String) : []
+            const doneSet = new Set(Array.isArray(inp.done) ? inp.done.map(Number) : [])
+            let doingAssigned = false
+            applyPlan(plan.map((text, idx) => ({ text, status: doneSet.has(idx) ? 'done' : !doingAssigned ? ((doingAssigned = true), 'doing') : 'pending' })))
+          }
         }
       }
     }
   }
+  if (curTask) items.push({ kind: 'task', id: `k${n++}`, text: curTaskText, status: 'done' })
   return items
 }

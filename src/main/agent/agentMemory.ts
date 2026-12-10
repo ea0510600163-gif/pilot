@@ -1,6 +1,6 @@
 interface AgentFileMemo {
   path: string
-  action: 'write' | 'edit'
+  action: 'write' | 'edit' | 'move' | 'delete'
   step: number
 }
 
@@ -65,10 +65,10 @@ export function setAgentGoal(mem: AgentMemory, goal: string, now = Date.now()): 
   mem.updatedAt = now
 }
 
-export function recordAgentFile(mem: AgentMemory, path: string, action: 'write' | 'edit', step: number, now = Date.now()): void {
+export function recordAgentFile(mem: AgentMemory, path: string, action: 'write' | 'edit' | 'move' | 'delete', step: number, now = Date.now()): void {
   const p = String(path ?? '').trim()
   if (!p) return
-  const idx = mem.files.findIndex((f) => f.path === p)
+  const idx = mem.files.findIndex((f) => f.path.toLowerCase() === p.toLowerCase())
   if (idx >= 0) {
     mem.files[idx] = { path: p, action, step }
     mem.files.push(mem.files.splice(idx, 1)[0])
@@ -87,7 +87,8 @@ export function agentMemorySection(mem: AgentMemory): string {
   }
   if (mem.files.length) {
     lines.push('ملفات مسجّلة في هذه المهمة:')
-    for (const f of mem.files) lines.push(`- ${f.path} (${f.action === 'write' ? 'كتابة/إنشاء' : 'تعديل'}، خطوة ${f.step})`)
+    const fileLabel: Record<AgentFileMemo['action'], string> = { write: 'كتابة/إنشاء', edit: 'تعديل', move: 'نقل إلى', delete: 'حذف' }
+    for (const f of mem.files) lines.push(`- ${f.path} (${fileLabel[f.action] ?? f.action}، خطوة ${f.step})`)
   } else {
     lines.push('لا ملفات مسجّلة بعد في هذه المهمة.')
   }
@@ -265,6 +266,7 @@ export function setApp(store: LongTermStore, name: string, target: string): void
   const k = String(name ?? '').trim().toLowerCase()
   const t = String(target ?? '').trim()
   if (!k || !t || k.length > 60) return
+  if (k in store.apps) delete store.apps[k]
   store.apps[k] = t
   const keys = Object.keys(store.apps)
   if (keys.length > APPS_CAP) for (const old of keys.slice(0, keys.length - APPS_CAP)) delete store.apps[old]
@@ -279,32 +281,34 @@ export function renderLongTerm(store: LongTermStore, budget = LONG_TERM_BUDGET):
   }
   const out: string[] = [head]
   let used = head.length
-  const push = (line: string): boolean => {
-    if (used + line.length + 1 > budget) return false
-    out.push(line)
-    used += line.length + 1
-    return true
+  const take = (lines: string[], cap: number): string[] => {
+    const kept: string[] = []
+    let size = 0
+    for (const line of lines) {
+      if (size + line.length + 1 > cap) break
+      kept.push(line)
+      size += line.length + 1
+    }
+    return kept
+  }
+  const pushBlock = (title: string, lines: string[], cap: number): void => {
+    if (!lines.length) return
+    const kept = take(lines, Math.max(0, Math.min(cap, budget - used - title.length - 1)))
+    if (!kept.length) return
+    out.push(title, ...kept)
+    used += title.length + 1 + kept.reduce((a, l) => a + l.length + 1, 0)
   }
   const label: Record<NoteKind, string> = { user: 'المستخدم', machine: 'الجهاز', lesson: 'درس' }
-  const pinned = store.notes.filter((n) => n.pinned).sort((a, b) => b.ts - a.ts)
-  const recent = store.notes.filter((n) => !n.pinned).sort((a, b) => b.ts - a.ts)
+  const noteLine = (n: Note) => `- [${n.id}|${label[n.kind]}] ${n.text}`
+  const pinned = store.notes.filter((n) => n.pinned).sort((a, b) => b.uses - a.uses || b.ts - a.ts)
+  const recentByTime = store.notes.filter((n) => !n.pinned).sort((a, b) => b.ts - a.ts)
+  const newest = recentByTime.slice(0, 5)
+  const rest = recentByTime.slice(5).sort((a, b) => b.uses - a.uses || b.ts - a.ts)
+  const recent = [...newest, ...rest]
 
-  if (pinned.length) {
-    push('## ثوابت (لا تُنسى)')
-    for (const n of pinned) if (!push(`- [${n.id}|${label[n.kind]}] ${n.text}`)) break
-  }
-  if (recent.length) {
-    push('## ملاحظات')
-    for (const n of recent) if (!push(`- [${n.id}|${label[n.kind]}] ${n.text}`)) break
-  }
-  const apps = Object.entries(store.apps).slice(-15)
-  if (apps.length) {
-    push('## تطبيقات تعرف مساراتها')
-    for (const [k, v] of apps) if (!push(`- ${k} → ${v}`)) break
-  }
-  if (store.journal.length) {
-    push('## آخر المهام المنجزة (الأحدث آخراً)')
-    for (const j of store.journal.slice(-6)) if (!push(`- ${day(j.ts)}: ${j.goal} → ${j.result || 'تم'}`)) break
-  }
+  pushBlock('## ثوابت (لا تُنسى)', pinned.map(noteLine), 1400)
+  pushBlock('## ملاحظات', recent.map(noteLine), 1400)
+  pushBlock('## تطبيقات تعرف مساراتها', Object.entries(store.apps).slice(-15).map(([k, v]) => `- ${k} → ${v}`), 350)
+  pushBlock('## آخر المهام المنجزة (الأحدث آخراً)', store.journal.slice(-6).map((j) => `- ${day(j.ts)}: ${j.goal} → ${j.result || 'تم'}`), 550)
   return out.join('\n')
 }

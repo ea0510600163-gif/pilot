@@ -54,13 +54,15 @@ export async function pushChat(chatId: string): Promise<boolean> {
   const db = await loadDb()
   const meta = db.get<CloudChatRow['data']['meta']>('sessions', chatId)
   if (!meta) return false
+  const owner = (meta as { userId?: unknown }).userId
+  if (typeof owner === 'string' && owner && owner !== uid) return false
   const messages = db.msgs(chatId)
   const body = {
     user_id: uid,
     chat_id: chatId,
     title: typeof meta.title === 'string' ? meta.title : '',
     updated_at: new Date(meta.updatedAt).toISOString(),
-    data: { meta, messages }
+    data: { meta: { ...meta, userId: uid }, messages }
   }
   const res = await rest('user_chats?on_conflict=user_id,chat_id', {
     method: 'POST',
@@ -103,14 +105,15 @@ export async function pullAccountChats(): Promise<{ applied: number; uploaded: n
     const local = db.get<{ updatedAt?: number }>('sessions', row.chat_id)
     const localMs = local && typeof local.updatedAt === 'number' ? local.updatedAt : null
     if (shouldApplyCloud(localMs, Date.parse(row.updated_at))) {
-      db.put('sessions', row.chat_id, row.data.meta)
+      db.put('sessions', row.chat_id, { ...row.data.meta, userId: uid })
       db.msgReplace(row.chat_id, row.data.messages)
       applied++
     }
   }
   let uploaded = 0
-  for (const meta of db.all<{ id: string }>('sessions')) {
+  for (const meta of db.all<{ id: string; userId?: unknown }>('sessions')) {
     if (cloudIds.has(meta.id)) continue
+    if (typeof meta.userId === 'string' && meta.userId && meta.userId !== uid) continue
     if (await pushChat(meta.id).catch(() => false)) uploaded++
   }
   log.info(`مزامنة الحساب: طُبّقت ${applied} محادثة سحابية ورُفعت ${uploaded} محلية`)

@@ -5,14 +5,15 @@ import type { Tool, ToolContext, ToolResult } from '../tools/types'
 import { abortable, errMsg, isAbort } from '../util/index'
 
 const BROWSER_TOOLS = new Set(['computer', 'progress', 'browser_screenshot', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_console', 'browser_resize', 'browser_eval', 'browser_audit', 'preview_open', 'preview_reload', 'preview_close', 'visual_check', 'web_open', 'browser_nav', 'browser_upload'])
-const NO_TIMEOUT_TOOLS = new Set(['run_command', 'read_process_output', 'send_process_input', 'stop_process', 'list_processes', 'spawn_agent', 'ask_user', 'publish_site'])
+const NO_TIMEOUT_TOOLS = new Set(['run_command', 'read_process_output', 'send_process_input', 'stop_process', 'list_processes', 'spawn_agent', 'send_message', 'ask_user', 'publish_site', 'exit_plan_mode', 'eval_workflow_snippet', 'wait_sessions'])
 
 function waitedTimeoutMs(waitMs: number): number {
   return Math.min(Math.max(waitMs, 5_000), 300_000) + 45_000
 }
 
-function toolTimeoutMs(name: string, input: Record<string, unknown>): number {
+function toolTimeoutMs(name: string, input: Record<string, unknown>, tool?: Tool): number {
   if (NO_TIMEOUT_TOOLS.has(name)) return 0
+  if (tool?.timeoutMs) return tool.timeoutMs
   if (name === 'computer') {
     const steps = Array.isArray(input.steps) ? input.steps.length : 0
     return input.action === 'batch' ? Math.min(600_000, 180_000 + steps * 8_000) : 180_000
@@ -31,7 +32,10 @@ function validate(tool: Tool, input: unknown): string | null {
 
 async function approve(tool: Tool, args: unknown, ctx: ToolContext): Promise<string | null> {
   return await gateTool({
-    permissionMode: ctx.settings().permissionMode,
+    permissionMode: ctx.permissionMode ? ctx.permissionMode() : ctx.settings().permissionMode,
+    autoApproveHighRisk: ctx.settings().autoApproveHighRisk === true,
+    allowedTools: ctx.settings().permissionAllowedTools ?? [],
+    disallowedTools: ctx.settings().permissionDisallowedTools ?? [],
     sessionId: ctx.sessionId,
     toolName: tool.name,
     args,
@@ -71,7 +75,7 @@ export async function executeTool(tool: Tool, input: unknown, ctx: ToolContext, 
     const denied = await approve(tool, args, ctx)
     if (denied) return { content: denied, isError: true }
     if (tool.phase) ctx.setPhase(tool.phase)
-    const timeout = toolTimeoutMs(tool.name, args as Record<string, unknown>)
+    const timeout = toolTimeoutMs(tool.name, args as Record<string, unknown>, tool)
     return await runTool(tool, args, { ...ctx, callId }, timeout)
   } catch (e) {
     if (isAbort(e)) return { content: 'أوقف المستخدم العملية.', isError: true }

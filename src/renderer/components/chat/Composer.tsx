@@ -1,12 +1,14 @@
-import { AlertTriangle, Check, ChevronLeft, FilePlus2, FileText, FolderOpen, FolderPlus, ImagePlus, LoaderCircle, Plug, Plus, RotateCcw, Search, SendHorizontal, Settings2, Sparkles, Square, TerminalSquare, Upload, WandSparkles, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronLeft, FilePlus2, FileText, FolderOpen, FolderPlus, ImagePlus, ListChecks, LoaderCircle, Mic, Plug, Plus, RotateCcw, Search, SendHorizontal, Settings2, Sparkles, Square, Target, TerminalSquare, Upload, WandSparkles, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { IntegrationId, Lang, Phase, PickedFile, PickedFolder, SkillInfo } from '@shared/types'
 import { PLATFORMS, isConnectorEnabled } from '@shared/integrations'
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, validateImages } from '@shared/images'
 import PlanCard from '@/components/PlanCard'
 import ProjectPicker from '@/components/ProjectPicker'
+import { applyPermissionMode } from '@/components/PermissionPicker'
 import { useStore } from '@/lib/store'
-import { formatSkillBlock } from '@/lib/skillBlock'
+import { buildComposerMessage, readImageFile, type ComposerImage } from '@/lib/composerSubmit'
+import { formatDictationTime, useDictation, type DictationError } from '@/lib/useDictation'
 import { skillLabel, skillDesc } from '@/lib/skillDisplay'
 import { skillInitial, skillTone } from '@/lib/skillTone'
 import { PlatformIcon, platformAccent } from '@/lib/platforms'
@@ -47,11 +49,7 @@ const isAllowedImage = (mediaType: string): boolean =>
 
 const MAX_IMAGE_MB = MAX_IMAGE_BYTES / (1024 * 1024)
 
-interface PendingImage {
-  mediaType: string
-  data: string
-  url: string
-}
+type PendingImage = ComposerImage
 
 interface SlashCommand {
   id: string
@@ -60,7 +58,7 @@ interface SlashCommand {
   run: () => void
 }
 
-export default function Composer({ sessionId }: { sessionId: string | null }) {
+export default function Composer({ sessionId, wide = false }: { sessionId: string | null; wide?: boolean }) {
   const { lang } = useLang()
   const running = useStore((s) => s.running)
   const anyRunning = useStore((s) => s.running || s.sessions.some((x) => x.running))
@@ -101,6 +99,24 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
   const [slash, setSlash] = useState<string | null>(null)
   const [slashActive, setSlashActive] = useState(0)
   const [usageOpen, setUsageOpen] = useState(false)
+
+  const dictationErrorText = (code: DictationError): string =>
+    code === 'unsupported'
+      ? L(lang, 'الإملاء الصوتي غير متاح في هذا الإصدار من التطبيق', 'Voice dictation is not available in this app build')
+      : code === 'denied'
+        ? L(lang, 'رُفض إذن الميكروفون — اسمح بالوصول إلى الميكروفون ثم حاول مجددًا', 'Microphone permission denied — allow microphone access and try again')
+        : L(lang, 'تعذّر الإملاء الصوتي الآن — حاول مجددًا أو اكتب النص', 'Voice dictation failed — try again or type instead')
+  const dictation = useDictation({
+    lang,
+    onText: (spoken) => {
+      setText((cur) => {
+        const joined = cur && !cur.endsWith(' ') && !cur.endsWith('\n') ? `${cur} ${spoken}` : `${cur}${spoken}`
+        saveDraft(sessionRef.current, joined)
+        return joined
+      })
+    },
+    onError: (code) => notify(dictationErrorText(code), 'error')
+  })
 
   const readingRef = useRef(0)
   const submitting = useRef(false)
@@ -184,6 +200,7 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
   }
 
   useEffect(() => {
+    dictation.cancel()
     setText(loadDraft(sessionId))
     setImages([])
     setPickedFiles([])
@@ -246,13 +263,8 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
           notify(L(lang, `«${f.name}» أكبر من ${MAX_IMAGE_MB}MB — لم تُرفق`, `“${f.name}” exceeds ${MAX_IMAGE_MB}MB — not attached`), 'warn')
           continue
         }
-        const data = await new Promise<string>((res) => {
-          const r = new FileReader()
-          r.onload = () => res(String(r.result).split(',')[1] ?? '')
-          r.onerror = () => res('')
-          r.readAsDataURL(f)
-        })
-        if (data) next.push({ mediaType: f.type, data, url: `data:${f.type};base64,${data}` })
+        const image = await readImageFile(f)
+        if (image) next.push(image)
       }
       if (next.length && pickedSession === sessionRef.current) setImages((cur) => [...cur, ...next].slice(0, 6))
     } finally {
@@ -334,45 +346,25 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
   const canSubmit = !noModel && !!sessionId && reading === 0 && (!!text.trim() || hasAttachments)
 
   const submit = async () => {
-    if (submitting.current || !canSubmit) return
+    if (submitting.current) return
+    const spoken = dictation.recording ? dictation.peekFinalText() : ''
+    const mergedText = spoken
+      ? text && !text.endsWith(' ') && !text.endsWith('\n')
+        ? `${text} ${spoken}`
+        : `${text}${spoken}`
+      : text
+    if (noModel || !sessionId || reading !== 0) return
+    if (!mergedText.trim() && !hasAttachments) return
     submitting.current = true
-    const parts: string[] = []
-    if (activeSkill) {
-      parts.push(formatSkillBlock(activeSkill.label, activeSkill.id, activeSkill.content, lang))
-    }
-    if (pickedFolder) {
-      parts.push(
-        lang === 'ar'
-          ? `[المجلد المرفق: ${pickedFolder.path}]\nمحتويات المجلد: ${pickedFolder.entries.join(', ') || '(فارغ)'}`
-          : `[Attached folder: ${pickedFolder.path}]\nFolder contents: ${pickedFolder.entries.join(', ') || '(empty)'}`
-      )
-    }
-    for (const f of pickedFiles) {
-      parts.push(
-        f.preview
-          ? lang === 'ar'
-            ? `[الملف المرفق: ${f.path} (${f.size}B)]\n\`\`\`\n${f.preview}\n\`\`\``
-            : `[Attached file: ${f.path} (${f.size}B)]\n\`\`\`\n${f.preview}\n\`\`\``
-          : lang === 'ar'
-            ? `[الملف المرفق: ${f.path} (${f.size}B)]`
-            : `[Attached file: ${f.path} (${f.size}B)]`
-      )
-    }
-    if (text.trim()) {
-      parts.push(text.trim())
-    } else if (activeSkill) {
-      parts.push(
-        activeSkill.id === 'skill-creator'
-          ? 'Help me design and create a new professional skill (English only) and save it with skill_save.'
-          : lang === 'ar'
-            ? `نفّذ المطلوب وفق مهارة «${activeSkill.label}».`
-            : `Carry out the task following the skill “${activeSkill.label}”.`
-      )
-    } else if (pickedFolder || pickedFiles.length) {
-      parts.push(lang === 'ar' ? 'افحص المرفقات وابدأ العمل عليها.' : 'Inspect the attachments and start working on them.')
-    }
+    if (dictation.recording) dictation.stop()
+    const finalMessage = buildComposerMessage({
+      text: mergedText,
+      skill: activeSkill,
+      folder: pickedFolder,
+      files: pickedFiles,
+      lang
+    })
 
-    const finalMessage = parts.join('\n\n')
     const payload = images.map((im) => ({ mediaType: im.mediaType, data: im.data }))
     const target = sessionId
     try {
@@ -597,7 +589,11 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
           className={`block max-h-[200px] w-full resize-none bg-transparent pb-1 pt-0.5 outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:bg-bg/40 disabled:opacity-45 ${text ? '' : lang === 'ar' ? 'text-right' : 'text-left'}`}
         />
 
-        <div className="flex items-center gap-2 pt-1.5">
+        {dictation.recording && dictation.interim && (
+          <div className="dictation-interim" aria-live="polite">{dictation.interim}</div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1.5">
           <input
             ref={fileRef}
             type="file"
@@ -698,6 +694,41 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
                       <span className="badge !h-4 !px-1.5 !text-[9.5px]" data-tone="sky">{enabledCount}/{connected.length}</span>
                       <ChevronLeft size={13} className="shrink-0 text-faint" />
                     </button>
+
+                    {wide && (
+                      <>
+                        <div className="composer-menu-sep" />
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="composer-menu-item"
+                          onClick={() => {
+                            closeMenu()
+                            if (!text.trim()) updateText(L(lang, 'الهدف: ', 'Goal: '))
+                            ta.current?.focus()
+                          }}
+                        >
+                          <span className="composer-menu-icon"><Target size={12} /></span>
+                          <span className="min-w-0 flex-1 truncate">{L(lang, 'هدف', 'Goal')}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="composer-menu-item"
+                          onClick={() => {
+                            closeMenu()
+                            void applyPermissionMode('plan').then((ok) => {
+                              if (ok) notify(L(lang, 'فُعّل وضع الخطة: فحص وعرض خطة دون تنفيذ', 'Plan mode on: inspect and present a plan without executing'), 'info')
+                            })
+                          }}
+                        >
+                          <span className="composer-menu-icon"><ListChecks size={12} /></span>
+                          <span className="min-w-0 flex-1 truncate">{L(lang, 'خطة', 'Plan')}</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 ) : menuView === 'skills' ? (
                   <div className="space-y-1">
@@ -841,6 +872,32 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
             }</span>
           </span>
           <span className="flex-1" />
+          {dictation.recording ? (
+            <div className="dictation-cluster" role="status" aria-label={L(lang, 'التسجيل الصوتي جارٍ', 'Recording')}>
+              <button type="button" className="dictation-icon-btn" onClick={() => dictation.cancel()} aria-label={L(lang, 'إلغاء الإملاء', 'Cancel dictation')} title={L(lang, 'إلغاء الإملاء', 'Cancel dictation')}>
+                <X size={14} />
+              </button>
+              <Mic size={14} className="shrink-0 text-coral" aria-hidden />
+              <span className="dictation-wave" aria-hidden>
+                <i /><i /><i /><i /><i /><i /><i />
+              </span>
+              <span className="dictation-time num" dir="ltr">{formatDictationTime(dictation.seconds)}</span>
+              <button type="button" className="dictation-stop-btn" onClick={() => dictation.stop()} aria-label={L(lang, 'إيقاف الإملاء وإدخال النص', 'Stop dictation and insert text')} title={L(lang, 'إيقاف الإملاء وإدخال النص', 'Stop dictation and insert text')}>
+                <Square size={10} fill="currentColor" />
+              </button>
+            </div>
+          ) : wide ? (
+            <button
+              type="button"
+              className="dictation-btn"
+              disabled={noModel || !sessionId}
+              onClick={() => dictation.start()}
+              aria-label={L(lang, 'إملاء صوتي', 'Dictate')}
+              title={L(lang, 'إملاء صوتي', 'Dictate')}
+            >
+              <Mic size={15} />
+            </button>
+          ) : null}
           {usage && usage.window > 0 && (
             <div ref={usageWrap} className="relative">
               <button
@@ -887,7 +944,7 @@ export default function Composer({ sessionId }: { sessionId: string | null }) {
           </button>
         </div>
       </div>
-      {mode === 'studio' && !hasMessages && <div className="composer-dock"><ProjectPicker /></div>}
+      {mode === 'studio' && (wide || !hasMessages) && <div className="composer-dock"><ProjectPicker /></div>}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { cpus, freemem, homedir, release, totalmem, userInfo } from 'os'
-import { buildFingerprint, cachedFingerprint, fingerprintText } from '../env/fingerprint'
+import { buildFingerprint, ensureFingerprint, fingerprintText } from '../env/fingerprint'
 import { APPS_PS_COMMAND, parseInstalledApps } from '../env/installedApps'
 import { findFreePort } from '../ports'
 import { runShell } from './psScript'
@@ -29,7 +29,7 @@ export const systemTools: Tool[] = [
         case 'os':
           return ok(`OS: ${process.platform} ${release()} ${process.arch}\nCPU: ${cpus()[0]?.model} ×${cpus().length}\nRAM: ${(freemem() / 1e9).toFixed(1)}GB حرة من ${(totalmem() / 1e9).toFixed(1)}GB\nUser: ${userInfo().username}\nHome: ${homedir()}\nWorkspace: ${ctx.settings().workspaceRoot}`)
         case 'tools': {
-          const fp = i.refresh || !cachedFingerprint() ? await buildFingerprint() : cachedFingerprint()
+          const fp = i.refresh ? await buildFingerprint() : await ensureFingerprint(3600_000)
           return ok(fingerprintText(fp))
         }
         case 'ports':
@@ -46,6 +46,7 @@ export const systemTools: Tool[] = [
             .slice(0, MAX_ENV_ENTRIES)
             .map(([k, v]) => {
               if (k.toLowerCase() === 'path') return `PATH:\n  ${(v ?? '').split(process.platform === 'win32' ? ';' : ':').join('\n  ')}`
+              if (/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|COOKIE|CREDENTIAL|PRIVATE|CERT)/i.test(k)) return `${k}=••• (مخفي — يُقرأ مباشرة عند الحاجة عبر run_command)`
               return `${k}=${(v ?? '').slice(0, 400)}`
             })
           const note = all.length > MAX_ENV_ENTRIES ? `\n[... عُرض ${MAX_ENV_ENTRIES} مدخلاً من ${all.length} ...]` : ''
@@ -59,7 +60,7 @@ export const systemTools: Tool[] = [
   {
     name: 'free_port',
     parallel: true,
-    description: 'Allocate an available local TCP port (skips ports reserved by Pilot).',
+    description: 'Probe and return a currently-free TCP port (skips ports reserved by Pilot). The port is not reserved — another process may take it before your server binds.',
     schema: schema({ start: { type: 'number', description: 'Starting port number (default 3000)' } }),
     async run(i) {
       return ok(String(await findFreePort(Number(i.start) || 3000)))

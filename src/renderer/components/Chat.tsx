@@ -5,10 +5,13 @@ import { useStore } from '@/lib/store'
 import ModelPicker from '@/components/ModelPicker'
 import PermissionPicker from '@/components/PermissionPicker'
 import Composer from '@/components/chat/Composer'
+import StartComposer from '@/components/chat/StartComposer'
 import { MessageItem, PendingAgent, TurnBlock } from '@/components/chat/items'
 import { L, useLang } from '@/lib/i18n'
+import type { WorkspaceLayout } from '@/components/WorkspaceRail'
+import logoHeroUrl from '@/assets/logo-hero.png'
 
-export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: () => void }) {
+export default function Chat({ railOpen, onRail, layout }: { railOpen: boolean; onRail: () => void; layout: WorkspaceLayout }) {
   const { lang } = useLang()
   const items = useStore((s) => s.items)
   const running = useStore((s) => s.running)
@@ -16,6 +19,8 @@ export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: 
   const newSession = useStore((s) => s.newSession)
   const sessionId = useStore((s) => s.sessionId)
   const [away, setAway] = useState(false)
+  const [composerH, setComposerH] = useState(140)
+  const composerWrap = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const thread = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -91,8 +96,19 @@ export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: 
     toBottom()
   }, [items.length, toBottom])
 
+  useEffect(() => {
+    const el = composerWrap.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setComposerH(el.offsetHeight))
+    ro.observe(el)
+    setComposerH(el.offsetHeight)
+    return () => ro.disconnect()
+  }, [])
+
+  const heroEmpty = items.length === 0 && layout === 'chat'
+
   return (
-    <section className="chat-workspace">
+    <section className={heroEmpty ? 'chat-workspace chat-workspace--empty' : 'chat-workspace'}>
       <header className="chat-header">
         <button
           type="button"
@@ -108,7 +124,7 @@ export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: 
         <button
           type="button"
           className="new-chat me-2"
-          disabled={running}
+          disabled={running && mode === 'agent'}
           aria-label={mode === 'agent' ? L(lang, 'شات وكيل جديد', 'New agent chat') : L(lang, 'محادثة جديدة', 'New chat')}
           title={mode === 'agent' ? L(lang, 'شات وكيل جديد', 'New agent chat') : L(lang, 'محادثة جديدة', 'New chat')}
           onClick={() => void newSession().catch(() => useStore.getState().notify(L(lang, 'تعذّر فتح المحادثة', 'Could not open the conversation'), 'error'))}
@@ -116,10 +132,12 @@ export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: 
           <MessageSquarePlus size={14} />
         </button>
         <span className="flex-1" />
-        <div className="flex items-center gap-2">
-          <PermissionPicker />
-          <ModelPicker />
-        </div>
+        {!heroEmpty && (
+          <div className="flex items-center gap-2">
+            <PermissionPicker />
+            <ModelPicker />
+          </div>
+        )}
       </header>
       <div
         ref={box}
@@ -148,7 +166,14 @@ export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: 
             {pending && <PendingAgent />}
           </div>
         )}
-        {items.length === 0 && (
+        {items.length === 0 && heroEmpty && (
+          <div className="chat-empty">
+            <div className="chat-empty-hero">
+              <img src={logoHeroUrl} width={160} height={160} className="chat-empty-logo" alt="" draggable={false} />
+            </div>
+          </div>
+        )}
+        {items.length === 0 && !heroEmpty && (
           <div className="chat-empty">
             <div className="chat-empty-mark ai-ring"><Layers3 size={26} strokeWidth={1.2} /></div>
           </div>
@@ -157,6 +182,7 @@ export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: 
       {away && (
         <button
           className="back-to-latest"
+          style={{ bottom: composerH + 10 }}
           onClick={() => {
             stick.current = true
             setAway(false)
@@ -166,7 +192,9 @@ export default function Chat({ railOpen, onRail }: { railOpen: boolean; onRail: 
           <ArrowDown size={14} />{L(lang, 'العودة إلى آخر رسالة', 'Back to latest message')}
         </button>
       )}
-      <Composer sessionId={sessionId} />
+      <div ref={composerWrap}>
+        {heroEmpty ? <StartComposer sessionId={sessionId} /> : <Composer sessionId={sessionId} wide={layout === 'chat'} />}
+      </div>
     </section>
   )
 }

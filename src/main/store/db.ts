@@ -10,6 +10,7 @@ export interface Db {
   del(coll: string, id: string): void
   all<T>(coll: string): T[]
   msgs<T>(sessionId: string): T[]
+  msgCount(sessionId: string): number
   msgAppend(sessionId: string, items: unknown[]): void
   msgReplace(sessionId: string, items: unknown[]): void
   msgDelete(sessionId: string): void
@@ -77,6 +78,10 @@ class SqliteDb implements Db {
       }
     }
     return out
+  }
+  msgCount(sid: string) {
+    const r = this.stmt('SELECT COUNT(*) AS n FROM messages WHERE session_id=?').get(sid) as { n: number }
+    return r.n
   }
   msgAppend(sid: string, items: unknown[]) {
     if (!items.length) return
@@ -180,6 +185,9 @@ class JsonDb implements Db {
   }
   msgs<T>(sid: string) {
     return structuredClone(this.data.msgs[sid] ?? []) as T[]
+  }
+  msgCount(sid: string) {
+    return (this.data.msgs[sid] ?? []).length
   }
   msgAppend(sid: string, items: unknown[]) {
     ;(this.data.msgs[sid] ??= []).push(...structuredClone(items))

@@ -9,7 +9,6 @@ export interface Fingerprint {
   cpu: string
   ramGB: number
   tools: Record<string, string | null>
-  packageManager: string
 }
 
 const PROBES: [string, string, string[]][] = [
@@ -46,8 +45,7 @@ export async function buildFingerprint(): Promise<Fingerprint> {
     arch: arch(),
     cpu: `${cpus()[0]?.model ?? 'cpu'} ×${cpus().length}`,
     ramGB: Math.round(totalmem() / 1024 ** 3),
-    tools,
-    packageManager: tools.pnpm ? 'pnpm' : tools.npm ? 'npm' : tools.yarn ? 'yarn' : 'none'
+    tools
   }
   db().put('kv', 'fingerprint', fp)
   return fp

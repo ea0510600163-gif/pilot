@@ -1,4 +1,5 @@
-import { closeSync, existsSync, openSync, readSync, statSync, readdirSync } from 'fs'
+import { closeSync, createReadStream, existsSync, openSync, readSync, statSync, readdirSync } from 'fs'
+import { createHash } from 'crypto'
 import { basename, dirname, extname } from 'path'
 import { resolvePath } from '../util/index'
 import { IMAGE_EXT, imageDimensions } from './imageMeta'
@@ -15,7 +16,9 @@ export const verifyTools: Tool[] = [
       {
         path: { type: 'string', description: 'Absolute path, or a path relative to the current project/workspace' },
         expect_width: { type: 'number', description: 'Optional required image width in pixels (e.g. 1024)' },
-        expect_height: { type: 'number', description: 'Optional required image height in pixels (e.g. 1024)' }
+        expect_height: { type: 'number', description: 'Optional required image height in pixels (e.g. 1024)' },
+        expect_size: { type: 'number', description: 'Optional required exact file size in bytes' },
+        expect_sha256: { type: 'string', description: 'Optional expected SHA-256 hex digest of the file bytes; mismatch is an explicit failure with the actual digest' }
       },
       ['path']
     ),
@@ -38,6 +41,7 @@ export const verifyTools: Tool[] = [
         )
       }
       const st = statSync(abs)
+      if (!st.isFile()) return fail(`ليس ملفاً (إنه ${st.isDirectory() ? 'مجلد' : 'عنصر آخر'}): ${abs}`)
       const ext = extname(abs).toLowerCase()
       const lines = [
         `الملف موجود: ${abs}`,
@@ -45,28 +49,49 @@ export const verifyTools: Tool[] = [
         `الحجم: ${st.size} بايت (${(st.size / 1024).toFixed(1)} ك.ب)`,
         `آخر تعديل: ${new Date(st.mtimeMs).toLocaleString('ar')}`
       ]
+      if (i.expect_size != null) {
+        const wantSize = Number(i.expect_size)
+        if (st.size !== wantSize) return fail(lines.join('\n') + `\n❌ الحجم لا يطابق المطلوب (${wantSize} بايت، الموجود ${st.size}).`)
+        lines.push('✅ الحجم مطابق للمطلوب.')
+      }
+      if (i.expect_sha256) {
+        const hash = createHash('sha256')
+        await new Promise<void>((resolve, reject) => {
+          const rs = createReadStream(abs)
+          rs.on('data', (c) => hash.update(c as Buffer))
+          rs.on('end', resolve)
+          rs.on('error', reject)
+        })
+        const actual = hash.digest('hex')
+        lines.push(`SHA-256: ${actual}`)
+        const want = String(i.expect_sha256).trim().toLowerCase()
+        if (actual !== want) return fail(lines.join('\n') + `\n❌ البصمة لا تطابق المطلوب (${want}).`)
+        lines.push('✅ البصمة مطابقة للمطلوب.')
+      }
       if (IMAGE_EXT.has(ext)) {
         try {
           const fd = openSync(abs, 'r')
           let head: Buffer
           try {
-            head = Buffer.alloc(65536)
+            head = Buffer.alloc(1048576)
             head = head.subarray(0, readSync(fd, head, 0, head.length, 0))
           } finally {
             closeSync(fd)
           }
           const dim = imageDimensions(head)
+          const ew = i.expect_width != null ? Number(i.expect_width) : null
+          const eh = i.expect_height != null ? Number(i.expect_height) : null
           if (dim) {
             lines.push(`الأبعاد: ${dim.w}×${dim.h} (${dim.type})`)
-            const ew = i.expect_width ? Number(i.expect_width) : null
-            const eh = i.expect_height ? Number(i.expect_height) : null
-            if ((ew && dim.w !== ew) || (eh && dim.h !== eh)) {
+            if ((ew != null && dim.w !== ew) || (eh != null && dim.h !== eh)) {
               return fail(
                 lines.join('\n') +
                   `\n❌ الأبعاد لا تطابق المطلوب (المطلوب ${ew ?? '—'}×${eh ?? '—'}، الموجود ${dim.w}×${dim.h}).`
               )
             }
-            lines.push('✅ الأبعاد مطابقة للمطلوب.')
+            if (ew != null || eh != null) lines.push('✅ الأبعاد مطابقة للمطلوب.')
+          } else if (ew != null || eh != null) {
+            return fail(lines.join('\n') + `\n❌ تعذّر التحقق من الأبعاد المطلوبة (${ew ?? '—'}×${eh ?? '—'}): لم تُقرأ أبعاد الصورة من الترويسة (ملف تالف أو صيغة غير مدعومة).`)
           } else {
             lines.push('تعذّرت قراءة أبعاد الصورة من الترويسة (قد تكون مقطوعة أو بصيغة فرعية غير مدعومة).')
           }

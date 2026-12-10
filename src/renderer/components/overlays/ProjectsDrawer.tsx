@@ -1,5 +1,6 @@
-import { FolderOpen, MessageSquarePlus, Plus, RotateCcw, Search, Trash2 } from 'lucide-react'
+import { FolderOpen, MessageSquarePlus, Pin, Plus, RotateCcw, Search, Trash2, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import type { ProjectInfo } from '@shared/types'
 import { useStore } from '@/lib/store'
 import { useLang } from '@/lib/i18n'
 import { confirmAction } from '@/components/ConfirmDialog'
@@ -18,12 +19,16 @@ export default function ProjectsDrawer() {
   const { lang } = useLang()
   const [msg, setMsg] = useState('')
   const [q, setQ] = useState('')
+  const [removedList, setRemovedList] = useState<ProjectInfo[]>([])
+
+  const refreshRemoved = () => void window.nt.projects.removed().then(setRemovedList).catch(() => setRemovedList([]))
   const [loading, setLoading] = useState(() => projects.length === 0)
   const [busy, setBusy] = useState('')
   type Row = (typeof projects)[number]
 
   useEffect(() => {
     let alive = true
+    refreshRemoved()
     void refreshProjects().finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [refreshProjects])
@@ -57,7 +62,7 @@ export default function ProjectsDrawer() {
     void (async () => {
       const ok = await confirmAction({
         title: lang === 'ar' ? 'إزالة المشروع من البرنامج' : 'Remove project from the app',
-        message: lang === 'ar' ? `سيُزال «${p.name}» من البرنامج مع محادثاته. مجلده (${p.dir}) يبقى على الجهاز دون مساس.` : `"${p.name}" will be removed from the app along with its chats. Its folder (${p.dir}) stays on the device untouched.`,
+        message: lang === 'ar' ? `سيُزال «${p.name}» من قائمة المشاريع وتُؤرشف محادثاته. مجلده (${p.dir}) يبقى على الجهاز، ويمكن استعادته بإعادة استيراد المجلد نفسه.` : `"${p.name}" will leave the project list and its chats will be archived. Its folder (${p.dir}) stays on the device, and re-importing the same folder restores it.`,
         confirmLabel: lang === 'ar' ? 'إزالة من البرنامج' : 'Remove from app',
         tone: 'coral'
       })
@@ -65,8 +70,9 @@ export default function ProjectsDrawer() {
       setBusy(p.id)
       try {
         const res = await window.nt.projects.delete(p.id)
-        notify(res.sessions ? (lang === 'ar' ? `أُزيل المشروع من البرنامج، وأُزيلت معه ${res.sessions} محادثات` : `Project removed from the app, along with ${res.sessions} chats`) : (lang === 'ar' ? 'أُزيل المشروع من البرنامج' : 'Project removed from the app'), 'info')
+        notify(res.sessions ? (lang === 'ar' ? `أُزيل المشروع، وأُرشفت ${res.sessions} محادثات تابعة له` : `Project removed and ${res.sessions} of its chats archived`) : (lang === 'ar' ? 'أُزيل المشروع من البرنامج' : 'Project removed from the app'), 'info')
         await refreshProjects()
+        refreshRemoved()
       } catch (e) {
         notify(lang === 'ar' ? `تعذّر الحذف: ${errText(e)}` : `Could not delete: ${errText(e)}`, 'error')
       } finally {
@@ -78,8 +84,8 @@ export default function ProjectsDrawer() {
   const removeAll = () => {
     void (async () => {
       const ok = await confirmAction({
-        title: lang === 'ar' ? 'حذف كل المشاريع' : 'Delete all projects',
-        message: lang === 'ar' ? `سيُزال كل المشاريع (${projects.length}) من البرنامج مع محادثاتها. مجلداتها تبقى على الجهاز دون مساس.` : `All projects (${projects.length}) will be removed from the app along with their chats. Their folders stay on the device untouched.`,
+        title: lang === 'ar' ? 'إزالة كل المشاريع' : 'Remove all projects',
+        message: lang === 'ar' ? `ستُزال كل المشاريع (${projects.length}) من القائمة وتُؤرشف محادثاتها. مجلداتها تبقى على الجهاز، ويمكن استعادة أي مشروع بإعادة استيراد مجلده.` : `All projects (${projects.length}) will leave the list and their chats will be archived. Their folders stay on the device, and re-importing a folder restores its project.`,
         confirmLabel: lang === 'ar' ? 'إزالة الكل' : 'Remove all',
         tone: 'coral'
       })
@@ -87,9 +93,10 @@ export default function ProjectsDrawer() {
       setBusy('all')
       try {
         const res = await window.nt.projects.deleteAll()
-        notify(res.removed ? res.removed === 1 ? (lang === 'ar' ? 'حُذف مشروع واحد' : 'One project deleted') : (lang === 'ar' ? `حُذفت ${res.removed} مشاريع` : `${res.removed} projects deleted`) : (lang === 'ar' ? 'لا مشاريع محفوظة للحذف' : 'No saved projects to delete'), res.failed.length ? 'error' : 'info')
-        if (res.failed.length) setMsg(lang === 'ar' ? `تعذّر حذف ${res.failed.length}: ${res.failed.join(' | ')}` : `Could not delete ${res.failed.length}: ${res.failed.join(' | ')}`)
+        notify(res.removed ? res.removed === 1 ? (lang === 'ar' ? 'أُزيل مشروع واحد' : 'One project removed') : (lang === 'ar' ? `أُزيلت ${res.removed} مشاريع` : `${res.removed} projects removed`) : (lang === 'ar' ? 'لا مشاريع محفوظة للإزالة' : 'No saved projects to remove'), res.failed.length ? 'error' : 'info')
+        if (res.failed.length) setMsg(lang === 'ar' ? `تعذّر إزالة ${res.failed.length}: ${res.failed.join(' | ')}` : `Could not remove ${res.failed.length}: ${res.failed.join(' | ')}`)
         await refreshProjects()
+        refreshRemoved()
       } catch (e) {
         notify(lang === 'ar' ? `تعذّر الحذف: ${errText(e)}` : `Could not delete: ${errText(e)}`, 'error')
       } finally {
@@ -152,6 +159,7 @@ export default function ProjectsDrawer() {
                   <span className="mono mt-1.5 block truncate t-2xs text-faint">{p.dir}</span>
                 </button>
                 <div className="flex shrink-0 items-center gap-1">
+                  <button className="icon-btn" data-active={p.pinned || undefined} disabled={busy === p.id} title={p.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت في الأعلى' : 'Pin to top')} onClick={() => { setBusy(p.id); void window.nt.projects.setPinned(p.id, !p.pinned).then(() => refreshProjects()).catch((e) => notify(lang === 'ar' ? `تعذّر التثبيت: ${errText(e)}` : `Could not pin: ${errText(e)}`, 'error')).finally(() => setBusy('')) }}><Pin size={15} /></button>
                   <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'شات جديد على هذا المشروع' : 'New chat on this project'} onClick={() => void openNewChatFor(p.id)}><MessageSquarePlus size={15} /></button>
                   <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'فتح المجلد' : 'Open folder'} onClick={() => reveal(p)}><FolderOpen size={15} /></button>
                   <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'تراجع إلى آخر نقطة استرجاع' : 'Revert to the last restore point'} onClick={() => undo(p)}><RotateCcw size={15} /></button>
@@ -160,6 +168,46 @@ export default function ProjectsDrawer() {
               </li>
             ))}
           </ul>
+        )}
+        {removedList.length > 0 && (
+          <details className="mt-2">
+            <summary className="t-sm text-mute" style={{ cursor: 'pointer' }}>{lang === 'ar' ? `مشاريع مُزالة (${removedList.length})` : `Removed projects (${removedList.length})`}</summary>
+            <ul className="mt-2 space-y-2">
+              {removedList.map((p) => (
+                <li key={p.id} className="row-hover flex items-start gap-3 p-3.5">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-display t-base font-bold">{p.name}</span>
+                    <span className="mono mt-1 block truncate t-2xs text-faint">{p.dir}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1">
+                    <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'استعادة المشروع' : 'Restore project'} onClick={() => { setBusy(p.id); void window.nt.projects.restore(p.id).then(() => { refreshProjects(); refreshRemoved() }).catch((e) => notify(lang === 'ar' ? `تعذّرت الاستعادة: ${errText(e)}` : `Could not restore: ${errText(e)}`, 'error')).finally(() => setBusy('')) }}><Undo2 size={15} /></button>
+                    <button className="icon-btn hover:!text-coral" disabled={busy === p.id} title={lang === 'ar' ? 'حذف نهائي مع كل محادثاته' : 'Delete permanently with all its chats'} onClick={() => {
+                      void (async () => {
+                        const ok = await confirmAction({
+                          title: lang === 'ar' ? 'حذف نهائي للمشروع' : 'Delete project permanently',
+                          message: lang === 'ar' ? `سيُحذف «${p.name}» نهائياً مع كل محادثاته المؤرشفة. مجلده على الجهاز يبقى دون مساس، لكن السجل لا يُستعاد. لا يمكن التراجع.` : `"${p.name}" will be permanently deleted along with all its archived chats. Its folder stays on the device, but the record cannot be recovered.`,
+                          confirmLabel: lang === 'ar' ? 'حذف نهائي' : 'Delete permanently',
+                          tone: 'coral'
+                        })
+                        if (!ok) return
+                        setBusy(p.id)
+                        try {
+                          const res = await window.nt.projects.purge(p.id)
+                          notify(res.purged ? (lang === 'ar' ? 'حُذف المشروع نهائياً' : 'Project permanently deleted') : (lang === 'ar' ? 'تعذّر الحذف النهائي' : 'Permanent deletion failed'), res.purged ? 'info' : 'error')
+                          refreshRemoved()
+                          await refreshProjects()
+                        } catch (e) {
+                          notify(lang === 'ar' ? `تعذّر الحذف النهائي: ${errText(e)}` : `Could not delete permanently: ${errText(e)}`, 'error')
+                        } finally {
+                          setBusy('')
+                        }
+                      })()
+                    }}><Trash2 size={15} /></button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
         {msg && <p className="t-md text-jade">{msg}</p>}
       </div>

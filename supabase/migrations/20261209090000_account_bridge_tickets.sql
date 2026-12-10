@@ -30,7 +30,7 @@ begin
     raise exception 'verified_email_required' using errcode = '42501';
   end if;
   delete from public.account_bridge_tickets where user_id = v_user and (consumed_at is not null or expires_at < now() - interval '1 day');
-  v_token := encode(gen_random_bytes(32), 'hex');
+  v_token := encode(extensions.gen_random_bytes(32), 'hex');
   insert into public.account_bridge_tickets(token_hash, user_id, expires_at)
   values (encode(sha256(convert_to(v_token, 'utf8')), 'hex'), v_user, now() + interval '2 minutes');
   return v_token;

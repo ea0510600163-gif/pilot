@@ -3,6 +3,7 @@ import { ROBOT_POSES, type RobotPoseName } from '@shared/types'
 import { ROBOT_ACTION_POSE } from '@shared/robotPoseMap'
 import { externalUrlVerdict } from '../util/externalUrl'
 import { desktopController, type ComputerStepInput } from '../desktop/controller'
+import { writeTodoFile } from '../workspace/projects'
 import { sleep } from '../util/index'
 import { Tool, fail, ok, schema, type ToolContext } from './types'
 
@@ -19,7 +20,8 @@ export const computerTools: Tool[] = [
     description:
       'Operate the real Windows desktop. Results include a fresh screenshot (physical screen scaled to the ENVIRONMENT image size; red/cyan crosshair = the user physical system cursor, pink corner brackets = the robot hand tip, plus 100px rulers). The robot itself is the agent pointer: its tip glides to every target without moving the user system cursor; mouse_move moves only the robot; clicks/scrolls place the system cursor at the target for a few milliseconds only and restore the user cursor immediately after, without ever dragging it along; drags move the system cursor only during the drag itself and restore the user cursor right after release; if the user grabs their mouse mid-action, the agent yields instantly instead of fighting it; results say which cursor was used. ' +
       'Actions: screenshot, inspect_ui (list interactive UI Automation elements of the active window with role, bounds, enabled state, supported patterns invoke/setValue, current value, and a short-lived element_ref), invoke_element (activate via InvokePattern when supported, without moving the system cursor), set_value (assign a field value via ValuePattern when writable, without typing or Enter), wait_for (wait until an element exists/is enabled/disappears within timeout_ms), left/double/triple/right/middle click, repeat_click (same left click repeated N times with repeat_gap_ms), move_sequence/click_sequence (visit or click up to 24 path points sequentially in ONE call with a small gap between points), mouse_move, left_click_drag (straight or polyline via path:[[x,y],...] up to 12 points), left_mouse_down/up, type (Unicode text with optional clear and submit), key/hold_key, scroll, wait, cursor_position (system cursor position; does not move the hand), zoom (enlarged region crop plus a quantized color grid with a legend mapping each color code to its exact full-screen center coordinate — use it to click canvas swatches/palette colors precisely instead of re-zooming to estimate percentages), batch (up to 25 sequential steps in ONE call with a single final screenshot — strongly preferred for any predictable multi-step sequence such as open app, wait_for, click, type, key, instead of one tool call per step; per-step delay_ms waits before that step, repeat+repeat_gap_ms repeats a step, fast:true skips robot glide/settle waits between steps for macro speed; failures report the step index, repeat index, and how many steps completed), clipboard_read, clipboard_write, open_app (launch any Windows application by name/alias/path, e.g. Paint), open_url, focus_window, list_windows, minimize_studio, restore_studio. ' +
-      'target:"visible element label" resolves the element through Windows UI Automation; element_ref comes from the latest inspect_ui and is valid only for that scan and window; coordinate:[x,y] refers to the screenshot pixel space. Results report the execution method, whether the system cursor was used, what could be verified, and timing (find/exec/screenshot/total).',
+      'target:"visible element label" resolves the element through Windows UI Automation; element_ref comes from the latest inspect_ui and is valid only for that scan and window; coordinate:[x,y] refers to the screenshot pixel space. Results report the execution method, whether the system cursor was used, what could be verified, and timing (find/exec/screenshot/total). ' +
+      'App-scoped (ZCode Computer Use semantics): get_app_state binds one app/window via app_ref {name|bundle_id|pid|window_id} (a bare name is the Start-menu display name, never a window title), transparently launches an exactly-matched installed app when it is not running, and returns a state_id observation (full tree, delta against the last shown tree, or no_change) plus a frame_id raster for that window; element_index addresses the latest observation of the bound app; coordinates are pixels of the latest raster for that app and frames are validated before dispatch (a moved/resized/replaced window refuses with STALE_STATE and sends nothing). strategy auto (default) prefers accessibility patterns, then background PostMessage delivery, then foreground SendInput inside an activate-then-restore scope; strategy a11y forces element patterns and works on background apps; strategy event forces global foreground input and is refused with FOREGROUND_REQUIRED on a background window. perform_action runs an advertised element action (AXPress/AXToggle/AXSelect/AXExpand/AXShowMenu) through a pattern ladder; select_text selects a text_range or locates text with prefix/suffix/selection_type (ambiguous matches are refused, never first-hit); paste atomically swaps the clipboard, sends Ctrl+V, and restores the user clipboard; return_state compact|full appends the post-action state in the same call; request_access is a read-only readiness snapshot; stop_control releases desktop control for the session. Mutating results carry a delivery receipt (attempts with sent/not_sent/possibly_sent per path ax/post_message/foreground_send_input) and failures carry [code=... actionSent=... retry=...]: retry a non-idempotent action only when actionSent=false, otherwise observe first; CONTROLLER_BUSY is never retryable. list_apps lists live applications; list_windows accepts app_ref to scope one app.',
     schema: schema(
       {
         action: {
@@ -60,7 +62,14 @@ export const computerTools: Tool[] = [
             'focus_window',
             'list_windows',
             'minimize_studio',
-            'restore_studio'
+            'restore_studio',
+            'list_apps',
+            'get_app_state',
+            'perform_action',
+            'select_text',
+            'paste',
+            'request_access',
+            'stop_control'
           ],
           description: 'Desktop action to perform'
         },
@@ -155,8 +164,61 @@ export const computerTools: Tool[] = [
         },
         steps: {
           type: 'array',
-          items: { type: 'object' },
-          description: 'Optional sequence of desktop steps to execute in a single turn (for action="batch"). Each step may carry delay_ms (wait before it), repeat (1-20 executions), repeat_gap_ms (pause between repeats), fast (skip glide/settle waits)'
+          maxItems: 25,
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string' },
+              coordinate: { type: 'array', items: { type: 'number' }, maxItems: 2 },
+              start_coordinate: { type: 'array', items: { type: 'number' }, maxItems: 2 },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              start_x: { type: 'number' },
+              start_y: { type: 'number' },
+              target: { type: 'string' },
+              element_ref: { type: 'string' },
+              element_index: { type: 'number' },
+              element_action: { type: 'string' },
+              app_ref: { type: 'object' },
+              window_id: { type: 'number' },
+              frame_id: { type: 'string' },
+              strategy: { type: 'string', enum: ['auto', 'a11y', 'event'] },
+              return_state: { type: 'string', enum: ['compact', 'full', 'none'] },
+              modifiers: { type: 'string' },
+              format: { type: 'string', enum: ['text', 'md', 'html'] },
+              text_range: { type: 'array', items: { type: 'number' }, maxItems: 2 },
+              prefix: { type: 'string' },
+              suffix: { type: 'string' },
+              selection_type: { type: 'string', enum: ['text', 'cursor_before', 'cursor_after'] },
+              include_screenshot: { type: 'boolean' },
+              disable_diffing: { type: 'boolean' },
+              value: { type: 'string' },
+              condition: { type: 'string', enum: ['exists', 'enabled', 'gone'] },
+              timeout_ms: { type: 'number', minimum: 0, maximum: 60000 },
+              window: { type: 'string' },
+              text: { type: 'string' },
+              key: { type: 'string' },
+              direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+              amount: { type: 'number' },
+              duration: { type: 'number' },
+              submit: { type: 'boolean' },
+              clear: { type: 'boolean' },
+              from_zoom: { type: 'boolean' },
+              thought: { type: 'string' },
+              pose: poseProperty,
+              region: { type: 'array', items: { type: 'number' }, maxItems: 4 },
+              steps: { type: 'array', items: { type: 'object' } },
+              delay_ms: { type: 'number', minimum: 0, maximum: 60000 },
+              repeat: { type: 'number', minimum: 1, maximum: 20 },
+              repeat_gap_ms: { type: 'number', minimum: 0, maximum: 5000 },
+              fast: { type: 'boolean' },
+              path: { type: 'array', items: { type: 'array', items: { type: 'number' } }, maxItems: 24 },
+              regions: { type: 'array', items: { type: 'array', items: { type: 'number' } }, maxItems: 6 }
+            },
+            required: ['action'],
+            additionalProperties: false
+          },
+          description: 'Optional sequence of desktop steps to execute in a single turn (for action="batch", max 25 steps). Each step may carry delay_ms (wait before it), repeat (1-20 executions), repeat_gap_ms (pause between repeats), fast (skip glide/settle waits)'
         },
         delay_ms: {
           type: 'number',
@@ -213,6 +275,96 @@ export const computerTools: Tool[] = [
         minimize_studio: {
           type: 'boolean',
           description: 'Minimize Pilot into the floating desktop mini-HUD so the desktop is unobstructed (default: true)'
+        },
+        app_ref: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Windows Start-menu display name (not a window title)' },
+            bundle_id: { type: 'string', description: 'Executable path or exe name identifying the application' },
+            pid: { type: 'number', description: 'Live process id from list_apps' },
+            window_id: { type: 'number', description: 'Window handle (hwnd) from list_windows; binds one window' }
+          },
+          description: 'Binds an action/observation to one app/window. get_app_state transparently launches an installed app matched exactly by name when it is not running.'
+        },
+        window_id: {
+          type: 'number',
+          description: 'Window handle to bind (shortcut for app_ref.window_id)'
+        },
+        element_index: {
+          type: 'number',
+          description: 'Index into the latest get_app_state/inspect_ui observation of the bound app (or the most recent observation). Element indices are per-window and renumbered by each observation.'
+        },
+        element_action: {
+          type: 'string',
+          description: 'For perform_action: an action the element advertises in its actions list (AXPress, AXToggle, AXSelect, AXExpand, AXShowMenu, AXScroll) or press/invoke/toggle/select/expand/show_menu. Never guess an unlisted action.'
+        },
+        frame_id: {
+          type: 'string',
+          description: 'Frame id returned by get_app_state. Coordinates are integer pixels of that raster; omit it and the session latest raster for that app is bound internally. Element/window bounds are diagnostic global points, never coordinates.'
+        },
+        strategy: {
+          type: 'string',
+          enum: ['auto', 'a11y', 'event'],
+          description: 'Delivery strategy (default auto). auto prefers accessibility patterns, then background PostMessage delivery, then foreground SendInput (activating then restoring the previous foreground window). a11y forces element patterns/hit-test invoke and works on background apps. event forces global foreground input, requires the target window already frontmost, and is refused with FOREGROUND_REQUIRED otherwise; it never activates anything.'
+        },
+        return_state: {
+          type: 'string',
+          enum: ['compact', 'full', 'none'],
+          description: 'Return the app state in the same call (default none): compact returns the delta against the previous observation, full returns the whole tree.'
+        },
+        modifiers: {
+          type: 'string',
+          description: 'Plus-separated modifier chord held during a click/drag (e.g. "ctrl+shift"). Modifiers require foreground SendInput delivery.'
+        },
+        mouse_button: {
+          type: 'string',
+          enum: ['left', 'right', 'middle'],
+          description: 'Mouse button for click kinds via element/frame targets (default left).'
+        },
+        click_count: {
+          type: 'number',
+          description: 'Click count 1-3 for left_click via element/frame targets.'
+        },
+        format: {
+          type: 'string',
+          enum: ['text', 'md', 'html'],
+          description: 'For paste: clipboard payload format (default text). md requires the provided-paste path and is refused when unavailable.'
+        },
+        text_range: {
+          type: 'array',
+          items: { type: 'number' },
+          maxItems: 2,
+          description: 'For select_text: [start, length] into the element current value. Omit to select the whole value (or the text found via text+prefix/suffix).'
+        },
+        prefix: {
+          type: 'string',
+          description: 'For select_text: disambiguate repeated matches by the text immediately before the target.'
+        },
+        suffix: {
+          type: 'string',
+          description: 'For select_text: disambiguate repeated matches by the text immediately after the target.'
+        },
+        selection_type: {
+          type: 'string',
+          enum: ['text', 'cursor_before', 'cursor_after'],
+          description: 'For select_text with text: select the match, or collapse the selection to a cursor before/after it.'
+        },
+        include_screenshot: {
+          type: 'boolean',
+          description: 'For get_app_state: include the bound window raster (default true). A minimized window tree stays fully usable without pixels.'
+        },
+        disable_diffing: {
+          type: 'boolean',
+          description: 'For get_app_state/inspect_ui: force a full tree instead of a delta against the last shown observation.'
+        },
+        capabilities: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'For request_access: requested capability names (accessibility/input/keyboard/mouse/a11y, screen/screen_recording/screenshot/capture). Read-only status snapshot.'
+        },
+        reason: {
+          type: 'string',
+          description: 'For stop_control: why control is being stopped.'
         }
       },
       ['action']
@@ -222,6 +374,10 @@ export const computerTools: Tool[] = [
       if (conflict) return fail(conflict)
       await desktopController.waitWhilePaused(ctx.signal)
       const act = String(i.action)
+      const truncParts: string[] = []
+      if (Array.isArray(i.regions) && i.regions.length > 6) truncParts.push(`regions: عُرضت أول 6 مناطق من ${i.regions.length} (${i.regions.length - 6} أُسقطت)`)
+      if (Array.isArray(i.path) && i.path.length > 24) truncParts.push(`path: نُفّذت أول 24 نقطة من ${i.path.length} (${i.path.length - 24} أُسقطت)`)
+      const truncNote = truncParts.length ? `\n⚠ اقتطاع صامت مُصلَح الآن: ${truncParts.join('؛ ')}.` : ''
       if (['open_app', 'open_url', 'focus_window', 'list_windows', 'minimize_studio', 'restore_studio'].includes(act)) {
         return runAppAction(i, ctx, act)
       }
@@ -241,6 +397,33 @@ export const computerTools: Tool[] = [
             start_y: i.start_y != null ? Number(i.start_y) : undefined,
             target: i.target != null ? String(i.target) : undefined,
             element_ref: i.element_ref != null ? String(i.element_ref) : undefined,
+            element_index: i.element_index != null ? Number(i.element_index) : undefined,
+            element_action: i.element_action != null ? String(i.element_action) : undefined,
+            app_ref:
+              i.app_ref && typeof i.app_ref === 'object'
+                ? {
+                    ...(i.app_ref.name != null ? { name: String(i.app_ref.name) } : {}),
+                    ...(i.app_ref.bundle_id != null ? { bundle_id: String(i.app_ref.bundle_id) } : {}),
+                    ...(i.app_ref.pid != null ? { pid: Number(i.app_ref.pid) } : {}),
+                    ...(i.app_ref.window_id != null ? { window_id: Number(i.app_ref.window_id) } : {})
+                  }
+                : undefined,
+            window_id: i.window_id != null ? Number(i.window_id) : undefined,
+            frame_id: i.frame_id != null ? String(i.frame_id) : undefined,
+            strategy: i.strategy === 'a11y' || i.strategy === 'event' ? i.strategy : i.strategy === 'auto' ? 'auto' : undefined,
+            return_state: i.return_state === 'compact' || i.return_state === 'full' ? i.return_state : undefined,
+            modifiers: i.modifiers != null ? String(i.modifiers) : undefined,
+            mouse_button: i.mouse_button != null ? String(i.mouse_button) : undefined,
+            click_count: i.click_count != null ? Number(i.click_count) : undefined,
+            format: i.format != null ? String(i.format) : undefined,
+            text_range: Array.isArray(i.text_range) && i.text_range.length >= 2 ? [Number(i.text_range[0]), Number(i.text_range[1])] : undefined,
+            prefix: i.prefix != null ? String(i.prefix) : undefined,
+            suffix: i.suffix != null ? String(i.suffix) : undefined,
+            selection_type: i.selection_type === 'cursor_before' || i.selection_type === 'cursor_after' || i.selection_type === 'text' ? i.selection_type : undefined,
+            include_screenshot: i.include_screenshot != null ? !!i.include_screenshot : undefined,
+            disable_diffing: i.disable_diffing != null ? !!i.disable_diffing : undefined,
+            capabilities: Array.isArray(i.capabilities) ? i.capabilities.map(String) : undefined,
+            reason: i.reason != null ? String(i.reason) : undefined,
             value: i.value != null ? String(i.value) : undefined,
             condition: i.condition === 'enabled' || i.condition === 'gone' ? i.condition : i.condition === 'exists' ? 'exists' : undefined,
             timeout_ms: i.timeout_ms != null ? Number(i.timeout_ms) : undefined,
@@ -286,13 +469,15 @@ export const computerTools: Tool[] = [
           return ok(
             res.summary +
               takeoverNote +
+              truncNote +
               '\n(الشاشة لم تتغيّر عن اللقطة السابقة — لم تُرفق صورة جديدة، اعتمد على الصورة السابقة.)'
           )
         }
 
-        return ok(res.summary + takeoverNote, [{ mediaType: res.shot.mediaType, data: res.shot.data }])
+        return ok(res.summary + takeoverNote + truncNote, [{ mediaType: res.shot.mediaType, data: res.shot.data }])
       } catch (e) {
-        return fail(`تعذّر تنفيذ أمر سطح المكتب (${(e as Error).message}). خذ screenshot جديدة للتحقق من حالة الشاشة.`)
+        const timedOut = /مهلة|timeout/i.test((e as Error).message)
+        return fail(`تعذّر تنفيذ أمر سطح المكتب (${(e as Error).message}). خذ screenshot جديدة للتحقق من حالة الشاشة.\n[code=${timedOut ? 'UIA_TIMEOUT' : 'DESKTOP_ERROR'} actionSent=unknown retry=screenshot_first]`)
       }
     }
   },
@@ -300,7 +485,7 @@ export const computerTools: Tool[] = [
   {
     name: 'progress',
     description:
-      'Update the task checklist shown in the floating HUD: the plan step titles and which indexes are completed.',
+      'Update the task checklist shown in the floating HUD: the plan step titles and which indexes are completed. Writes the same plan store as todo_write (readable via todo_read), but unlike todo_write it creates no Git checkpoint — use todo_write for project milestones and progress for live desktop task checklists.',
     schema: schema(
       {
         plan: {
@@ -329,7 +514,7 @@ export const computerTools: Tool[] = [
       if (i.pose) desktopController.setPose(i.pose as RobotPoseName)
       desktopController.updatePlan(rawPlan, rawDone)
 
-      const doneSet = new Set(rawDone)
+      const doneSet = new Set(rawDone.filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < rawPlan.length))
       let doingAssigned = false
       const todoItems = rawPlan.map((text: string, idx: number) => {
         const isDone = doneSet.has(idx)
@@ -340,9 +525,11 @@ export const computerTools: Tool[] = [
             : ('pending' as const)
         return { id: String(idx + 1), text, status }
       })
+      const proj = ctx.project()
+      if (proj && !writeTodoFile(proj.dir, todoItems)) return fail('تعذّر حفظ TODO.md في مجلد المشروع — لم تُحدَّث الخطة.')
       ctx.setPlan(todoItems)
 
-      return ok(`حُدّثت خطة العمل (${rawDone.length}/${rawPlan.length} مكتمل).`)
+      return ok(`حُدّثت خطة العمل (${doneSet.size}/${rawPlan.length} مكتمل).`)
     }
   }
 ]
@@ -400,10 +587,11 @@ async function runAppAction(i: Record<string, any>, ctx: ToolContext, act: strin
           const res = await desktopController.focusWindow(q, !!i.maximize, minStudio)
           const shot = await desktopController.screenshot(true)
           if (!res.found) {
-            return ok(
-              `لم يُعثر على نافذة تطابق «${q}». استخدم list_windows لرؤية النوافذ المفتوحة أو open_app لتشغيل البرنامج.`,
-              [{ mediaType: shot.mediaType, data: shot.data }]
-            )
+            return {
+              content: `لم يُعثر على نافذة تطابق «${q}» — لم يُغيَّر التركيز. استخدم list_windows لرؤية النوافذ المفتوحة أو open_app لتشغيل البرنامج.`,
+              isError: true,
+              images: [{ mediaType: shot.mediaType, data: shot.data }]
+            }
           }
           if (!res.ok) {
             return fail(

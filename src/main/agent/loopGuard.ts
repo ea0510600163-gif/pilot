@@ -41,6 +41,7 @@ const WRITE_TOOL_LIMIT = 18
 const WRITE_TOOLS: ReadonlySet<string> = new Set([
   'write_file',
   'edit_file',
+  'apply_patch',
   'delete_path',
   'move_path',
   'make_dir',

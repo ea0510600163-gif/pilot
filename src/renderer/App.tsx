@@ -179,11 +179,12 @@ function AppContent() {
       const el = e.target instanceof HTMLElement ? e.target : null
       const editable = !!el?.closest('input, textarea, select, [contenteditable="true"]')
       if (e.key === 'Escape') { setPalette(false); return }
-      if (e.repeat || editable) return
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.key === 'p' || e.key === 'P')) {
         e.preventDefault()
         setPalette(true)
+        return
       }
+      if (e.repeat || editable) return
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
@@ -209,7 +210,7 @@ function AppContent() {
         <main className="studio-main">
           {railOpen && <WorkspaceRail onLayout={setLayout} />}
           <div ref={workspace} className="workspace-panels" data-layout={layout}>
-            <div style={{ width: chatW }} className="chat-column" hidden={layout === 'stage'}><Chat railOpen={railOpen} onRail={() => setRailOpen((v) => !v)} /></div>
+            <div style={{ width: chatW }} className="chat-column" hidden={layout === 'stage'}><Chat railOpen={railOpen} onRail={() => setRailOpen((v) => !v)} layout={layout} /></div>
             <div
               hidden={layout !== 'split' || compact}
               role="separator"

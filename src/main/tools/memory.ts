@@ -41,7 +41,7 @@ export const memoryTools: Tool[] = [
         const q = String(i.query ?? '').trim()
         if (!q) return fail('حدّد query: معرّف الملاحظة أو جزء مميّز من نصها.')
         const n = forgetNote(q)
-        return n ? ok(`حُذفت ${n} ملاحظة.`) : ok('لم تُطابق أي ملاحظة — استخدم list لرؤية المعرّفات.')
+        return n ? ok(`حُذفت ${n} ملاحظة.`) : fail('لم تُطابق أي ملاحظة — استخدم action="list" لرؤية المعرّفات ثم احذف بالمعرّف الدقيق (مثل n3).')
       }
       return fail(`إجراء غير معروف: ${act}`)
     }

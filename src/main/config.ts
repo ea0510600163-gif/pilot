@@ -25,6 +25,10 @@ export const DEFAULT_SETTINGS = (): Settings => ({
   defaultModel: null,
   fallbackModel: null,
   permissionMode: 'ask',
+  autoApproveHighRisk: false,
+  permissionAllowedTools: [],
+  permissionDisallowedTools: [],
+  autoArchiveDays: 0,
   persona: '',
   studioPrompt: '',
   agentPrompt: '',
@@ -34,6 +38,18 @@ export const DEFAULT_SETTINGS = (): Settings => ({
 
 const bounded = (value: unknown, fallback: number, min: number, max: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
+
+function toolList(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  const out: string[] = []
+  for (const x of v) {
+    if (typeof x !== 'string') continue
+    const t = x.trim()
+    if (t && !out.includes(t)) out.push(t)
+    if (out.length >= 200) break
+  }
+  return out
+}
 
 export function normalizeSettings(s: Settings): Settings {
   const d = DEFAULT_SETTINGS()
@@ -54,7 +70,11 @@ export function normalizeSettings(s: Settings): Settings {
     maxTotalStepsAcrossResumes: Math.floor(bounded(s.maxTotalStepsAcrossResumes, d.maxTotalStepsAcrossResumes, 1, 1_000_000)),
     defaultModel: ref(s.defaultModel),
     fallbackModel: ref(s.fallbackModel),
-    permissionMode: s.permissionMode === 'full' ? 'full' : 'ask',
+    permissionMode: (['plan', 'ask', 'edit', 'guarded', 'full'] as const).includes(s.permissionMode) ? s.permissionMode : 'ask',
+    autoApproveHighRisk: s.autoApproveHighRisk === true,
+    permissionAllowedTools: toolList(s.permissionAllowedTools),
+    permissionDisallowedTools: toolList(s.permissionDisallowedTools),
+    autoArchiveDays: Math.floor(bounded(s.autoArchiveDays, d.autoArchiveDays ?? 0, 0, 3650)),
     persona: text(s.persona, ''),
     studioPrompt: text(s.studioPrompt, ''),
     agentPrompt: text(s.agentPrompt, '')

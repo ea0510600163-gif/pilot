@@ -1,9 +1,10 @@
 import { spawn as cpSpawn, ChildProcess } from 'child_process'
 import { existsSync } from 'fs'
+import { StringDecoder } from 'string_decoder'
 import { send } from '../bus'
 import { stripAnsi, underDir } from '../util/index'
 import type { ProcInfo } from '@shared/types'
-import { buildShellPlan, decodeConsoleText } from './psScript'
+import { buildShellPlan } from './psScript'
 
 const MAX_BUF = 400_000
 
@@ -18,7 +19,7 @@ interface Proc {
   readPos: number
   exitCode: number | null
   running: boolean
-  write(data: string): void
+  write(data: string): boolean
   kill(): void
 }
 
@@ -55,7 +56,7 @@ class ProcessManager {
     const p: Proc = {
       id, name: name || `عملية ${this.counter}`, command, cwd, owner,
       buf: '', total: 0, readPos: 0, exitCode: null, running: true,
-      write: () => {}, kill: () => {}
+      write: () => false, kill: () => {}
     }
     const push = (d: string) => {
       p.buf += d
@@ -101,9 +102,12 @@ class ProcessManager {
       }
     }
     const proc = c!
-    const onData = (d: Buffer) => push(decodeConsoleText(d).replace(/\r?\n/g, '\r\n'))
-    proc.stdout?.on('data', onData)
-    proc.stderr?.on('data', onData)
+    const decOut = new StringDecoder('utf8')
+    const decErr = new StringDecoder('utf8')
+    const onOut = (d: Buffer) => push(decOut.write(d).replace(/\r?\n/g, '\r\n'))
+    const onErr = (d: Buffer) => push(decErr.write(d).replace(/\r?\n/g, '\r\n'))
+    proc.stdout?.on('data', onOut)
+    proc.stderr?.on('data', onErr)
     proc.on('error', (e) => { push(`\r\n[خطأ تشغيل: ${e.message}]\r\n`); done(-1) })
     let exitTimer: ReturnType<typeof setTimeout> | undefined
     proc.on('exit', (code) => {
@@ -113,7 +117,15 @@ class ProcessManager {
       if (exitTimer) clearTimeout(exitTimer)
       done(code)
     })
-    p.write = (d) => proc.stdin?.write(d)
+    p.write = (d) => {
+      try {
+        if (!proc.stdin?.writable) return false
+        proc.stdin.write(d)
+        return true
+      } catch {
+        return false
+      }
+    }
     p.kill = () => killTree(proc.pid ?? 0)
     this.procs.set(id, p)
     this.broadcast()
@@ -160,8 +172,9 @@ export const processes = new ProcessManager()
 
 export function detectUrls(text: string): string[] {
   const set = new Set<string>()
-  const re = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[[0-9a-f:.]+\]):(\d{2,5})[^\s'")\]]*/gi
+  const re = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[(?:[0-9a-f:.]+)\]|(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){1,3})[:/]\S*/gi
+  const clean = stripAnsi(text)
   let m: RegExpExecArray | null
-  while ((m = re.exec(stripAnsi(text)))) set.add(m[0].replace('0.0.0.0', 'localhost'))
+  while ((m = re.exec(clean))) set.add(m[0].replace(/['")\]]+$/, '').replace('0.0.0.0', 'localhost'))
   return [...set]
 }

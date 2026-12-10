@@ -16,7 +16,7 @@ function indexed(): Map<IntegrationId, Tool[]> {
     const list = byPlatform.get(entry.platform) ?? []
     list.push({
       name: entry.fullName,
-      description: `[${PLATFORMS[entry.platform].name.en}] ${entry.description || entry.title}`,
+      description: `[${PLATFORMS[entry.platform]?.name.en ?? entry.platform}] ${entry.description || entry.title}`,
       schema: entry.schema,
       phase: 'acting',
       parallel: entry.readOnly,
@@ -25,7 +25,7 @@ function indexed(): Map<IntegrationId, Tool[]> {
           const res = await callIntegrationTool(entry.fullName, input, ctx.signal)
           return res.isError ? fail(res.text) : ok(res.text)
         } catch (e) {
-          return fail(`تعذّر تنفيذ العملية عبر ${PLATFORMS[entry.platform].name.en}: ${errMsg(e)}`)
+          return fail(`تعذّر تنفيذ العملية عبر ${PLATFORMS[entry.platform]?.name.en ?? entry.platform}: ${errMsg(e)}`)
         }
       }
     })

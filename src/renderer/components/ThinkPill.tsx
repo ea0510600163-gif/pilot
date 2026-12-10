@@ -55,14 +55,14 @@ const ThinkPill = memo(function ThinkPill({
             {previewLine}
           </span>
         )}
+        {hasText && (
+          <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />
+        )}
         <span className="flex-1" />
         {hasText && (
           <span className="ev-time num shrink-0 t-2xs">
             {trimmed.length > 999 ? `${(trimmed.length / 1000).toFixed(1)}k` : `${trimmed.length}`}
           </span>
-        )}
-        {hasText && (
-          <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />
         )}
       </button>
       {hasText && open && (

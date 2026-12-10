@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type {
-  AgentEvent, ChatItem, ComputerControlAction, ComputerState, IntegrationId, IntegrationState, LoadedSession, ModelRef, Phase, PreviewState, ProjectInfo, ProviderPublic, SessionInfo, SessionMode, Settings, SkillInfo, TodoItem
+  AgentEvent, ChatItem, ComputerControlAction, ComputerState, IntegrationId, IntegrationState, LoadedSession, ModelRef, Phase, PreviewState, ProjectInfo, ProviderPublic, SessionInfo, SessionMode, SessionSearchHit, Settings, SkillInfo, TodoItem
 } from '@shared/types'
 import { validateImages } from '@shared/images'
 import { isEnglish } from './lang'
@@ -53,6 +53,8 @@ interface State {
   selectedFile: string | null
   chatW: number
   sessions: SessionInfo[]
+  workflows: Record<string, Extract<AgentEvent, { t: 'workflow' }>['run']>
+  unreadSessions: string[]
   mode: SessionMode
   studioSessionId: string | null
   agentSessionId: string | null
@@ -82,6 +84,14 @@ interface State {
   openNewChatFor(projectId: string): Promise<void>
   openProject(id: string): Promise<void>
   loadSession(id: string): Promise<void>
+  renameSession(id: string, title: string): Promise<void>
+  setSessionPinned(id: string, pinned: boolean): Promise<void>
+  setSessionArchived(id: string, archived: boolean): Promise<void>
+  deleteSessionPermanent(id: string): Promise<void>
+  forkSession(id: string): Promise<void>
+  rewindTo(msgIndex: number, restoreFiles: boolean): Promise<void>
+  searchSessions(query: string): Promise<SessionSearchHit[]>
+  cycleSession(dir: 1 | -1): Promise<void>
   deleteAllChats(): Promise<number>
   send(text: string, images?: { mediaType: string; data: string }[]): Promise<boolean>
   regenerate(): Promise<void>
@@ -112,6 +122,11 @@ const en = (): boolean => {
   const s = useStore.getState().settings?.language
   if (s === 'ar' || s === 'en') return s === 'en'
   return isEnglish()
+}
+
+function agentBusy(): boolean {
+  const st = useStore.getState()
+  return (st.mode === 'agent' && st.running) || st.sessions.some((x) => x.running && x.mode === 'agent')
 }
 
 function shouldApply(e: Pick<AgentEvent, '__seq'>, lastSeqForSession: number | undefined): boolean {
@@ -183,6 +198,8 @@ export const useStore = create<State>((set, get) => ({
   selectedFile: null,
   chatW: 500,
   sessions: [],
+  workflows: {},
+  unreadSessions: [],
   mode: 'studio',
   studioSessionId: null,
   agentSessionId: null,
@@ -311,6 +328,7 @@ export const useStore = create<State>((set, get) => ({
     const slot = l.session.mode === 'agent' ? { agentSessionId: l.session.id } : { studioSessionId: l.session.id }
     set({
       sessionId: l.session.id,
+      unreadSessions: get().unreadSessions.filter((x) => x !== l.session.id),
       sessionConnectors: l.session.integrations ?? null,
       project: l.project,
       items: l.items,
@@ -335,8 +353,9 @@ export const useStore = create<State>((set, get) => ({
 
   async setMode(m) {
     if (get().mode === m) return
-    if (get().running || get().sessions.some((x) => x.running)) {
-      get().notify(en() ? 'Stop the running task first, then switch mode' : 'أوقف العمل الجاري أولاً ثم بدّل الوضع', 'warn')
+    const slotPeek = m === 'agent' ? get().agentSessionId : get().studioSessionId
+    if ((get().mode === 'agent' && get().running) || (m === 'agent' && get().sessions.some((x) => x.running && x.mode === 'agent' && x.id !== slotPeek))) {
+      get().notify(en() ? 'Stop the running computer-control task first, then switch mode' : 'أوقف مهمة التحكم الجارية أولاً ثم بدّل الوضع', 'warn')
       return
     }
     const from = get().mode
@@ -356,8 +375,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async newSession() {
-    if (get().running || get().sessions.some((x) => x.running)) {
-      get().notify(en() ? 'Stop the running task first, then start a new chat' : 'أوقف العمل الجاري أولاً ثم ابدأ محادثة جديدة', 'warn')
+    if (get().mode === 'agent' && agentBusy()) {
+      get().notify(en() ? 'Stop the running computer-control task first, then start a new chat' : 'أوقف مهمة التحكم الجارية أولاً ثم ابدأ محادثة جديدة', 'warn')
       return
     }
     const l = await window.nt.sessions.create(get().mode)
@@ -365,8 +384,8 @@ export const useStore = create<State>((set, get) => ({
     set({ overlay: null })
   },
   async openProject(id) {
-    if (get().running || get().sessions.some((x) => x.running)) {
-      get().notify(en() ? 'Stop the running task first, then switch project' : 'أوقف العمل الجاري أولاً ثم بدّل المشروع', 'warn')
+    if (get().mode === 'agent' && agentBusy()) {
+      get().notify(en() ? 'Stop the running computer-control task first, then switch project' : 'أوقف مهمة التحكم الجارية أولاً ثم بدّل المشروع', 'warn')
       return
     }
     const l = await window.nt.projects.open(id, get().sessionId)
@@ -374,8 +393,10 @@ export const useStore = create<State>((set, get) => ({
     set({ overlay: null })
   },
   async loadSession(id) {
-    if (get().running || get().sessions.some((x) => x.running)) {
-      get().notify(en() ? 'Stop the running task first, then switch session' : 'أوقف العمل الجاري أولاً ثم بدّل الجلسة', 'warn')
+    const target = get().sessions.find((x) => x.id === id)
+    const targetAgent = (target?.mode ?? get().mode) === 'agent'
+    if (targetAgent && agentBusy() && !target?.running) {
+      get().notify(en() ? 'Stop the running computer-control task first, then switch session' : 'أوقف مهمة التحكم الجارية أولاً ثم بدّل الجلسة', 'warn')
       return
     }
     const l = await window.nt.sessions.load(id)
@@ -383,6 +404,48 @@ export const useStore = create<State>((set, get) => ({
     if ((l.session.mode ?? 'studio') !== get().mode) set({ mode: l.session.mode ?? 'studio' })
   },
 
+  async renameSession(id, title) {
+    await window.nt.sessions.rename(id, title)
+    await get().refreshSessions()
+  },
+  async setSessionPinned(id, pinned) {
+    await window.nt.sessions.setPinned(id, pinned)
+    await get().refreshSessions()
+  },
+  async setSessionArchived(id, archived) {
+    await window.nt.sessions.setArchived(id, archived)
+    await get().refreshSessions()
+  },
+  async deleteSessionPermanent(id) {
+    await window.nt.sessions.deletePermanent(id)
+    set((s) => ({ unreadSessions: s.unreadSessions.filter((x) => x !== id) }))
+    await get().refreshSessions()
+  },
+  async forkSession(id) {
+    const l = await window.nt.sessions.fork(id)
+    get().applyLoaded(l)
+    set({ overlay: null })
+    await get().refreshSessions()
+  },
+  async rewindTo(msgIndex, restoreFiles) {
+    const sid = get().sessionId
+    if (!sid || get().running) return
+    const l = await window.nt.sessions.rewind(sid, msgIndex, restoreFiles)
+    get().applyLoaded(l)
+    if (l.rewindNote) get().notify(en() ? l.rewindNote : l.rewindNote, 'info')
+    await get().refreshSessions()
+    await get().refreshProjects()
+  },
+  async searchSessions(query) {
+    return window.nt.sessions.search(query)
+  },
+  async cycleSession(dir) {
+    const list = get().sessions.filter((x) => !x.archived)
+    if (list.length < 2) return
+    const i = list.findIndex((x) => x.id === get().sessionId)
+    const next = list[(i + dir + list.length) % list.length]
+    if (next) await get().loadSession(next.id)
+  },
   async deleteAllChats() {
     const removed = await window.nt.sessions.deleteAll()
     await get().refreshSessions()
@@ -399,8 +462,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async openNewChatFor(projectId) {
-    if (get().running || get().sessions.some((x) => x.running)) {
-      get().notify(en() ? 'Stop the running task first, then start a new chat' : 'أوقف العمل الجاري أولاً ثم ابدأ محادثة جديدة', 'warn')
+    if (get().mode === 'agent' && agentBusy()) {
+      get().notify(en() ? 'Stop the running computer-control task first, then start a new chat' : 'أوقف مهمة التحكم الجارية أولاً ثم ابدأ محادثة جديدة', 'warn')
       return
     }
     const l = await window.nt.sessions.createForProject(projectId)
@@ -435,7 +498,23 @@ export const useStore = create<State>((set, get) => ({
       } else if (action === 'resume') {
         get().notify(en() ? '▶ Agent resumed' : '▶ استؤنف عمل الإيجنت', 'info')
       } else if (action === 'stop') {
-        set({ running: false, phase: 'idle', phaseLabel: '' })
+        set((s) => ({
+          running: false,
+          phase: 'idle',
+          phaseLabel: '',
+          computer: {
+            ...s.computer,
+            status: 'idle',
+            thought: '',
+            stats: { clicks: 0, chars: 0, screenshots: 0, steps: 0, elapsedMs: 0 },
+            plan: [],
+            lastAction: null,
+            lastActions: [],
+            stuck: null,
+            errorMessage: undefined,
+            ownerSessionId: null
+          }
+        }))
         get().notify(en() ? '⏹ Agent stopped immediately' : '⏹ أُوقف الإيجنت فوراً', 'warn')
       }
     } catch (e) {
@@ -490,11 +569,12 @@ export const useStore = create<State>((set, get) => ({
       get().notify(en() ? 'No previous request to regenerate' : 'لا يوجد طلب سابق لإعادة توليده', 'warn')
       return
     }
+    const savedItems = items
     set({ items: items.slice(0, idx + 1), running: true, needsResume: false, phase: 'thinking' })
     try {
       await window.nt.agent.regenerate(sessionId, get().currentModel() ?? undefined)
     } catch (e) {
-      set({ running: false, phase: 'idle', phaseLabel: '' })
+      set({ items: savedItems, running: false, phase: 'idle', phaseLabel: '' })
       get().notify(en() ? `Failed to regenerate: ${(e as Error).message}` : `تعذّرت إعادة التوليد: ${(e as Error).message}`, 'error')
     }
   },
@@ -553,7 +633,10 @@ export const useStore = create<State>((set, get) => ({
 
   handle(e) {
     if (e.sessionId !== get().sessionId) {
-      if (e.t === 'run_end') void get().refreshSessions().catch(() => {})
+      if (e.t === 'run_end') {
+        if (!get().unreadSessions.includes(e.sessionId)) set((s) => ({ unreadSessions: [...s.unreadSessions, e.sessionId] }))
+        void get().refreshSessions().catch(() => {})
+      }
       return
     }
     const last = lastSeqBySession.get(e.sessionId)
@@ -608,10 +691,10 @@ export const useStore = create<State>((set, get) => ({
       case 'tool_start':
         set((s) => {
           const found = s.items.find((i): i is Extract<ChatItem, { kind: 'tool' }> => i.kind === 'tool' && i.id === e.callId)
-          if (found?.pending) return { items: s.items.map((i) => (i === found ? { ...found, name: e.name, input: e.input, pending: false } : i)), phase: 'acting' }
+          if (found?.pending) return { items: s.items.map((i) => (i === found ? { ...found, name: e.name, input: e.input, pending: false, startedAt: found.startedAt ?? Date.now() } : i)), phase: 'acting' }
           if (found) return { phase: 'acting' }
           const items = finalizeStreaming(s.items)
-          return { items: [...items, { kind: 'tool', id: e.callId, name: e.name, input: e.input, status: 'running', task: curTask, taskText: curTaskText }], phase: 'acting' }
+          return { items: [...items, { kind: 'tool', id: e.callId, name: e.name, input: e.input, status: 'running', startedAt: Date.now(), task: curTask, taskText: curTaskText }], phase: 'acting' }
         })
         break
       case 'tool_progress':
@@ -625,7 +708,7 @@ export const useStore = create<State>((set, get) => ({
           const rawIn = (found?.input ?? {}) as Record<string, unknown>
           const arg = String(rawIn.path ?? rawIn.command ?? rawIn.pattern ?? rawIn.query ?? rawIn.target ?? rawIn.url ?? rawIn.text ?? rawIn.slug ?? '').slice(0, 80)
           return {
-            items: s.items.map((i) => (i.kind === 'tool' && i.id === e.callId ? { ...i, status: e.ok ? 'ok' : 'error', output: e.output, ms: e.ms, image: e.image, diff: e.diff } : i)),
+            items: s.items.map((i) => (i.kind === 'tool' && i.id === e.callId ? { ...i, status: e.ok ? 'ok' : e.denied ? 'denied' : 'error', output: e.output, ms: e.ms, image: e.image, diff: e.diff } : i)),
             log: [...s.log, entry({ kind: 'tool', text: found?.name ?? 'tool', arg, ok: e.ok, ms: e.ms })].slice(-400)
           }
         })
@@ -662,6 +745,12 @@ export const useStore = create<State>((set, get) => ({
         break
       case 'usage':
         set({ usage: { tokens: e.contextTokens, window: e.contextWindow, step: e.step, cost: e.cost ?? get().usage?.cost } })
+        break
+      case 'workflow':
+        set((s) => ({ workflows: { ...s.workflows, [e.run.id]: e.run } }))
+        break
+      case 'permission_mode':
+        set((s) => ({ sessions: s.sessions.map((x) => (x.id === e.sessionId ? { ...x, permissionMode: e.mode } : x)) }))
         break
       case 'run_end':
         set((s) => {

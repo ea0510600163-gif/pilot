@@ -4,14 +4,8 @@ import type { FileNode } from '@shared/types'
 import { useStore } from '@/lib/store'
 import { useLang } from '@/lib/i18n'
 import { errText } from '@/components/settingsShared'
+import { highlightCode, loadHljs, type Hljs } from '@/lib/highlight'
 import Empty from './Empty'
-
-type Hljs = typeof import('highlight.js/lib/common').default
-
-const HL_MAX = 400 * 1024
-const AUTO_HL_MAX = 120 * 1024
-
-const escapeHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 
 function findDefaultFile(nodes: FileNode[]): string {
   const flat: string[] = []
@@ -186,22 +180,13 @@ export default function CodePane() {
 
   useEffect(() => {
     let alive = true
-    void import('highlight.js/lib/common').then((m) => alive && setHl(() => m.default))
+    void loadHljs().then((m) => alive && setHl(() => m))
     return () => { alive = false }
   }, [])
 
   const view = useMemo(() => {
     const ext = sel.split('.').pop()?.toLowerCase() ?? ''
-    if (!hl) return { html: escapeHtml(src), degraded: false }
-    if (src.length > HL_MAX) return { html: escapeHtml(src), degraded: true }
-    try {
-      const known = hl.getLanguage(ext)
-      if (known) return { html: hl.highlight(src, { language: ext }).value, degraded: false }
-      if (src.length > AUTO_HL_MAX) return { html: escapeHtml(src), degraded: true }
-      return { html: hl.highlightAuto(src).value, degraded: false }
-    } catch {
-      return { html: escapeHtml(src), degraded: false }
-    }
+    return highlightCode(hl, src, ext)
   }, [src, sel, hl])
   const lines = src ? src.split('\n').length : 0
 

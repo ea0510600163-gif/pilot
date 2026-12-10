@@ -1,9 +1,28 @@
-import { ChevronDown, Sparkles } from 'lucide-react'
+import { Check, ChevronDown, Sparkles } from 'lucide-react'
+
+const PROVIDER_AVATAR_COLORS = [
+  'var(--color-sky)',
+  'var(--color-jade)',
+  'var(--color-brass-hi)',
+  'var(--color-coral)',
+  'var(--color-faint)'
+]
+
+function providerAvatarColor(name: string): string {
+  let sum = 0
+  for (let i = 0; i < name.length; i++) sum += name.charCodeAt(i)
+  return PROVIDER_AVATAR_COLORS[sum % PROVIDER_AVATAR_COLORS.length]
+}
+
+function providerInitial(name: string): string {
+  const ch = name.trim().charAt(0)
+  return ch ? ch.toUpperCase() : '?'
+}
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useStore } from '@/lib/store'
 import { useLang } from '@/lib/i18n'
 
-export default function ModelPicker() {
+export default function ModelPicker({ dropUp = false }: { dropUp?: boolean }) {
   const { lang } = useLang()
   const providers = useStore((s) => s.providers)
   const settings = useStore((s) => s.settings)
@@ -106,7 +125,7 @@ export default function ModelPicker() {
       </button>
 
       {open && (
-        <div className="pop rise absolute end-0 top-full z-50 mt-[var(--sp-2)] w-80 r-4">
+        <div className={`pop model-menu rise absolute end-0 z-50 w-80 r-4 ${dropUp ? 'bottom-full mb-[var(--sp-2)]' : 'top-full mt-[var(--sp-2)]'}`}>
           {many && (
             <div className="border-b border-hair p-1.5">
               <input
@@ -122,30 +141,47 @@ export default function ModelPicker() {
               />
             </div>
           )}
-          <div id="mp-list" role="listbox" aria-label={lang === 'ar' ? 'النماذج المتاحة' : 'Available models'} className="max-h-72 overflow-auto p-1.5">
+          <div id="mp-list" role="listbox" aria-label={lang === 'ar' ? 'النماذج المتاحة' : 'Available models'} className="model-menu-list max-h-72 overflow-auto p-1.5">
             {groups.length === 0 && <p className="px-2.5 py-4 text-center t-xs text-faint">{lang === 'ar' ? 'لا نموذج مطابق' : 'No matching model'}</p>}
-            {groups.map((g) => (
-              <div key={g.id} role="group" aria-label={g.name}>
-                <p className="px-2.5 pb-1 pt-2 t-2xs text-faint">{g.name}</p>
-                {g.models.map((m) => {
-                  const on = cur?.providerId === g.id && cur.modelId === m.id
-                  return (
-                    <button
-                      key={m.id}
-                      id={`mp-opt-${m.k}`}
-                      data-i={m.k}
-                      role="option"
-                      aria-selected={on}
-                      data-active={m.k === act}
-                      data-on={on}
-                      onMouseEnter={() => setAct(m.k)}
-                      onClick={() => pick(g.id, m.id)}
-                      className="mono menu-item flex w-full items-center r-2 px-2.5 py-1.5 text-start t-xs"
-                    >
-                      <span className="truncate">{m.id}</span>
-                    </button>
-                  )
-                })}
+            {groups.map((g, gi) => (
+              <div key={g.id} role="group" aria-label={g.name} className={gi > 0 ? 'mt-1.5 border-t border-hair pt-1.5' : ''}>
+                <div className="flex items-center gap-2 px-2 pb-1.5 pt-1">
+                  <span
+                    className="grid size-5 shrink-0 place-items-center r-2 border border-hair t-2xs font-bold"
+                    style={{
+                      color: providerAvatarColor(g.name),
+                      background: `color-mix(in srgb, ${providerAvatarColor(g.name)} 18%, transparent)`
+                    }}
+                    aria-hidden
+                  >
+                    {providerInitial(g.name)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-start t-xs font-semibold text-ink">{g.name}</span>
+                  <span className="badge !h-4 !px-1.5 !text-[9.5px]" data-tone="sky">{g.models.length}</span>
+                </div>
+                <div className="ms-[26px] border-s border-hair/70 ps-1">
+                  {g.models.map((m) => {
+                    const on = cur?.providerId === g.id && cur.modelId === m.id
+                    return (
+                      <button
+                        key={m.id}
+                        id={`mp-opt-${m.k}`}
+                        data-i={m.k}
+                        role="option"
+                        aria-selected={on}
+                        data-active={m.k === act}
+                        data-on={on}
+                        onMouseEnter={() => setAct(m.k)}
+                        onClick={() => pick(g.id, m.id)}
+                        className="mono menu-item flex w-full items-center gap-2 r-2 px-2 py-1.5 text-start t-xs"
+                        dir="ltr"
+                      >
+                        <span className={`truncate ${on ? 'font-semibold text-brass-hi' : ''}`}>{m.id}</span>
+                        {on && <Check size={13} strokeWidth={3} className="ms-auto shrink-0 text-brass-hi" aria-label={lang === 'ar' ? 'الحالي' : 'Current'} />}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
             ))}
           </div>

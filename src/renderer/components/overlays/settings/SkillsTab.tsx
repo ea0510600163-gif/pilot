@@ -243,7 +243,7 @@ export default function SkillsTab() {
                 </div>
                 {open && (
                   <div id={`skill-content-${s.id}`} className="skill-content">
-                    <Md text={s.content} rtl={lang === 'ar'} />
+                    <Md text={s.content} />
                   </div>
                 )}
               </div>

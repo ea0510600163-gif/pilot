@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir, hostname, platform } from 'node:os'
 import { join } from 'node:path'
@@ -23,9 +23,11 @@ import {
 } from './deepaiLink'
 import { KILO_GATEWAY_BASE_URL, KILO_GATEWAY_CATALOG_URL, KILO_TOOL_AGENT_ID, KILO_TOOL_NAME, KILO_TOOL_PROVIDER_ID, freeKiloModels, kiloModelInfo, kiloShortId, parseGatewayCatalog, type CatalogMeta } from './kiloToolLink'
 
-async function fetchCatalog(url: string, parse: (text: string) => Map<string, CatalogMeta>): Promise<Map<string, CatalogMeta>> {
+const SCAN_TIMEOUT_MS = 3500
+
+async function fetchCatalog(url: string, parse: (text: string) => Map<string, CatalogMeta>, timeoutMs = 15000): Promise<Map<string, CatalogMeta>> {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(15000) })
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
     if (!res.ok) return new Map()
     return parse(await res.text())
   } catch {
@@ -46,18 +48,27 @@ const accountPath = () => join(deepAiRoot(), 'userdata', 'secrets', 'deepai-acco
 const catalogPath = () => join(deepAiRoot(), 'userdata', 'secrets', 'deepai-model-catalog.bin')
 const installedDir = () => join(process.env.LOCALAPPDATA ?? '', 'Programs', 'deepai-code-desktop')
 
-function rawMachineId(): string {
-  try {
-    if (platform() === 'win32') {
-      const out = execFileSync('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
-      const value = out.match(/MachineGuid\s+REG_SZ\s+(\S+)/i)?.[1]
-      if (value) return value
-    } else if (platform() === 'linux') {
-      const id = readText('/etc/machine-id')?.trim()
-      if (id) return id
-    }
-  } catch {}
-  return `${hostname()}-${platform()}`
+let machineIdCache: Promise<string> | null = null
+
+function machineId(): Promise<string> {
+  if (!machineIdCache) {
+    machineIdCache = (async (): Promise<string> => {
+      try {
+        if (platform() === 'win32') {
+          const out = await new Promise<string>((resolve, reject) => {
+            execFile('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], { encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(String(stdout))))
+          })
+          const value = out.match(/MachineGuid\s+REG_SZ\s+(\S+)/i)?.[1]
+          if (value) return value
+        } else if (platform() === 'linux') {
+          const id = readText('/etc/machine-id')?.trim()
+          if (id) return id
+        }
+      } catch {}
+      return `${hostname()}-${platform()}`
+    })()
+  }
+  return machineIdCache
 }
 
 const readAccount = (): DeepAiAccount | null => {
@@ -65,10 +76,10 @@ const readAccount = (): DeepAiAccount | null => {
   return text ? parseDeepAiAccount(text) : null
 }
 
-async function entriesFor(account: DeepAiAccount): Promise<DeepAiEntry[]> {
-  const headers = resolveHeaderTemplates(buildDeepAiHeaders({ machine: machineDigest(rawMachineId()), instance: randomBytes(16).toString('hex') }), account.apiKey)
+async function entriesFor(account: DeepAiAccount, timeoutMs = 15000): Promise<DeepAiEntry[]> {
+  const headers = resolveHeaderTemplates(buildDeepAiHeaders({ machine: machineDigest(await machineId()), instance: randomBytes(16).toString('hex') }), account.apiKey)
   try {
-    const res = await fetch(`${DEEPAI_BASE_URL}/models`, { headers, signal: AbortSignal.timeout(15000) })
+    const res = await fetch(`${DEEPAI_BASE_URL}/models`, { headers, signal: AbortSignal.timeout(timeoutMs) })
     if (res.ok) {
       const live = parseDeepAiEntries(await res.text())
       if (live.length) return live
@@ -81,7 +92,7 @@ async function entriesFor(account: DeepAiAccount): Promise<DeepAiEntry[]> {
 
 async function scanDeepAi(): Promise<LocalAgentInfo> {
   const account = readAccount()
-  const entries = account ? await entriesFor(account) : parseDeepAiEntries(readText(catalogPath()) ?? '')
+  const entries = account ? await entriesFor(account, SCAN_TIMEOUT_MS) : parseDeepAiEntries(readText(catalogPath()) ?? '')
   const linked = getProvider(DEEPAI_PROVIDER_ID)
   return {
     id: DEEPAI_AGENT_ID,
@@ -97,7 +108,7 @@ async function scanDeepAi(): Promise<LocalAgentInfo> {
 }
 
 async function scanKiloTool(): Promise<LocalAgentInfo> {
-  const catalog = await fetchCatalog(KILO_GATEWAY_CATALOG_URL, parseGatewayCatalog)
+  const catalog = await fetchCatalog(KILO_GATEWAY_CATALOG_URL, parseGatewayCatalog, SCAN_TIMEOUT_MS)
   const modelIds = freeKiloModels([...catalog.keys()])
   const installed = catalog.size > 0
   const linked = getProvider(KILO_TOOL_PROVIDER_ID)
@@ -137,9 +148,19 @@ async function linkKiloTool(modelIds: string[]): Promise<ProviderPublic> {
   })
 }
 
+let scanCache: Promise<LocalAgentInfo[]> | null = null
+
 export async function scanLocalAgents(): Promise<LocalAgentInfo[]> {
-  const [deepAi, kilo] = await Promise.all([scanDeepAi(), scanKiloTool()])
-  return [deepAi, kilo]
+  if (!scanCache) {
+    scanCache = (async (): Promise<LocalAgentInfo[]> => {
+      const [deepAi, kilo] = await Promise.all([scanDeepAi(), scanKiloTool()])
+      return [deepAi, kilo]
+    })().catch((e) => {
+      scanCache = null
+      throw e
+    })
+  }
+  return scanCache
 }
 
 async function linkDeepAi(modelIds: string[]): Promise<ProviderPublic> {
@@ -155,12 +176,13 @@ async function linkDeepAi(modelIds: string[]): Promise<ProviderPublic> {
     apiStyle: 'openai',
     apiKey: account.apiKey,
     models,
-    headers: buildDeepAiHeaders({ machine: machineDigest(rawMachineId()), instance: randomBytes(16).toString('hex') })
+    headers: buildDeepAiHeaders({ machine: machineDigest(await machineId()), instance: randomBytes(16).toString('hex') })
   })
 }
 
 export async function linkLocalAgent(agentId: string, modelIds: string[]): Promise<ProviderPublic> {
-  if (agentId === DEEPAI_AGENT_ID) return linkDeepAi(modelIds)
-  if (agentId === KILO_TOOL_AGENT_ID) return linkKiloTool(modelIds)
-  throw new Error('أداة غير معروفة')
+  const linked = agentId === DEEPAI_AGENT_ID ? await linkDeepAi(modelIds) : agentId === KILO_TOOL_AGENT_ID ? await linkKiloTool(modelIds) : null
+  if (!linked) throw new Error('أداة غير معروفة')
+  scanCache = null
+  return linked
 }

@@ -186,22 +186,28 @@ async function openai(req: LlmRequest, onText: (s: string) => void, onThinking: 
     ...opencodeHeaders(provider.opencode, req.sessionId),
     ...provider.headers
   }
-  const build = (useCompletion: boolean) => {
+  const build = (useCompletion: boolean, includeUsage: boolean) => {
     const body: any = { model: model.id, messages: toOpenAi(req.system, req.messages, vision), stream: true }
     body[useCompletion ? 'max_completion_tokens' : 'max_tokens'] = req.maxTokens
+    if (includeUsage) body.stream_options = { include_usage: true }
     if (native)
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } }))
     return body
   }
   const completionKey = `${provider.id}::${provider.baseUrl}`
   let useCompletion = completionTokenProviders.has(completionKey)
+  let includeUsage = true
   for (let pass = 0; ; pass++) {
     try {
-      return await runOpenai(url, headers, build(useCompletion), req.signal, onText, onThinking, onToolStart, req.idleMs, req.connectMs)
+      return await runOpenai(url, headers, build(useCompletion, includeUsage), req.signal, onText, onThinking, onToolStart, req.idleMs, req.connectMs)
     } catch (e) {
       if (pass === 0 && !useCompletion && e instanceof LlmError && e.status === 400 && /max_completion_tokens/.test(e.message)) {
         useCompletion = true
         completionTokenProviders.add(completionKey)
+        continue
+      }
+      if (includeUsage && e instanceof LlmError && e.status === 400 && /stream_options|include_usage/.test(e.message)) {
+        includeUsage = false
         continue
       }
       throw e
@@ -216,7 +222,7 @@ async function runOpenai(url: string, headers: Record<string, string>, body: unk
   let finish = ''
   let completed = false
   const usage: LlmUsage = { input: 0, output: 0 }
-  await postSse(url, headers, body, signal, (data) => {
+  const handleData = (data: string) => {
     if (data === '[DONE]') {
       completed = true
       return
@@ -264,14 +270,35 @@ async function runOpenai(url: string, headers: Record<string, string>, body: unk
       finish = ch.finish_reason
       completed = true
     }
-  }, idleMs, connectMs)
+  }
+  const synthFromJson = (j: any) => {
+    const ch = j?.choices?.[0]
+    if (!ch) return
+    const msg = ch.message ?? {}
+    const content = typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join('') : ''
+    const delta: any = { content, reasoning_content: typeof msg.reasoning_content === 'string' ? msg.reasoning_content : typeof msg.reasoning === 'string' ? msg.reasoning : '' }
+    if (Array.isArray(msg.tool_calls))
+      delta.tool_calls = msg.tool_calls.map((tc: any, k: number) => ({
+        index: k,
+        id: typeof tc.id === 'string' ? tc.id : '',
+        function: {
+          name: typeof tc.function?.name === 'string' ? tc.function.name : typeof tc.name === 'string' ? tc.name : '',
+          arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? tc.arguments ?? {})
+        }
+      }))
+    handleData(JSON.stringify({ choices: [{ delta, finish_reason: typeof ch.finish_reason === 'string' ? ch.finish_reason : 'stop' }], usage: j.usage }))
+  }
+  await postSse(url, headers, body, signal, handleData, idleMs, connectMs, undefined, synthFromJson)
   if (!completed) throw new LlmError('انقطع البث قبل اكتمال الرد', undefined, true)
   if (usage.cachedRead) usage.input = Math.max(0, usage.input - usage.cachedRead)
   const content: Block[] = []
   if (reasoning.trim()) content.push({ type: 'thinking', text: reasoning })
   if (text) content.push({ type: 'text', text })
   for (const [, c] of [...calls.entries()].sort((a, b) => a[0] - b[0])) {
-    if (!c.name) continue
+    if (!c.name) {
+      if (c.args || c.id) content.push({ type: 'tool_use', id: c.id || uid('call_'), name: '__invalid_call', input: { __parse_error: 'استدعاء أداة وصل بلا اسم؛ أعد إرساله كاملاً بالاسم والمعطيات.' } })
+      continue
+    }
     const input = parseArgs(c.args)
     content.push({ type: 'tool_use', id: c.id || uid('call_'), name: c.name, input })
   }
@@ -338,11 +365,32 @@ async function anthropic(req: LlmRequest, onText: (s: string) => void, onThinkin
   if (native) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema }))
 
   const st = newAnthropicState()
-  await postSse(url, headers, body, req.signal, (data) => {
+  const handleData = (data: string) => {
     let j: any
     try { j = JSON.parse(data) } catch { return }
     reduceAnthropic(st, j, onText, onThinking, onToolStart)
-  }, req.idleMs, req.connectMs)
+  }
+  const synthFromJson = (j: any) => {
+    if (!j || !Array.isArray(j.content)) return
+    reduceAnthropic(st, { type: 'message_start', message: { usage: j.usage ?? {} } }, onText, onThinking, onToolStart)
+    j.content.forEach((b: any, k: number) => {
+      if (b?.type === 'tool_use') {
+        reduceAnthropic(st, { type: 'content_block_start', index: k, content_block: { type: 'tool_use', id: b.id ?? '', name: b.name ?? '' } }, onText, onThinking, onToolStart)
+        reduceAnthropic(st, { type: 'content_block_delta', index: k, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input ?? {}) } }, onText, onThinking, onToolStart)
+      } else if (b?.type === 'thinking') {
+        reduceAnthropic(st, { type: 'content_block_start', index: k, content_block: { type: 'thinking', thinking: typeof b.thinking === 'string' ? b.thinking : '' } }, onText, onThinking, onToolStart)
+        if (typeof b.signature === 'string' && b.signature)
+          reduceAnthropic(st, { type: 'content_block_delta', index: k, delta: { type: 'signature_delta', signature: b.signature } }, onText, onThinking, onToolStart)
+      } else if (b?.type === 'text') {
+        reduceAnthropic(st, { type: 'content_block_start', index: k, content_block: { type: 'text', text: '' } }, onText, onThinking, onToolStart)
+        if (typeof b.text === 'string' && b.text)
+          reduceAnthropic(st, { type: 'content_block_delta', index: k, delta: { type: 'text_delta', text: b.text } }, onText, onThinking, onToolStart)
+      }
+    })
+    reduceAnthropic(st, { type: 'message_delta', delta: { stop_reason: typeof j.stop_reason === 'string' ? j.stop_reason : 'end_turn' }, usage: j.usage ?? {} }, onText, onThinking, onToolStart)
+    reduceAnthropic(st, { type: 'message_stop' }, onText, onThinking, onToolStart)
+  }
+  await postSse(url, headers, body, req.signal, handleData, req.idleMs, req.connectMs, undefined, synthFromJson)
   if (!st.done) throw new LlmError('انقطع البث قبل اكتمال الرد', undefined, true)
   const content = anthropicBlocks(st)
   const hasCalls = content.some((b) => b.type === 'tool_use')

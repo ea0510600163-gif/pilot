@@ -66,7 +66,9 @@ export function recallNotes(query: string, limit = 15): Note[] {
 }
 
 export function longTermSection(): string {
-  return renderLongTerm(load())
+  const store = load()
+  if (!store.notes.length && !store.journal.length && !Object.keys(store.apps).length) return ''
+  return renderLongTerm(store)
 }
 
 export function recordTaskOutcome(goal: string, result: string, files: string[] = []): void {

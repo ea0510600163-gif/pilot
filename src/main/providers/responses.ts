@@ -52,19 +52,28 @@ export async function responses(req: LlmRequest, onText: (s: string) => void, on
   if (native) body.tools = req.tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.input_schema }))
 
   const st = newResponsesState()
-  await postSse(url, headers, body, req.signal, (data) => {
+  const handleData = (data: string) => {
     let j: any
     try { j = JSON.parse(data) } catch { return }
     reduceResponses(st, j, onText, onThinking, onToolStart)
     if (st.error) throw new LlmError(st.error, undefined, !!st.retryable)
-  }, req.idleMs, req.connectMs)
+  }
+  const synthFromJson = (j: any) => {
+    if (!j || typeof j !== 'object') return
+    reduceResponses(st, { type: 'response.completed', response: j }, onText, onThinking, onToolStart)
+    if (st.error) throw new LlmError(st.error, undefined, !!st.retryable)
+  }
+  await postSse(url, headers, body, req.signal, handleData, req.idleMs, req.connectMs, undefined, synthFromJson)
 
   if (!st.done) throw new LlmError('انقطع البث قبل اكتمال الرد', undefined, true)
   const content: Block[] = []
   if (st.thinking.trim()) content.push({ type: 'thinking', text: st.thinking })
   if (st.text) content.push({ type: 'text', text: st.text })
   for (const [, c] of [...st.calls.entries()].sort((a, b) => a[0] - b[0])) {
-    if (!c.name) continue
+    if (!c.name) {
+      if (c.args || c.id) content.push({ type: 'tool_use', id: c.id || uid('call_'), name: '__invalid_call', input: { __parse_error: 'استدعاء أداة وصل بلا اسم؛ أعد إرساله كاملاً بالاسم والمعطيات.' } })
+      continue
+    }
     content.push({ type: 'tool_use', id: c.id || uid('call_'), name: c.name, input: parseArgs(c.args) })
   }
   const hasCalls = content.some((b) => b.type === 'tool_use')

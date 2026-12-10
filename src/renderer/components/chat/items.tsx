@@ -1,4 +1,5 @@
-import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, Info, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { confirmAction } from '@/components/ConfirmDialog'
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatItem } from '@shared/types'
 import { Md } from '@/lib/md'
@@ -62,7 +63,7 @@ function SkillCard({ label, id, content }: { label: string; id: string; content:
         </span>
         <ChevronDown size={14} className="skill-card-chev" />
       </button>
-      {open && <div id={bodyId} className="skill-card-body"><Md text={content} rtl={lang === 'ar'} /></div>}
+      {open && <div id={bodyId} className="skill-card-body"><Md text={content} /></div>}
     </div>
   )
 }
@@ -101,7 +102,21 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
   const { lang } = useLang()
   const [copied, setCopied] = useState(false)
   const regenerate = useStore((s) => s.regenerate)
+  const rewindTo = useStore((s) => s.rewindTo)
+  const project = useStore((s) => s.project)
   const running = useStore((s) => s.running)
+  const rewind = async (msgIndex: number) => {
+    const ok = await confirmAction({
+      title: L(lang, 'التراجع إلى هذه الرسالة', 'Rewind to this message'),
+      message: project
+        ? L(lang, 'ستُحذف كل الرسائل بعد هذه الرسالة، وتُستعاد ملفات المشروع إلى أقرب نقطة استرجاع قبلها (مع إنشاء نسخة أمان كاملة أولًا). لا يمكن التراجع عن الحذف.', 'All messages after this one are deleted, and project files are restored to the nearest checkpoint before it (a full safety branch is created first). This cannot be undone.')
+        : L(lang, 'ستُحذف كل الرسائل بعد هذه الرسالة. لا يمكن التراجع عن الحذف.', 'All messages after this one are deleted. This cannot be undone.'),
+      confirmLabel: L(lang, 'تراجع', 'Rewind'),
+      tone: 'coral'
+    })
+    if (!ok) return
+    await rewindTo(msgIndex, !!project).catch((e) => useStore.getState().notify(e instanceof Error ? e.message : String(e), 'error'))
+  }
   const copy = async (text: string) => {
     try { await navigator.clipboard.writeText(text); setCopied(true) }
     catch { useStore.getState().notify(L(lang, 'تعذّر النسخ إلى الحافظة', 'Could not copy to clipboard'), 'error') }
@@ -136,12 +151,24 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
             >
               {copied ? <Check size={12} /> : <Copy size={12} />}
             </button>
+            {item.msg != null && (
+              <button
+                type="button"
+                className="message-action"
+                title={L(lang, 'التراجع إلى هذه الرسالة', 'Rewind to this message')}
+                aria-label={L(lang, 'التراجع إلى هذه الرسالة', 'Rewind to this message')}
+                disabled={running}
+                onClick={() => void rewind(item.msg ?? 0)}
+              >
+                <History size={12} />
+              </button>
+            )}
           </div>
         </div>
       )
     }
     case 'assistant':
-      if (plain) return <div className="message-plain rise"><Md text={item.text} rtl={lang === 'ar'} /></div>
+      if (plain) return <div className="message-plain rise"><Md text={item.text} /></div>
       return (
         <div className="message-assistant rise">
           <div className="message-label">
@@ -191,6 +218,7 @@ export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId
   const [open, setOpen] = useState(false)
   const flow = useMemo(() => flowOf(block.work), [block.work])
   const tools = flow.reduce((n, e) => n + (e.type === 'row' && e.row.type === 'tool' ? 1 : 0), 0)
+  const errCount = flow.reduce((n, e) => n + (e.type === 'row' && e.row.type === 'tool' && e.row.item.status === 'error' ? 1 : 0), 0)
   const hasExec = flow.some((e) => e.type !== 'item')
   const usedTools = useMemo(() => {
     const names = new Set<string>()
@@ -247,6 +275,11 @@ export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId
                 })}
               </span>
               <span className="turn-tag turn-time num t-2xs">{formatDuration(block.ms)}</span>
+              {errCount > 0 ? (
+                <span className="turn-tag t-xs" style={{ color: 'var(--danger)' }}>
+                  <span className="num">{errCount}</span> {errCount === 1 ? L(lang, 'خطأ', 'error') : L(lang, 'أخطاء', 'errors')}
+                </span>
+              ) : null}
             </>
           )}
         </span>

@@ -43,7 +43,11 @@ const api: NtApi = {
     undo: (id) => inv('projects:undo', id),
     reveal: (id) => inv('projects:reveal', id),
     delete: (id) => inv('projects:delete', id),
-    deleteAll: () => inv('projects:deleteAll')
+    deleteAll: () => inv('projects:deleteAll'),
+    removed: () => inv('projects:removed'),
+    restore: (id) => inv('projects:restore', id),
+    purge: (id) => inv('projects:purge', id),
+    setPinned: (id, pinned) => inv('projects:setPinned', id, pinned)
   },
   sessions: {
     create: (mode) => inv('sessions:create', mode),
@@ -52,7 +56,14 @@ const api: NtApi = {
     load: (id) => inv('sessions:load', id),
     list: () => inv('sessions:list'),
     deleteAll: () => inv('sessions:deleteAll'),
-    setIntegrations: (id, ids) => inv('sessions:integrations', id, ids)
+    setIntegrations: (id, ids) => inv('sessions:integrations', id, ids),
+    rename: (id, title) => inv('sessions:rename', id, title),
+    setPinned: (id, pinned) => inv('sessions:setPinned', id, pinned),
+    setArchived: (id, archived) => inv('sessions:setArchived', id, archived),
+    deletePermanent: (id) => inv('sessions:deletePermanent', id),
+    fork: (id) => inv('sessions:fork', id),
+    rewind: (id, msgIndex, restoreFiles) => inv('sessions:rewind', id, msgIndex, restoreFiles),
+    search: (query) => inv('sessions:search', query)
   },
   agent: {
     send: (id, t, m, imgs) => inv('agent:send', id, t, m, imgs),
@@ -72,7 +83,12 @@ const api: NtApi = {
     submitClient: (id, clientId, clientSecret) => inv('integrations:client', id, clientId, clientSecret),
     cancel: (id) => inv('integrations:cancel', id),
     disconnect: (id) => inv('integrations:disconnect', id),
-    refresh: (id) => inv('integrations:refresh', id)
+    refresh: (id) => inv('integrations:refresh', id),
+    listCustom: () => inv('integrations:customList'),
+    addCustom: (input) => inv('integrations:customAdd', input),
+    removeCustom: (slug) => inv('integrations:customRemove', slug),
+    scanMcpImports: () => inv('integrations:importScan'),
+    importMcpServers: (selections, target) => inv('integrations:importRun', selections, target)
   },
   preview: {
     setBounds: (b) => inv('preview:setBounds', b),

@@ -125,6 +125,8 @@ export function saveProvider(input: ProviderInput): ProviderPublic {
   const apiStyle = input.apiStyle
   if (apiStyle !== 'openai' && apiStyle !== 'anthropic' && apiStyle !== 'responses') throw new Error('نوع الواجهة غير معروف')
   const apiKey = input.apiKey?.trim() ?? ''
+  if (apiKey && /^http:\/\//i.test(baseUrl) && !isLocalBaseUrl(baseUrl))
+    throw new Error('رابط http غير آمن مع مفتاح API — المفتاح سيسافر بلا تشفير. استخدم https أو عنواناً محلياً (localhost/LAN).')
   if (apiKey && !safeStorage.isEncryptionAvailable()) throw new Error('التشفير غير متاح على هذا الجهاز؛ لن يُحفظ المفتاح كنص صريح.')
   const encryptedKey = apiKey ? safeStorage.encryptString(apiKey).toString('base64') : ''
   const existing = typeof input.id === 'string' && input.id ? getProvider(input.id) : undefined
@@ -145,6 +147,10 @@ export function saveProvider(input: ProviderInput): ProviderPublic {
     db().put('secrets', `prov:${id}`, { enc: encryptedKey })
     keyCache.set(id, apiKey)
     registerSecret(apiKey)
+  } else if (input.clearKey) {
+    db().del('secrets', `prov:${id}`)
+    db().del('secrets', id)
+    keyCache.delete(id)
   }
   const s = getSettings()
   const first = stored.models[0] ? { providerId: id, modelId: stored.models[0].id } : null

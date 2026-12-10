@@ -15,6 +15,27 @@ export interface Win32WindowInfo {
   height: number
   minimized: boolean
   maximized: boolean
+  focused?: boolean
+}
+
+export interface Win32WindowContext {
+  hwnd: number
+  pid: number
+  title: string
+  className: string
+  x: number
+  y: number
+  width: number
+  height: number
+  minimized: boolean
+  visible: boolean
+  focused: boolean
+}
+
+export interface Win32Classify {
+  host: string
+  delivery: string
+  className: string
 }
 
 export interface Win32FocusResult {
@@ -39,9 +60,16 @@ export interface Win32UiElement {
   invoke?: boolean
   setValue?: boolean
   readOnly?: boolean
-  value?: string
+  value?: string | null
   offscreen?: boolean
   ref?: string
+  depth?: number
+  focused?: boolean
+  editable?: boolean
+  hasMenu?: boolean
+  actions?: string[]
+  index?: number
+  kind?: string
 }
 
 export interface Win32ElementState {

@@ -1,6 +1,7 @@
 import type { RobotPoseName, ToolCat } from './types'
 
 export const ROBOT_ACTION_POSE: Record<string, RobotPoseName> = {
+  explore: 'search',
   screenshot: 'camera',
   inspect_ui: 'monitor',
   ui_map: 'monitor',
@@ -37,6 +38,13 @@ export const ROBOT_ACTION_POSE: Record<string, RobotPoseName> = {
   minimize_studio: 'hero',
   restore_studio: 'hero',
   batch: 'monitor',
+  list_apps: 'search',
+  get_app_state: 'monitor',
+  perform_action: 'pointer',
+  select_text: 'pen',
+  paste: 'keyboard',
+  request_access: 'monitor',
+  stop_control: 'pause',
   browser_click: 'pointer',
   browser_type: 'keyboard',
   browser_press: 'keyboard',
@@ -88,6 +96,7 @@ export const ROBOT_CAT_POSE: Record<ToolCat, RobotPoseName> = {
   memory: 'thinking',
   system: 'wrench',
   agent: 'monitor',
+  workflow: 'agent',
   note: 'hero',
   other: 'hero'
 }

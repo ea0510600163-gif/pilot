@@ -1,9 +1,11 @@
-import type { IntegrationId, ModelRef, ProjectInfo, SessionInfo, SessionMode, TodoItem } from '@shared/types'
+import type { IntegrationId, ModelRef, PermissionMode, ProjectInfo, SessionInfo, SessionMode, SessionSearchHit, TodoItem } from '@shared/types'
 import { db } from '../store/db'
 import { getProject } from '../workspace/projects'
 import type { Msg } from '../providers/types'
 import { uid } from '../util/index'
 import { normalizeMemory, type AgentMemory } from './agentMemory'
+import { persistable } from './context'
+import { cachedAccountUserId } from '../account'
 
 interface SessionMeta {
   id: string
@@ -18,6 +20,11 @@ interface SessionMeta {
   memory?: AgentMemory | null
   cost?: number
   integrations?: IntegrationId[] | null
+  userId?: string | null
+  pinned?: boolean
+  archived?: boolean
+  permissionModeOverride?: PermissionMode | null
+  permissionModePrev?: PermissionMode | null
 }
 
 interface PendingUserMessage {
@@ -46,6 +53,11 @@ export class Session {
   memory: AgentMemory | null
   cost: number
   integrations: IntegrationId[] | null
+  userId: string | null
+  pinned: boolean
+  archived: boolean
+  permissionModeOverride: PermissionMode | null = null
+  permissionModePrev: PermissionMode | null = null
   constructor(
     id: string,
     projectId: string | null,
@@ -59,7 +71,12 @@ export class Session {
     mode: SessionMode = 'studio',
     memory: AgentMemory | null = null,
     cost = 0,
-    integrations: IntegrationId[] | null = null
+    integrations: IntegrationId[] | null = null,
+    userId: string | null = null,
+    pinned = false,
+    archived = false,
+    permissionModeOverride: PermissionMode | null = null,
+    permissionModePrev: PermissionMode | null = null
   ) {
     this.id = id
     this.projectId = projectId
@@ -74,15 +91,28 @@ export class Session {
     this.memory = memory
     this.cost = cost
     this.integrations = integrations
+    this.userId = userId
+    this.pinned = pinned
+    this.archived = archived
+    this.permissionModeOverride = permissionModeOverride
+    this.permissionModePrev = permissionModePrev
     if (projectId) this.project = getProject(projectId) ?? null
   }
   meta(): SessionMeta {
-    return { id: this.id, projectId: this.projectId, title: this.title, updatedAt: this.updatedAt, resumable: this.resumable, plan: this.plan, model: this.model, cumulativeSteps: this.cumulativeSteps, mode: this.mode, memory: this.memory, cost: this.cost, integrations: this.integrations }
+    return { id: this.id, projectId: this.projectId, title: this.title, updatedAt: this.updatedAt, resumable: this.resumable, plan: this.plan, model: this.model, cumulativeSteps: this.cumulativeSteps, mode: this.mode, memory: this.memory, cost: this.cost, integrations: this.integrations, userId: this.userId, pinned: this.pinned, archived: this.archived, permissionModeOverride: this.permissionModeOverride, permissionModePrev: this.permissionModePrev }
   }
   info(): SessionInfo {
-    return { id: this.id, projectId: this.projectId, title: this.title, updatedAt: this.updatedAt, running: this.running, mode: this.mode, integrations: this.integrations }
+    return { id: this.id, projectId: this.projectId, title: this.title, updatedAt: this.updatedAt, running: this.running, mode: this.mode, integrations: this.integrations, pinned: this.pinned, archived: this.archived, permissionMode: this.permissionModeOverride }
+  }
+  setPermissionOverride(mode: PermissionMode | null, prev?: PermissionMode | null) {
+    this.permissionModeOverride = mode
+    if (prev !== undefined) this.permissionModePrev = prev
+    this.save()
   }
   save() {
+    if (!this.messages.length) return
+    const owner = cachedAccountUserId()
+    if (owner) this.userId = owner
     this.updatedAt = Date.now()
     db().put('sessions', this.id, this.meta())
   }
@@ -140,12 +170,17 @@ export function createSession(mode: SessionMode = 'studio'): Session {
   return s
 }
 
+export function anyOtherAgentRunning(exceptId: string): boolean {
+  for (const x of live.values()) if (x.id !== exceptId && x.mode === 'agent' && x.running) return true
+  return false
+}
+
 export function getSession(id: string): Session | undefined {
   const hit = live.get(id)
   if (hit) return hit
   const m = db().get<SessionMeta>('sessions', id)
   if (!m) return undefined
-  const s = new Session(m.id, m.projectId, m.title, db().msgs<Msg>(id), Array.isArray(m.plan) ? m.plan : [], m.model ?? null, m.resumable, m.updatedAt, m.cumulativeSteps ?? 0, m.mode ?? 'studio', normalizeMemory(m.memory), m.cost ?? 0, Array.isArray(m.integrations) ? m.integrations : null)
+  const s = new Session(m.id, m.projectId, m.title, db().msgs<Msg>(id), Array.isArray(m.plan) ? m.plan : [], m.model ?? null, m.resumable, m.updatedAt, m.cumulativeSteps ?? 0, m.mode ?? 'studio', normalizeMemory(m.memory), m.cost ?? 0, Array.isArray(m.integrations) ? m.integrations : null, typeof m.userId === 'string' ? m.userId : null, m.pinned === true, m.archived === true, m.permissionModeOverride ?? null, m.permissionModePrev ?? null)
   remember(s)
   return s
 }
@@ -154,8 +189,8 @@ export function openOrCreate(mode: SessionMode = 'studio'): Session {
   const all = listSessions()
   const m =
     mode === 'agent'
-      ? all.find((x) => x.mode === 'agent')
-      : all.find((x) => x.mode !== 'agent' && (x.projectId || !isDefaultSessionTitle(x.title)))
+      ? all.find((x) => x.mode === 'agent' && !x.archived)
+      : all.find((x) => x.mode !== 'agent' && !x.archived && (x.projectId || !isDefaultSessionTitle(x.title)))
   if (m) {
     const s = getSession(m.id)
     if (s) return s
@@ -163,11 +198,12 @@ export function openOrCreate(mode: SessionMode = 'studio'): Session {
   return createSession(mode)
 }
 
-export function pruneEmptySessions(keepRecent = 5): number {
+export function pruneEmptySessions(keepRecent = 0): number {
   const metas = db().all<SessionMeta>('sessions').sort((a, b) => b.updatedAt - a.updatedAt)
   let removed = 0
   for (const m of metas.slice(keepRecent)) {
-    if (m.projectId || !isDefaultSessionTitle(m.title) || live.has(m.id)) continue
+    if (live.get(m.id)?.running) continue
+    if (db().msgCount(m.id) > 0) continue
     db().msgDelete(m.id)
     db().del('sessions', m.id)
     removed++
@@ -203,11 +239,129 @@ export function deleteSessionsForProject(projectId: string): number {
 }
 
 export const listSessions = (): SessionInfo[] =>
-  db().all<SessionMeta>('sessions').sort((a, b) => b.updatedAt - a.updatedAt).map((m) => ({ id: m.id, projectId: m.projectId, title: m.title, updatedAt: m.updatedAt, running: live.get(m.id)?.running ?? false, mode: m.mode ?? 'studio', integrations: m.integrations ?? null }))
+  db().all<SessionMeta>('sessions')
+    .sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updatedAt - a.updatedAt)
+    .map((m) => ({ id: m.id, projectId: m.projectId, title: m.title, updatedAt: m.updatedAt, running: live.get(m.id)?.running ?? false, mode: m.mode ?? 'studio', integrations: m.integrations ?? null, pinned: m.pinned === true, archived: m.archived === true }))
 
 export function latestSessionForProject(projectId: string): Session | undefined {
-  const m = db().all<SessionMeta>('sessions').filter((x) => x.projectId === projectId).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  const m = db().all<SessionMeta>('sessions').filter((x) => x.projectId === projectId && x.archived !== true).sort((a, b) => b.updatedAt - a.updatedAt)[0]
   return m ? getSession(m.id) : undefined
+}
+
+function mustSession(id: string): Session {
+  const s = getSession(id)
+  if (!s) throw new Error('المحادثة غير موجودة')
+  return s
+}
+
+export function renameSession(id: string, title: string): SessionInfo {
+  const clean = title.replace(/\s+/g, ' ').trim().slice(0, 80)
+  if (!clean) throw new Error('العنوان مطلوب')
+  const s = mustSession(id)
+  s.title = clean
+  s.save()
+  return s.info()
+}
+
+export function setSessionPinned(id: string, pinned: boolean): SessionInfo {
+  const s = mustSession(id)
+  s.pinned = pinned === true
+  s.save()
+  return s.info()
+}
+
+export function setSessionArchived(id: string, archived: boolean): SessionInfo {
+  const s = mustSession(id)
+  if (archived && s.running) throw new Error('أوقف المهمة قبل أرشفتها')
+  s.archived = archived === true
+  s.save()
+  return s.info()
+}
+
+export function deleteSessionPermanent(id: string): boolean {
+  const s = mustSession(id)
+  if (s.running) throw new Error('أوقف المهمة قبل حذفها')
+  if (!s.archived) throw new Error('الحذف الدائم للمحادثات المؤرشفة فقط — أرشفها أولاً')
+  db().msgDelete(id)
+  db().del('sessions', id)
+  live.delete(id)
+  return true
+}
+
+export function archiveSessionsForProject(projectId: string): number {
+  let n = 0
+  for (const m of db().all<SessionMeta>('sessions')) {
+    if (m.projectId !== projectId || m.archived === true) continue
+    db().put('sessions', m.id, { ...m, archived: true })
+    n++
+  }
+  for (const s of live.values()) if (s.projectId === projectId) s.archived = true
+  return n
+}
+
+export function rewindSession(id: string, msgIndex: number): { session: Session; removed: number; at: number | undefined } {
+  const s = mustSession(id)
+  if (s.running) throw new Error('أوقف المهمة قبل التراجع')
+  if (!Number.isInteger(msgIndex) || msgIndex < 0 || msgIndex >= s.messages.length) throw new Error('موضع الرسالة غير صالح للتراجع')
+  const at = s.messages[msgIndex].at
+  const removed = s.messages.length - (msgIndex + 1)
+  if (removed <= 0) return { session: s, removed: 0, at }
+  s.messages = s.messages.slice(0, msgIndex + 1)
+  s.resumable = false
+  db().msgReplace(s.id, s.messages.map(persistable))
+  s.save()
+  return { session: s, removed, at }
+}
+
+export function forkSession(id: string): Session {
+  const src = mustSession(id)
+  const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
+  const title = src.title && !isDefaultSessionTitle(src.title) ? `${src.title} · فرع`.slice(0, 80) : src.mode === 'agent' ? 'إيجنت الكمبيوتر' : 'محادثة جديدة'
+  const s = new Session(uid('ses_'), src.projectId, title, clone(src.messages), clone(src.plan), src.model ? { ...src.model } : null, false, Date.now(), src.cumulativeSteps, src.mode, src.memory ? clone(src.memory) : null, src.cost, src.integrations ? [...src.integrations] : null, src.userId, src.pinned, src.archived, src.permissionModeOverride, src.permissionModePrev)
+  remember(s)
+  s.save()
+  return s
+}
+
+function msgText(m: Msg): string {
+  return m.content.map((b) => (b.type === 'text' ? b.text : b.type === 'tool_result' ? b.content : '')).join('\n')
+}
+
+export function searchSessions(query: string): SessionSearchHit[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return []
+  const hits: SessionSearchHit[] = []
+  for (const m of db().all<SessionMeta>('sessions').sort((a, b) => b.updatedAt - a.updatedAt)) {
+    const titleHit = m.title.toLowerCase().includes(q)
+    let snippet = ''
+    for (const msg of db().msgs<Msg>(m.id)) {
+      const text = msgText(msg)
+      const idx = text.toLowerCase().indexOf(q)
+      if (idx >= 0) {
+        snippet = text.slice(Math.max(0, idx - 70), idx + q.length + 90).replace(/\s+/g, ' ').trim()
+        break
+      }
+      if (!snippet && text.trim()) snippet = text.replace(/\s+/g, ' ').trim().slice(0, 140)
+    }
+    if (titleHit || snippet.toLowerCase().includes(q)) hits.push({ sessionId: m.id, title: m.title, updatedAt: m.updatedAt, snippet: snippet || m.title, archived: m.archived === true })
+    if (hits.length >= 30) break
+  }
+  return hits
+}
+
+export function autoArchiveSessions(days: number): number {
+  if (!days || days <= 0) return 0
+  const cutoff = Date.now() - days * 86_400_000
+  let n = 0
+  for (const m of db().all<SessionMeta>('sessions')) {
+    if (m.archived === true || m.updatedAt >= cutoff) continue
+    if (live.get(m.id)?.running) continue
+    db().put('sessions', m.id, { ...m, archived: true })
+    const s = live.get(m.id)
+    if (s) s.archived = true
+    n++
+  }
+  return n
 }
 
 export const allLive = () => [...live.values()]

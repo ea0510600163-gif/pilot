@@ -91,6 +91,24 @@ public class NtDesktopWin32 {
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, UIntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetParent(IntPtr hWnd);
+
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT { public int X; public int Y; }
 
@@ -606,6 +624,7 @@ public class NtDesktopWin32 {
                 + "\\"width\\":" + w + ","
                 + "\\"height\\":" + h + ","
                 + "\\"minimized\\":" + (IsIconic(hWnd) ? "true" : "false") + ","
+                + "\\"focused\\":" + (GetForegroundWindow() == hWnd ? "true" : "false") + ","
                 + "\\"maximized\\":" + (IsZoomed(hWnd) ? "true" : "false")
                 + "}";
             items.Add(item);
@@ -1159,6 +1178,499 @@ public class NtDesktopWin32 {
         }
         return best;
     }
+
+    private static AutomationElement RootFromHwnd(long hwnd) {
+        try { return AutomationElement.FromHandle(new IntPtr(hwnd)); } catch { return null; }
+    }
+
+    private static string ClassNameOf(IntPtr hWnd) {
+        StringBuilder sb = new StringBuilder(512);
+        GetClassName(hWnd, sb, 512);
+        return sb.ToString();
+    }
+
+    private static string WindowTitleOf(IntPtr hWnd) {
+        StringBuilder sb = new StringBuilder(512);
+        GetWindowText(hWnd, sb, 512);
+        return sb.ToString();
+    }
+
+    public static string WindowContextJson(long hwnd) {
+        IntPtr h = new IntPtr(hwnd);
+        uint pid = 0;
+        GetWindowThreadProcessId(h, out pid);
+        RECT r;
+        GetWindowRect(h, out r);
+        return "{\\"hwnd\\":" + hwnd
+            + ",\\"pid\\":" + pid
+            + ",\\"title\\":\\"" + EscJson(WindowTitleOf(h)) + "\\""
+            + ",\\"className\\":\\"" + EscJson(ClassNameOf(h)) + "\\""
+            + ",\\"x\\":" + r.Left + ",\\"y\\":" + r.Top
+            + ",\\"width\\":" + Math.Max(0, r.Right - r.Left) + ",\\"height\\":" + Math.Max(0, r.Bottom - r.Top) + ""
+            + ",\\"minimized\\":" + (IsIconic(h) ? "true" : "false")
+            + ",\\"visible\\":" + (IsWindowVisible(h) ? "true" : "false")
+            + ",\\"focused\\":" + (GetForegroundWindow() == h ? "true" : "false") + "}";
+    }
+
+    public static string ActivateWindowHwndJson(long hwnd) {
+        IntPtr h = new IntPtr(hwnd);
+        long previous = GetForegroundWindow().ToInt64();
+        if (IsIconic(h)) ShowWindow(h, 9);
+        bool focused = IsForeground(h) || ForceForeground(h) || ForceForegroundWithAltUnlock(h);
+        return "{\\"previousHwnd\\":" + previous + ",\\"focused\\":" + (focused ? "true" : "false") + "}";
+    }
+
+    public static string RestoreForegroundJson(long hwnd) {
+        if (hwnd > 0) ForceForeground(new IntPtr(hwnd));
+        return "{\\"ok\\":true}";
+    }
+
+    public static string FocusWindowByHwndJson(long hwnd, bool maximize) {
+        IntPtr h = new IntPtr(hwnd);
+        if (IsIconic(h)) ShowWindow(h, 9);
+        if (maximize) ShowWindow(h, 3);
+        bool focused = IsForeground(h) || ForceForeground(h) || ForceForegroundWithAltUnlock(h);
+        string q = ((char)34).ToString();
+        string ctxJson = WindowContextJson(hwnd);
+        if (focused) ctxJson = ctxJson.Replace(q + "focused" + q + ":false", q + "focused" + q + ":true");
+        return ctxJson;
+    }
+
+    public static string ClassifyWindowJson(long hwnd, string kind) {
+        string cls = ClassNameOf(new IntPtr(hwnd));
+        string host = "unknown";
+        string delivery = "deliverable";
+        bool hasChromiumChild = false;
+        try {
+            EnumChildWindows(new IntPtr(hwnd), (child, lParam) => {
+                if (ClassNameOf(child).IndexOf("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase) >= 0) hasChromiumChild = true;
+                return true;
+            }, IntPtr.Zero);
+        } catch { }
+        if (cls.IndexOf("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase) >= 0) host = "chromium";
+        else if (cls == "WinuiWindow" || cls.IndexOf("DesktopWindowXamlSource", StringComparison.OrdinalIgnoreCase) >= 0 || cls.IndexOf("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase) >= 0) { host = "winui3_exempt"; delivery = "dropped"; }
+        else if (cls.StartsWith("HwndWrapper")) host = hasChromiumChild ? "embedded_chromium_wpf" : "wpf";
+        else if (cls.StartsWith("T") && (cls.IndexOf("Application", StringComparison.OrdinalIgnoreCase) >= 0 || cls.IndexOf("Form", StringComparison.OrdinalIgnoreCase) >= 0 || cls.IndexOf("WinControl", StringComparison.OrdinalIgnoreCase) >= 0)) host = "vcl";
+        return "{\\"host\\":\\"" + host + "\\",\\"delivery\\":\\"" + delivery + "\\",\\"className\\":\\"" + EscJson(cls) + "\\"}";
+    }
+
+    private static string ElementActionsJson(AutomationElement el, out bool hasMenu) {
+        hasMenu = false;
+        List<string> acts = new List<string>();
+        try { if (el.GetCurrentPattern(InvokePattern.Pattern) != null) acts.Add("AXPress"); } catch { }
+        try { if (el.GetCurrentPattern(TogglePattern.Pattern) != null) acts.Add("AXToggle"); } catch { }
+        try { if (el.GetCurrentPattern(SelectionItemPattern.Pattern) != null) acts.Add("AXSelect"); } catch { }
+        try { if (el.GetCurrentPattern(ExpandCollapsePattern.Pattern) != null) { acts.Add("AXExpand"); hasMenu = true; } } catch { }
+        try { if (el.GetCurrentPattern(ScrollItemPattern.Pattern) != null) acts.Add("AXScroll"); } catch { }
+        try { if (el.GetCurrentPattern(TextPattern.Pattern) != null) acts.Add("AXSelectText"); } catch { }
+        return "[" + string.Join(",", acts.ConvertAll(a => "\\"" + a + "\\"").ToArray()) + "]";
+    }
+
+    private static string ElementFullJson(AutomationElement el, int depth) {
+        string name = (el.Current.Name ?? "").Trim();
+        if (name.Length > 120) name = name.Substring(0, 120);
+        string role = CleanRole(el.Current.ControlType);
+        Rect r = el.Current.BoundingRectangle;
+        int rx = (int)Math.Round(r.Left);
+        int ry = (int)Math.Round(r.Top);
+        int rw = (int)Math.Round(r.Width);
+        int rh = (int)Math.Round(r.Height);
+        bool enabled = el.Current.IsEnabled;
+        bool focused = false;
+        try { focused = el.Current.HasKeyboardFocus; } catch { }
+        bool hasMenu;
+        string actions = ElementActionsJson(el, out hasMenu);
+        string val = null; bool ro = true;
+        bool hasVal = TryValue(el, out val, out ro);
+        if (!hasVal) {
+            try {
+                TextPattern tp = el.GetCurrentPattern(TextPattern.Pattern) as TextPattern;
+                if (tp != null) { val = tp.DocumentRange.GetText(800); hasVal = val != null; ro = false; }
+            } catch { }
+        }
+        if (val != null && val.Length > 400) val = val.Substring(0, 400);
+        bool editable = hasVal && !ro;
+        return "{\\"role\\":\\"" + EscJson(role) + "\\",\\"name\\":\\"" + EscJson(name) + "\\","
+            + "\\"value\\":" + (hasVal ? "\\"" + EscJson(val ?? "") + "\\"" : "null") + ","
+            + "\\"depth\\":" + depth + ","
+            + "\\"cx\\":" + (rx + rw / 2) + ",\\"cy\\":" + (ry + rh / 2) + ","
+            + "\\"x\\":" + rx + ",\\"y\\":" + ry + ",\\"width\\":" + rw + ",\\"height\\":" + rh + ","
+            + "\\"enabled\\":" + (enabled ? "true" : "false") + ","
+            + "\\"focused\\":" + (focused ? "true" : "false") + ","
+            + "\\"editable\\":" + (editable ? "true" : "false") + ","
+            + "\\"hasMenu\\":" + (hasMenu ? "true" : "false") + ","
+            + "\\"actions\\":" + actions + ","
+            + "\\"offscreen\\":" + (el.Current.IsOffscreen ? "true" : "false") + ","
+            + PatternsJson(el, enabled) + "}";
+    }
+
+    private static void WalkTree(AutomationElement el, int depth, List<string> items, int maxItems, int sw, int sh) {
+        if (items.Count >= maxItems) return;
+        try {
+            if (!el.Current.IsOffscreen) {
+                Rect r = el.Current.BoundingRectangle;
+                if (!r.IsEmpty && !double.IsInfinity(r.Left) && r.Width >= 2 && r.Height >= 2) {
+                    int cx = (int)Math.Round(r.Left) + (int)Math.Round(r.Width) / 2;
+                    int cy = (int)Math.Round(r.Top) + (int)Math.Round(r.Height) / 2;
+                    if (cx >= 0 && cy >= 0 && cx < sw && cy < sh) items.Add(ElementFullJson(el, depth));
+                }
+            }
+        } catch { }
+        AutomationElement child = null;
+        try { child = TreeWalker.ControlViewWalker.GetFirstChild(el); } catch { child = null; }
+        int guard = 0;
+        while (child != null && items.Count < maxItems && guard < 4000) {
+            guard++;
+            WalkTree(child, depth + 1, items, maxItems, sw, sh);
+            try { child = TreeWalker.ControlViewWalker.GetNextSibling(child); } catch { break; }
+        }
+    }
+
+    public static string CaptureTreeJson(long hwnd, int maxItems) {
+        try {
+            AutomationElement root = RootFromHwnd(hwnd);
+            if (root == null) return "[]";
+            List<string> items = new List<string>();
+            WalkTree(root, 0, items, Math.Max(1, Math.Min(6000, maxItems)), ScreenWidth(), ScreenHeight());
+            return "[" + string.Join(",", items.ToArray()) + "]";
+        } catch { return "[]"; }
+    }
+
+    public static string CaptureTreeBounded(long hwnd, int maxItems, int timeoutMs) {
+        return Bounded(() => CaptureTreeJson(hwnd, maxItems), timeoutMs) ?? "[]";
+    }
+
+    private static AutomationElement FindBySignature(long hwnd, string role, string name, int cx, int cy, out int matches) {
+        matches = 0;
+        AutomationElement root = RootFromHwnd(hwnd);
+        if (root == null) return null;
+        AutomationElement best = null;
+        List<AutomationElement> stack = new List<AutomationElement>();
+        stack.Add(root);
+        int guard = 0;
+        while (stack.Count > 0 && guard < 8000) {
+            guard++;
+            AutomationElement el = stack[stack.Count - 1];
+            stack.RemoveAt(stack.Count - 1);
+            try {
+                AutomationElementCollection kids = el.FindAll(TreeScope.Children, Condition.TrueCondition);
+                for (int i = kids.Count - 1; i >= 0; i--) stack.Add(kids[i]);
+            } catch { }
+            try {
+                if (el.Current.IsOffscreen) continue;
+                Rect r = el.Current.BoundingRectangle;
+                if (r.IsEmpty || double.IsInfinity(r.Left)) continue;
+                int ecx = (int)Math.Round(r.Left) + (int)Math.Round(r.Width) / 2;
+                int ecy = (int)Math.Round(r.Top) + (int)Math.Round(r.Height) / 2;
+                string ename = (el.Current.Name ?? "").Trim();
+                string erole = CleanRole(el.Current.ControlType);
+                bool roleOk = string.IsNullOrEmpty(role) || string.Equals(erole, role, StringComparison.OrdinalIgnoreCase);
+                bool nameOk = string.IsNullOrEmpty(name) || string.Equals(ename, name, StringComparison.OrdinalIgnoreCase);
+                if (roleOk && nameOk && Math.Abs(ecx - cx) <= 8 && Math.Abs(ecy - cy) <= 8) {
+                    matches++;
+                    if (best == null) best = el;
+                }
+            } catch { }
+        }
+        return best;
+    }
+
+    public static string PatternCallJson(long hwnd, string role, string name, int cx, int cy, string rung) {
+        try {
+            int matches;
+            AutomationElement el = FindBySignature(hwnd, role, name, cx, cy, out matches);
+            if (el == null) return "{\\"result\\":\\"notfound\\"}";
+            if (matches > 1) return "{\\"result\\":\\"ambiguous\\",\\"matches\\":" + matches + "}";
+            string elJson = ElementFullJson(el, 0);
+            try {
+                if (rung == "invoke") {
+                    InvokePattern ip = el.GetCurrentPattern(InvokePattern.Pattern) as InvokePattern;
+                    if (ip == null) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                    ip.Invoke();
+                } else if (rung == "invoke_double") {
+                    InvokePattern ip = el.GetCurrentPattern(InvokePattern.Pattern) as InvokePattern;
+                    if (ip == null) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                    ip.Invoke(); Thread.Sleep(40); ip.Invoke();
+                } else if (rung == "toggle") {
+                    TogglePattern tp = el.GetCurrentPattern(TogglePattern.Pattern) as TogglePattern;
+                    if (tp == null) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                    tp.Toggle();
+                } else if (rung == "select") {
+                    SelectionItemPattern sp = el.GetCurrentPattern(SelectionItemPattern.Pattern) as SelectionItemPattern;
+                    if (sp == null) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                    sp.Select();
+                } else if (rung == "expand") {
+                    ExpandCollapsePattern ep = el.GetCurrentPattern(ExpandCollapsePattern.Pattern) as ExpandCollapsePattern;
+                    if (ep == null) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                    ep.Expand();
+                } else if (rung == "collapse") {
+                    ExpandCollapsePattern ep = el.GetCurrentPattern(ExpandCollapsePattern.Pattern) as ExpandCollapsePattern;
+                    if (ep == null) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                    ep.Collapse();
+                } else if (rung == "legacy") {
+                    return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                } else {
+                    return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                }
+            } catch {
+                return "{\\"result\\":\\"error\\",\\"element\\":" + elJson + "}";
+            }
+            Thread.Sleep(60);
+            return "{\\"result\\":\\"invoked\\",\\"element\\":" + elJson + "}";
+        } catch {
+            return "{\\"result\\":\\"error\\"}";
+        }
+    }
+
+    public static string PatternCallBounded(long hwnd, string role, string name, int cx, int cy, string rung, int timeoutMs) {
+        if (directBusy) return "{\\"result\\":\\"busy\\"}";
+        directBusy = true;
+        try {
+            return Bounded(() => {
+                try { return PatternCallJson(hwnd, role, name, cx, cy, rung); }
+                finally { directBusy = false; }
+            }, timeoutMs) ?? "{\\"result\\":\\"timeout\\"}";
+        } catch {
+            directBusy = false;
+            return "{\\"result\\":\\"timeout\\"}";
+        }
+    }
+
+    public static string SelectTextElementJson(long hwnd, string role, string name, int cx, int cy, int start, int length, string text) {
+        try {
+            int matches;
+            AutomationElement el = FindBySignature(hwnd, role, name, cx, cy, out matches);
+            if (el == null) return "{\\"status\\":\\"notfound\\"}";
+            TextPattern tp = null;
+            try { tp = el.GetCurrentPattern(TextPattern.Pattern) as TextPattern; } catch { }
+            if (tp == null) return "{\\"status\\":\\"unsupported\\"}";
+            if (!string.IsNullOrEmpty(text)) {
+                System.Windows.Automation.Text.TextPatternRange found = tp.DocumentRange.FindText(text, false, false);
+                if (found == null) return "{\\"status\\":\\"notfound\\"}";
+                found.Select();
+            } else {
+                System.Windows.Automation.Text.TextPatternRange range = tp.DocumentRange.Clone();
+                range.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.Start, System.Windows.Automation.Text.TextUnit.Character, start);
+                range.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.End, System.Windows.Automation.Text.TextUnit.Character, start + Math.Max(0, length));
+                range.Select();
+            }
+            Thread.Sleep(30);
+            string status = "selected";
+            try {
+                System.Windows.Automation.Text.TextPatternRange[] selRanges = tp.GetSelection();
+                if (selRanges != null && selRanges.Length > 0) {
+                    string got = selRanges[0].GetText(-1) ?? "";
+                    string want = null;
+                    if (!string.IsNullOrEmpty(text)) want = text;
+                    else if (length == 0) want = "";
+                    if (want != null && got != want) status = "selected";
+                }
+            } catch { }
+            return "{\\"status\\":\\"" + status + "\\"}";
+        } catch {
+            return "{\\"status\\":\\"error\\"}";
+        }
+    }
+
+    public static string FocusSignatureJson(long hwnd, string role, string name, int cx, int cy) {
+        try {
+            int matches;
+            AutomationElement el = FindBySignature(hwnd, role, name, cx, cy, out matches);
+            if (el == null) return "{\\"focused\\":false,\\"status\\":\\"notfound\\"}";
+            bool focused = false;
+            try { el.SetFocus(); focused = true; } catch { focused = false; }
+            Thread.Sleep(25);
+            return "{\\"focused\\":" + (focused ? "true" : "false") + ",\\"status\\":\\"ok\\"}";
+        } catch { return "{\\"focused\\":false,\\"status\\":\\"error\\"}"; }
+    }
+
+    public static string ElementValueJson(long hwnd, string role, string name, int cx, int cy) {
+        try {
+            int matches;
+            AutomationElement el = FindBySignature(hwnd, role, name, cx, cy, out matches);
+            if (el == null) return "{\\"found\\":false}";
+            string val = null; bool ro = true;
+            bool hasVal = TryValue(el, out val, out ro);
+            if (!hasVal) {
+                try {
+                    TextPattern tp = el.GetCurrentPattern(TextPattern.Pattern) as TextPattern;
+                    if (tp != null) { val = tp.DocumentRange.GetText(4000); hasVal = val != null; }
+                } catch { }
+            }
+            return "{\\"found\\":true,\\"value\\":" + (hasVal ? "\\"" + EscJson(val ?? "") + "\\"" : "null") + "}";
+        } catch { return "{\\"found\\":false}"; }
+    }
+
+    public static string ElementScrollJson(long hwnd, string role, string name, int cx, int cy, string direction, int amount) {
+        try {
+            int matches;
+            AutomationElement el = FindBySignature(hwnd, role, name, cx, cy, out matches);
+            if (el == null) return "{\\"status\\":\\"notfound\\"}";
+            AutomationElement cur = el;
+            for (int depth = 0; depth < 14 && cur != null; depth++) {
+                try {
+                    ScrollItemPattern sip = cur.GetCurrentPattern(ScrollItemPattern.Pattern) as ScrollItemPattern;
+                    if (sip != null) {
+                        sip.ScrollIntoView();
+                        return "{\\"status\\":\\"scrolled\\"}";
+                    }
+                } catch { }
+                try {
+                    ScrollPattern scp = cur.GetCurrentPattern(ScrollPattern.Pattern) as ScrollPattern;
+                    if (scp != null) {
+                        int steps = Math.Max(1, Math.Min(20, amount));
+                        bool horiz = direction == "left" || direction == "right";
+                        bool neg = direction == "up" || direction == "left";
+                        ScrollAmount hAmt = horiz ? (neg ? ScrollAmount.SmallDecrement : ScrollAmount.SmallIncrement) : ScrollAmount.NoAmount;
+                        ScrollAmount vAmt = horiz ? ScrollAmount.NoAmount : (neg ? ScrollAmount.SmallDecrement : ScrollAmount.SmallIncrement);
+                        for (int i = 0; i < steps; i++) scp.Scroll(hAmt, vAmt);
+                        return "{\\"status\\":\\"scrolled\\"}";
+                    }
+                } catch { }
+                try { cur = TreeWalker.ControlViewWalker.GetParent(cur); } catch { break; }
+            }
+            return "{\\"status\\":\\"unsupported\\"}";
+        } catch { return "{\\"status\\":\\"error\\"}"; }
+    }
+
+    public static string HitTestInvokeJson(int x, int y) {
+        try {
+            AutomationElement el = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+            if (el == null) return "{\\"result\\":\\"miss\\"}";
+            try {
+                InvokePattern ip = el.GetCurrentPattern(InvokePattern.Pattern) as InvokePattern;
+                if (ip != null) { ip.Invoke(); return "{\\"result\\":\\"invoked\\"}"; }
+            } catch { return "{\\"result\\":\\"possibly_sent\\"}"; }
+            try {
+                TogglePattern tp = el.GetCurrentPattern(TogglePattern.Pattern) as TogglePattern;
+                if (tp != null) { tp.Toggle(); return "{\\"result\\":\\"invoked\\"}"; }
+            } catch { return "{\\"result\\":\\"possibly_sent\\"}"; }
+            try {
+                SelectionItemPattern sp = el.GetCurrentPattern(SelectionItemPattern.Pattern) as SelectionItemPattern;
+                if (sp != null) { sp.Select(); return "{\\"result\\":\\"invoked\\"}"; }
+            } catch { return "{\\"result\\":\\"possibly_sent\\"}"; }
+            return "{\\"result\\":\\"miss\\"}";
+        } catch { return "{\\"result\\":\\"timeout\\"}"; }
+    }
+
+    private static IntPtr ChildAtPoint(IntPtr fallback, int x, int y) {
+        try {
+            IntPtr child = WindowFromPoint(new POINT { X = x, Y = y });
+            if (child != IntPtr.Zero) return child;
+        } catch { }
+        return fallback;
+    }
+
+    private static IntPtr FocusedDescendantHwnd(long hwnd) {
+        IntPtr h = new IntPtr(hwnd);
+        try {
+            AutomationElement root = RootFromHwnd(hwnd);
+            if (root != null) {
+                List<AutomationElement> stack = new List<AutomationElement>();
+                stack.Add(root);
+                int guard = 0;
+                while (stack.Count > 0 && guard < 3000) {
+                    guard++;
+                    AutomationElement el = stack[stack.Count - 1];
+                    stack.RemoveAt(stack.Count - 1);
+                    try {
+                        if (el.Current.HasKeyboardFocus) {
+                            Rect r = el.Current.BoundingRectangle;
+                            int cx = (int)Math.Round(r.Left) + (int)Math.Round(r.Width) / 2;
+                            int cy = (int)Math.Round(r.Top) + (int)Math.Round(r.Height) / 2;
+                            return ChildAtPoint(h, cx, cy);
+                        }
+                    } catch { }
+                    try {
+                        AutomationElementCollection kids = el.FindAll(TreeScope.Children, Condition.TrueCondition);
+                        for (int i = kids.Count - 1; i >= 0; i--) stack.Add(kids[i]);
+                    } catch { }
+                }
+            }
+        } catch { }
+        return h;
+    }
+
+    private static IntPtr ClientLParam(IntPtr hWnd, int screenX, int screenY) {
+        POINT p = new POINT { X = screenX, Y = screenY };
+        ScreenToClient(hWnd, ref p);
+        return (IntPtr)((p.Y << 16) | (p.X & 0xFFFF));
+    }
+
+    public static string PostClickJson(long hwnd, int x, int y, string button, int clicks) {
+        IntPtr h = ChildAtPoint(new IntPtr(hwnd), x, y);
+        uint downMsg = 0x0201, upMsg = 0x0202, dblMsg = 0x0203;
+        UIntPtr mk = (UIntPtr)0x0001;
+        if (button == "right") { downMsg = 0x0204; upMsg = 0x0205; dblMsg = 0x0206; mk = (UIntPtr)0x0008; }
+        else if (button == "middle") { downMsg = 0x0207; upMsg = 0x0208; dblMsg = 0x0209; mk = (UIntPtr)0x0010; }
+        IntPtr lp = ClientLParam(h, x, y);
+        int n = Math.Max(1, Math.Min(3, clicks));
+        for (int i = 0; i < n; i++) {
+            uint first = (i == 0) ? downMsg : dblMsg;
+            if (!PostMessage(h, first, mk, lp)) return "{\\"ok\\":false,\\"error\\":\\"failed\\"}";
+            Thread.Sleep(4);
+            if (!PostMessage(h, upMsg, UIntPtr.Zero, lp)) return "{\\"ok\\":false,\\"error\\":\\"failed\\"}";
+            if (i + 1 < n) Thread.Sleep(30);
+        }
+        return "{\\"ok\\":true}";
+    }
+
+    public static string PostKeyJson(long hwnd, int vk, int codePoint) {
+        IntPtr h = FocusedDescendantHwnd(hwnd);
+        if (!PostMessage(h, 0x0100, (UIntPtr)vk, (IntPtr)1)) return "{\\"ok\\":false,\\"error\\":\\"failed\\"}";
+        Thread.Sleep(4);
+        if (codePoint > 0 && codePoint <= 0xFFFF) PostMessage(h, 0x0102, (UIntPtr)codePoint, (IntPtr)1);
+        if (!PostMessage(h, 0x0101, (UIntPtr)vk, (IntPtr)(1 | (1 << 30) | (1 << 31)))) return "{\\"ok\\":false,\\"error\\":\\"failed\\"}";
+        return "{\\"ok\\":true}";
+    }
+
+    public static string PostCharJson(long hwnd, string text) {
+        IntPtr h = FocusedDescendantHwnd(hwnd);
+        foreach (char ch in (text ?? "")) {
+            if (!PostMessage(h, 0x0102, (UIntPtr)(ushort)ch, (IntPtr)1)) return "{\\"ok\\":false,\\"error\\":\\"failed\\"}";
+        }
+        return "{\\"ok\\":true}";
+    }
+
+    public static string PostScrollJson(long hwnd, string direction, int pages, int x, int y) {
+        IntPtr h = new IntPtr(hwnd);
+        int px = x, py = y;
+        if (px < 0 || py < 0) {
+            RECT cr;
+            GetClientRect(h, out cr);
+            POINT tl = new POINT { X = cr.Left, Y = cr.Top };
+            POINT br = new POINT { X = cr.Right, Y = cr.Bottom };
+            ClientToScreen(h, ref tl);
+            ClientToScreen(h, ref br);
+            px = (tl.X + br.X) / 2; py = (tl.Y + br.Y) / 2;
+        }
+        if (x >= 0 && y >= 0) h = ChildAtPoint(h, px, py);
+        IntPtr lp = ClientLParam(h, px, py);
+        int delta = Math.Max(1, pages) * 360;
+        bool horiz = direction == "left" || direction == "right";
+        int signed = (direction == "up" || direction == "right") ? delta : -delta;
+        uint msg = horiz ? 0x020Eu : 0x020Au;
+        UIntPtr wp = (UIntPtr)((signed & 0xFFFF) << 16);
+        if (!PostMessage(h, msg, wp, lp)) return "{\\"ok\\":false,\\"error\\":\\"failed\\"}";
+        return "{\\"ok\\":true}";
+    }
+
+    public static string PostDragJson(long hwnd, int x1, int y1, int x2, int y2) {
+        IntPtr h = ChildAtPoint(new IntPtr(hwnd), x1, y1);
+        IntPtr lp1 = ClientLParam(h, x1, y1);
+        if (!PostMessage(h, 0x0201, (UIntPtr)0x0001, lp1)) return "{\\"ok\\":false,\\"error\\":\\"failed\\"}";
+        int steps = 12;
+        for (int i = 1; i <= steps; i++) {
+            int px = x1 + (x2 - x1) * i / steps;
+            int py = y1 + (y2 - y1) * i / steps;
+            IntPtr lp = ClientLParam(h, px, py);
+            if (!PostMessage(h, 0x0200, (UIntPtr)0x0001, lp)) break;
+            Thread.Sleep(4);
+        }
+        IntPtr lp2 = ClientLParam(h, x2, y2);
+        PostMessage(h, 0x0202, UIntPtr.Zero, lp2);
+        return "{\\"ok\\":true}";
+    }
 }
 '@
 
@@ -1411,6 +1923,80 @@ Write-Output '{"ready":true}'
                 $ey = if ($null -ne $req.expectedY) { [int]$req.expectedY } else { -1 }
                 $rr = [NtDesktopWin32]::SetValueTargetBounded([string]$req.query, [string]$req.text, $ex, $ey, 6000)
                 Write-Output ("{""id"":$id,""ok"":true,""result"":$rr}")
+            }
+            "windowContext" {
+                $ctx = [NtDesktopWin32]::WindowContextJson([long]$req.hwnd)
+                Write-Output ("{""id"":$id,""ok"":true,""context"":$ctx}")
+            }
+            "activateWindowHwnd" {
+                $act = [NtDesktopWin32]::ActivateWindowHwndJson([long]$req.hwnd)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$act}")
+            }
+            "restoreForeground" {
+                $rr2 = [NtDesktopWin32]::RestoreForegroundJson([long]$req.hwnd)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$rr2}")
+            }
+            "focusWindowHwnd" {
+                $fw2 = [NtDesktopWin32]::FocusWindowByHwndJson([long]$req.hwnd, [bool]$req.maximize)
+                Write-Output ("{""id"":$id,""ok"":true,""context"":$fw2}")
+            }
+            "classifyWindow" {
+                $cl = [NtDesktopWin32]::ClassifyWindowJson([long]$req.hwnd, [string]$req.kind)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$cl}")
+            }
+            "captureTree" {
+                $mx = if ($null -ne $req.maxItems) { [int]$req.maxItems } else { 600 }
+                $arr2 = [NtDesktopWin32]::CaptureTreeBounded([long]$req.hwnd, $mx, 12000)
+                $at2 = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowTitle())
+                Write-Output ("{""id"":$id,""ok"":true,""activeTitle"":""$at2"",""elements"":$arr2}")
+            }
+            "patternCall" {
+                $pr = [NtDesktopWin32]::PatternCallBounded([long]$req.hwnd, [string]$req.role, [string]$req.name, [int]$req.cx, [int]$req.cy, [string]$req.rung, 8000)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$pr}")
+            }
+            "selectTextElement" {
+                $st2 = [NtDesktopWin32]::SelectTextElementJson([long]$req.hwnd, [string]$req.role, [string]$req.name, [int]$req.cx, [int]$req.cy, [int]$req.start, [int]$req.length, [string]$req.text)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$st2}")
+            }
+            "focusBySignature" {
+                $fb = [NtDesktopWin32]::FocusSignatureJson([long]$req.hwnd, [string]$req.role, [string]$req.name, [int]$req.cx, [int]$req.cy)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$fb}")
+            }
+            "elementValue" {
+                $ev = [NtDesktopWin32]::ElementValueJson([long]$req.hwnd, [string]$req.role, [string]$req.name, [int]$req.cx, [int]$req.cy)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$ev}")
+            }
+            "elementScroll" {
+                $es = [NtDesktopWin32]::ElementScrollJson([long]$req.hwnd, [string]$req.role, [string]$req.name, [int]$req.cx, [int]$req.cy, [string]$req.direction, [int]$req.amount)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$es}")
+            }
+            "hitTestInvoke" {
+                $hi = [NtDesktopWin32]::HitTestInvokeJson([int]$req.x, [int]$req.y)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$hi}")
+            }
+            "postClick" {
+                $pc = [NtDesktopWin32]::PostClickJson([long]$req.hwnd, [int]$req.x, [int]$req.y, [string]$req.button, [int]$req.count)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$pc}")
+            }
+            "postKey" {
+                $vk3 = Resolve-VkCode ([string]$req.key)
+                $cp = 0
+                $kstr = ([string]$req.key).Trim()
+                if ($kstr.Length -eq 1) { $cp = [int][char]$kstr }
+                $pk = [NtDesktopWin32]::PostKeyJson([long]$req.hwnd, [int]$vk3, $cp)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$pk}")
+            }
+            "postChar" {
+                $pch = [NtDesktopWin32]::PostCharJson([long]$req.hwnd, [string]$req.text)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$pch}")
+            }
+            "postScroll" {
+                $ps3 = [NtDesktopWin32]::PostScrollJson([long]$req.hwnd, [string]$req.direction, [int]$req.pages, [int]$req.x, [int]$req.y)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$ps3}")
+            }
+            "postDrag" {
+                $pd = [NtDesktopWin32]::PostDragJson([long]$req.hwnd, [int]$req.x1, [int]$req.y1, [int]$req.x2, [int]$req.y2)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$pd}")
             }
             "ensureNoDialog" {
                 $r = [NtDesktopWin32]::EnsureNoDialogJson()

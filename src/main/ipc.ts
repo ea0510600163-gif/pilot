@@ -14,9 +14,9 @@ import { toChatItems } from './agent/chatItems'
 import { lastUserRequest } from './agent/context'
 import { AGENT_CORE } from './agent/agentPrompt'
 import { CORE } from './agent/prompt'
-import { Session, allLive, createSession, deleteAllSessions, deleteSessionsForProject, getSession, latestSessionForProject, listSessions, openOrCreate, pruneEmptySessions } from './agent/session'
+import { Session, allLive, archiveSessionsForProject, autoArchiveSessions, createSession, deleteAllSessions, deleteSessionPermanent, deleteSessionsForProject, forkSession, getSession, latestSessionForProject, listSessions, openOrCreate, pruneEmptySessions, renameSession, rewindSession, searchSessions, setSessionArchived, setSessionPinned } from './agent/session'
 import { deleteSkill, importSkillFile, listSkills, saveSkill } from './agent/skills'
-import { cancelIntegration, connectIntegration, disconnectIntegration, listIntegrations, refreshIntegration, submitIntegrationClient, submitIntegrationToken } from './integrations/hub'
+import { addCustomMcp, cancelIntegration, connectIntegration, disconnectIntegration, importMcpServers, listCustomMcps, listIntegrations, refreshIntegration, removeCustomMcp, scanMcpImports, submitIntegrationClient, submitIntegrationToken } from './integrations/hub'
 import { callLlm, fetchModelList } from './providers/llm'
 import { linkLocalAgent, scanLocalAgents } from './env/localAgents'
 import { normalizeBase, resolveHeaderTemplates } from '@shared/endpoint'
@@ -30,7 +30,7 @@ import { answerApproval } from './tools/permission'
 import { skillsDir } from './tools/skills'
 import { errMsg, underDir } from './util/index'
 import { log } from './logger'
-import { SKIP_DIRS, deleteProject, getProject, importProject, listProjects, undoLast } from './workspace/projects'
+import { SKIP_DIRS, deleteProject, getProject, importProject, listProjects, listRemovedProjects, purgeProject, restoreProject, restoreToCheckpoint, setProjectPinned, undoLast } from './workspace/projects'
 import { getWindow, send } from './bus'
 
 const IMAGE_MIME: Record<string, string> = {
@@ -153,6 +153,14 @@ export function registerIpc() {
   h('settings:set', (_e, patch) => {
     const next = setSettings(patch)
     if (patch && 'language' in patch) floatingHud.setLanguage(next.language)
+    if (patch && 'permissionMode' in patch) {
+      for (const s of allLive()) {
+        if (s.permissionModeOverride) {
+          s.setPermissionOverride(null, null)
+          send('agent:event', { t: 'permission_mode', sessionId: s.id, mode: null })
+        }
+      }
+    }
     return next
   })
   h('settings:defaults', () => ({ studioPrompt: CORE, agentPrompt: AGENT_CORE, workspaceRoot: DEFAULT_SETTINGS().workspaceRoot }))
@@ -229,39 +237,47 @@ export function registerIpc() {
     const p = getProject(projectId)
     if (p && existsSync(p.dir)) void shell.openPath(p.dir).catch(() => {})
   })
-  h('projects:delete', async (_e, projectId: string): Promise<{ removed: boolean; sessions: number }> => {
+  const purgeRemovedProject = async (projectId: string): Promise<{ purged: boolean; sessions: number }> => {
     const p = getProject(projectId)
-    if (!p) return { removed: false, sessions: 0 }
-    if ([...allLive()].some((s) => s.projectId === projectId && s.running)) throw new Error('أوقف التنفيذ الجاري في المشروع قبل حذفه.')
+    if (!p) return { purged: false, sessions: 0 }
+    if ([...allLive()].some((s) => s.projectId === projectId && s.running)) throw new Error('أوقف التنفيذ الجاري في المشروع قبل حذفه نهائياً.')
     const droppedIds = listSessions().filter((s) => s.projectId === projectId).map((s) => s.id)
     processes.killUnder(p.dir)
-    await deleteProject(projectId)
+    const { purged } = purgeProject(projectId)
+    if (!purged) return { purged: false, sessions: 0 }
     const sessions = deleteSessionsForProject(projectId)
     for (const id of droppedIds) floatingHud.dropSession(id)
     void deleteAccountChats(droppedIds).catch(() => {})
+    return { purged: true, sessions }
+  }
+  h('projects:delete', async (_e, projectId: string): Promise<{ removed: boolean; sessions: number }> => {
+    const p = getProject(projectId)
+    if (!p || p.deleted === true) return { removed: false, sessions: 0 }
+    if ([...allLive()].some((s) => s.projectId === projectId && s.running)) throw new Error('أوقف التنفيذ الجاري في المشروع قبل إزالته.')
+    const sessions = archiveSessionsForProject(projectId)
+    deleteProject(projectId)
     return { removed: true, sessions }
   })
   h('projects:deleteAll', async (): Promise<{ removed: number; sessions: number; failed: string[] }> => {
-    if ([...allLive()].some((s) => s.running)) throw new Error('أوقف التنفيذ الجاري قبل حذف المشاريع.')
     let removed = 0
     let sessions = 0
     const failed: string[] = []
-    const doomedProjects = new Set(listProjects().map((p) => p.id))
-    const doomedChats = listSessions().filter((s) => s.projectId && doomedProjects.has(s.projectId)).map((s) => s.id)
     for (const p of listProjects()) {
       try {
-        processes.killUnder(p.dir)
-        await deleteProject(p.id)
-        sessions += deleteSessionsForProject(p.id)
+        if ([...allLive()].some((s) => s.projectId === p.id && s.running)) throw new Error('يوجد تنفيذ جارٍ في المشروع')
+        sessions += archiveSessionsForProject(p.id)
+        deleteProject(p.id)
         removed++
       } catch (e) {
         failed.push(`${p.name}: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
-    if (removed > 0) floatingHud.clearConversation()
-    if (removed > 0) void deleteAccountChats(doomedChats).catch(() => {})
     return { removed, sessions, failed }
   })
+  h('projects:removed', () => listRemovedProjects())
+  h('projects:restore', (_e, projectId: string) => restoreProject(projectId))
+  h('projects:purge', (_e, projectId: string) => purgeRemovedProject(projectId))
+  h('projects:setPinned', (_e, projectId: string, pinned: boolean) => setProjectPinned(projectId, pinned === true))
 
   h('sessions:create', (_e, mode?: SessionMode) => {
     const value = loaded(createSession(mode ?? 'studio'))
@@ -275,6 +291,7 @@ export function registerIpc() {
   })
   h('sessions:openLatest', (_e, mode?: SessionMode) => {
     pruneEmptySessions()
+    autoArchiveSessions(getSettings().autoArchiveDays ?? 0)
     const value = loaded(openOrCreate(mode ?? 'studio'))
     floatingHud.selectSession(value.session.id)
     return value
@@ -284,7 +301,36 @@ export function registerIpc() {
     floatingHud.selectSession(value.session.id)
     return value
   })
-  h('sessions:list', () => listSessions())
+  h('sessions:list', () => {
+    pruneEmptySessions()
+    autoArchiveSessions(getSettings().autoArchiveDays ?? 0)
+    return listSessions()
+  })
+  h('sessions:rename', (_e, id: string, title: string) => renameSession(id, String(title ?? '')))
+  h('sessions:setPinned', (_e, id: string, pinned: boolean) => setSessionPinned(id, pinned === true))
+  h('sessions:setArchived', (_e, id: string, archived: boolean) => setSessionArchived(id, archived === true))
+  h('sessions:deletePermanent', (_e, id: string) => deleteSessionPermanent(id))
+  h('sessions:fork', (_e, id: string) => {
+    const value = loaded(forkSession(id))
+    floatingHud.selectSession(value.session.id)
+    return value
+  })
+  h('sessions:rewind', async (_e, id: string, msgIndex: unknown, restoreFiles: unknown) => {
+    const idx = Number(msgIndex)
+    const target = getSession(id)
+    if (!target) throw new Error('المحادثة غير موجودة')
+    const at = Number.isInteger(idx) && idx >= 0 && idx < target.messages.length ? target.messages[idx].at : undefined
+    let filesNote = ''
+    if (restoreFiles === true && target.project && at) {
+      const outcome = await restoreToCheckpoint(target.project.dir, new Date(at).toISOString())
+      filesNote = outcome.text
+    }
+    const { session, removed } = rewindSession(id, idx)
+    const value = loaded(session)
+    floatingHud.selectSession(value.session.id)
+    return { ...value, rewindNote: `حُذفت ${removed} رسالة بعد هذه النقطة.${filesNote ? ` ${filesNote}` : ''}` }
+  })
+  h('sessions:search', (_e, query: string) => searchSessions(String(query ?? '')))
   h('sessions:deleteAll', () => {
     const ids = listSessions().map((s) => s.id)
     const removed = deleteAllSessions()
@@ -381,6 +427,13 @@ export function registerIpc() {
   h('integrations:cancel', (_e, id: unknown) => cancelIntegration(integrationId(id)))
   h('integrations:disconnect', (_e, id: unknown) => disconnectIntegration(integrationId(id)))
   h('integrations:refresh', (_e, id: unknown) => refreshIntegration(integrationId(id)))
+  h('integrations:customList', () => listCustomMcps())
+  h('integrations:customAdd', (_e, input: unknown) => addCustomMcp(input as never))
+  h('integrations:customRemove', (_e, slug: unknown) => removeCustomMcp(String(slug ?? '')))
+  h('integrations:importScan', () => scanMcpImports())
+  h('integrations:importRun', (_e, selections: unknown, target: unknown) =>
+    importMcpServers(Array.isArray(selections) ? (selections as Array<{ sourceId: string; name: string }>) : [], target === 'project' ? 'project' : 'global')
+  )
   h('agent:emergencyStop', () => {
     const live = allLive()
     for (const s of live) { s.pending.length = 0; s.abortAll() }

@@ -101,10 +101,10 @@ export const IntegrationRow = memo(function IntegrationRow({ item, rowKey, open,
         {headline && (
           <span className="ev-arg mono min-w-0 truncate t-2xs" dir="ltr">{headline.value}</span>
         )}
+        {expandable && <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />}
         <span className="flex-1" />
         {running ? <LoaderCircle size={12} className="spin shrink-0 text-brass-hi" /> : failed ? <X size={12} strokeWidth={2.8} className="shrink-0 text-coral" /> : null}
         {item.ms != null && !running && <span className="ev-time num shrink-0 t-2xs">{item.ms < 1000 ? `${item.ms}ms` : `${(item.ms / 1000).toFixed(1)}s`}</span>}
-        {expandable && <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />}
       </button>
       {open && (
         <div id={bodyId} role="region" aria-label={L(lang, 'تفاصيل العملية', 'Operation details')} className="ev-details int-details">

@@ -22,14 +22,14 @@ const SNAPSHOT_JS = `(() => {
     if (tag === 'input') x.push('type=' + (e.type || 'text'));
     if (e.name) x.push('name=' + e.name); if (e.id) x.push('#' + e.id);
     if (e.getAttribute('href')) x.push('→' + e.getAttribute('href').slice(0, 60));
-    if (e.disabled) x.push('معطّل'); if (e.checked) x.push('محدد');
+    if (e.disabled || e.getAttribute('aria-disabled') === 'true') x.push('معطّل'); if (e.checked) x.push('محدد');
     if (tag === 'input' || tag === 'textarea') x.push(e.type === 'password' ? 'قيمة="•••"' : 'قيمة="' + String(e.value).slice(0, 30) + '"');
     items.push('[' + ref + '] ' + tag + ' «' + label + '» ' + x.join(' ') + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + '×' + Math.round(r.height));
   }
   const heads = [...document.querySelectorAll('h1,h2,h3')].filter(vis).slice(0, 25).map((h) => h.tagName.toLowerCase() + ': ' + h.innerText.trim().slice(0, 80));
   const text = (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 1800);
   return 'العنوان: ' + document.title + '\\nالرابط: ' + location.href + '\\nالنافذة: ' + innerWidth + '×' + innerHeight + ' | التمرير: ' + Math.round(scrollY) + '/' + Math.max(0, document.documentElement.scrollHeight - innerHeight) +
-    '\\n\\nالعناوين:\\n' + (heads.join('\\n') || '(لا شيء)') + '\\n\\nالعناصر التفاعلية (ref):\\n' + (items.join('\\n') || '(لا شيء)') + '\\n\\nالنص المرئي:\\n' + text;
+    '\\n\\nالعناوين:\\n' + (heads.join('\\n') || '(لا شيء)') + '\\n\\nالعناصر التفاعلية (ref):\\n' + (items.join('\\n') || '(لا شيء)') + (items.length >= 80 && document.querySelectorAll(sel).length > 80 ? '\\nملاحظة: الصفحة تحوي عناصر تفاعلية أكثر من المعروض (80) — حدّد بـ selector/text أو مرّر ثم أعد اللقطة.' : '') + '\\n\\nالنص المرئي:\\n' + text;
 })()`
 
 const AUDIT_JS = `(async () => {
@@ -78,7 +78,7 @@ function resolverJs(spec: Record<string, unknown>): string {
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const r = el.getBoundingClientRect();
   if (s.focus) { el.focus(); if (s.clear) { if (el.select) el.select(); else if (el.isContentEditable) document.execCommand('selectAll'); } }
-  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), tag: el.tagName.toLowerCase(), text: String(el.innerText || el.value || '').trim().slice(0, 50), disabled: !!el.disabled };
+  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), tag: el.tagName.toLowerCase(), text: String(el.innerText || el.value || '').trim().slice(0, 50), disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' };
 })()`
 }
 
@@ -95,7 +95,7 @@ const nextFrame = () => preview.exec('new Promise(r=>requestAnimationFrame(()=>r
 async function dismissOverlays(): Promise<void> {
   const busy = await preview
     .exec<boolean>(
-      `!!(document.querySelector('dialog[open],[aria-expanded="true"],[role="dialog"],.modal.open,.dropdown.open,.menu.open')||(document.activeElement&&document.activeElement!==document.body))`
+      `!!document.querySelector('dialog[open],[aria-expanded="true"],[role="dialog"],.modal.open,.dropdown.open,.menu.open')`
     )
     .catch(() => true)
   if (!busy) {
@@ -255,12 +255,12 @@ export const browserTools: Tool[] = [
   {
     name: 'browser_snapshot',
     phase: 'testing',
-    description: 'Read a structured text snapshot of the preview page: title, headings, visible text, and interactive elements numbered as [ref]. Open menus and dialogs are dismissed (Escape) before the snapshot unless keep_open=true.',
-    schema: schema({ keep_open: { type: 'boolean', description: 'Keep open menus/overlays instead of dismissing them' } }),
+    description: 'Read a structured text snapshot of the preview page: title, headings, visible text, and interactive elements numbered as [ref]. Menus and dialogs are kept open by default; pass keep_open=false to dismiss them (Escape) before the snapshot.',
+    schema: schema({ keep_open: { type: 'boolean', description: 'Default true (keep open). Pass false to dismiss open menus/overlays before capture' } }),
     async run(i, ctx) {
       const n = need(ctx)
       if (n) return fail(n)
-      if (!i.keep_open) await dismissOverlays()
+      if (i.keep_open === false) await dismissOverlays()
       try {
         return ok(clip(await preview.exec<string>(SNAPSHOT_JS), 9000))
       } catch (e) {
@@ -317,11 +317,24 @@ export const browserTools: Tool[] = [
       }
       await preview.insertText(String(i.value))
       await nextFrame()
+      let verifyNote = ''
+      try {
+        const sel = i.selector ? String(i.selector) : i.ref != null ? `[data-nt-ref="${i.ref}"]` : null
+        if (sel) {
+          const actual = await preview.exec<any>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); return el ? String(el.value ?? el.innerText ?? '') : null })()`)
+          if (typeof actual === 'string') {
+            const expected = String(i.value)
+            verifyNote = actual.includes(expected) || (expected.length > 0 && expected.includes(actual) && actual.length > 0)
+              ? '\n✓ تحقق: القيمة المقصودة موجودة في الحقل.'
+              : `\n⚠ القيمة الفعلية في الحقل مختلفة عمّا طُلب: «${actual.slice(0, 120)}» — تحقق من الحقل قبل المتابعة.`
+          }
+        }
+      } catch {}
       if (i.submit) {
         await preview.key('Enter')
         await preview.settle(ctx.signal)
       }
-      return ok(`كُتب في <${r.tag}>${i.submit ? ' + Enter' : ''}${await errorsSince(before)}`)
+      return ok(`كُتب في <${r.tag}>${i.submit ? ' + Enter' : ''}${verifyNote}${await errorsSince(before)}`)
     }
   },
   {
@@ -357,7 +370,7 @@ export const browserTools: Tool[] = [
       if (n) return fail(n)
       const size = await preview.exec<[number, number] | null>('[innerWidth, innerHeight]').catch(() => null)
       const touchId = size ? await pointPreviewHand(size[0] / 2, size[1] / 2, ROBOT_ACTION_POSE['browser_scroll'] ?? 'scroll', 'browser_scroll', ctx.signal) : null
-      const js = i.to === 'top' ? 'window.scrollTo(0,0)' : i.to === 'bottom' ? 'window.scrollTo(0,document.documentElement.scrollHeight)' : `window.scrollBy(0,${Number(i.dy) || 600})`
+      const js = i.to === 'top' ? 'window.scrollTo(0,0)' : i.to === 'bottom' ? 'window.scrollTo(0,document.documentElement.scrollHeight)' : `window.scrollBy(0,${i.dy != null ? Number(i.dy) : 600})`
       const pos = await preview.exec<string>(js + ';Math.round(scrollY)+"/"+Math.max(0,document.documentElement.scrollHeight-innerHeight)')
       await touchPreviewHand(touchId)
       await nextFrame()
@@ -378,7 +391,7 @@ export const browserTools: Tool[] = [
         await sleep(Math.min(Number(i.ms), 20000), ctx.signal)
         return ok('انتظر.')
       }
-      const timeout = Number(i.timeout_ms) || 8000
+      const timeout = Math.min(Number(i.timeout_ms) || 8000, 60000)
       const end = Date.now() + timeout
       const js = i.selector ? `!!document.querySelector(${JSON.stringify(i.selector)})` : `document.body.innerText.includes(${JSON.stringify(String(i.text ?? ''))})`
       const t0 = Date.now()

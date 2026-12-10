@@ -55,7 +55,8 @@ export async function postSse(
   onData: (data: string) => void,
   idleMs?: number,
   connectMs?: number,
-  totalMs?: number
+  totalMs?: number,
+  onJson?: (json: any) => void
 ): Promise<void> {
   if (signal.aborted) throw abortError()
   const ctl = new AbortController()
@@ -103,8 +104,16 @@ export async function postSse(
     if (!res.ok) throw httpError(res, await res.text().catch(() => ''))
     const ct = res.headers.get('content-type')
     if (ct && !ct.includes('text/event-stream')) {
-      const raw = await readSome(res)
+      const raw = await readSome(res, 16_000_000)
       if (signal.aborted) throw abortError()
+      let parsed: any = null
+      try {
+        parsed = JSON.parse(raw)
+      } catch {}
+      if (parsed && typeof parsed === 'object' && onJson) {
+        onJson(parsed)
+        return
+      }
       const msg = bestEffortMessage(raw)
       const transient = classifyStatus(res.status).retryable || /overload|rate|busy|timeout|temporar|unavailable|try again|bad gateway|502|503|504/i.test(msg)
       throw new LlmError(

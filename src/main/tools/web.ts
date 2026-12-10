@@ -11,27 +11,52 @@ const ENT: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&
 const decode = (s: string) => s.replace(/&(?:amp|lt|gt|quot|nbsp|#39|#x27);/g, (m) => ENT[m] ?? m).replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
 const strip = (s: string) => decode(s.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
 
-function htmlToText(html: string): string {
-  return decode(
-    html
-      .replace(/<(script|style|noscript|svg|nav|footer|iframe)[\s\S]*?<\/\1>/gi, '')
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace(/<h([1-3])[^>]*>/gi, (_, n) => '\n\n' + '#'.repeat(+n) + ' ')
-      .replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6]|\/pre)[^>]*>/gi, '\n')
-      .replace(/<li[^>]*>/gi, '• ')
-      .replace(/<[^>]+>/g, '')
-  )
+function htmlToText(html: string, baseUrl = ''): string {
+  const pres: string[] = []
+  let s = html
+    .replace(/<(script|style|noscript|svg|nav|footer|iframe)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+  s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) => {
+    pres.push(decode(String(inner).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')))
+    return `\n\n@@NT_PRE_${pres.length - 1}@@\n\n`
+  })
+  s = s.replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+    const text = decode(String(inner).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
+    const h = decode(String(href)).trim()
+    if (!text || !h || h.startsWith('#') || /^javascript:/i.test(h)) return text
+    let abs = h
+    try {
+      abs = baseUrl ? new URL(h, baseUrl).href : h
+    } catch {}
+    return `[${text}](${abs})`
+  })
+  s = decode(s)
+    .replace(/<h([1-3])[^>]*>/gi, (_m, n: string) => '\n\n' + '#'.repeat(+n) + ' ')
+    .replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6]|\/pre)[^>]*>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<\/(td|th)>/gi, ' | ')
+    .replace(/<[^>]+>/g, '')
     .replace(/[ \t]+/g, ' ')
+    .replace(/ +\|(?=\n)/g, '')
     .replace(/\n\s*\n\s*\n+/g, '\n\n')
-    .trim()
+  pres.forEach((p, k) => {
+    s = s.replace(`@@NT_PRE_${k}@@`, '```\n' + p.replace(/^\n+/, '').replace(/\s+$/, '') + '\n```')
+  })
+  return s.trim()
 }
 
 interface Hit { title: string; url: string; snippet: string }
 
-async function readCapped(res: Response, max: number): Promise<string> {
-  if (!res.body) return ''
+async function readCapped(res: Response, max: number, charset = 'utf-8'): Promise<{ text: string; hitCap: boolean }> {
+  if (!res.body) return { text: '', hitCap: false }
   const reader = res.body.getReader()
-  const dec = new TextDecoder()
+  const dec = (() => {
+    try {
+      return new TextDecoder(charset)
+    } catch {
+      return new TextDecoder()
+    }
+  })()
   let out = ''
   try {
     while (out.length < max) {
@@ -42,7 +67,7 @@ async function readCapped(res: Response, max: number): Promise<string> {
   } finally {
     try { await reader.cancel() } catch {}
   }
-  return out.slice(0, max)
+  return { text: out.slice(0, max), hitCap: out.length >= max }
 }
 
 const SEARCH_HTML_MAX = 1_500_000
@@ -70,7 +95,7 @@ async function ddg(q: string, signal: AbortSignal): Promise<Hit[]> {
     body: new URLSearchParams({ q }).toString(),
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
   })
-  const html = await readCapped(res, SEARCH_HTML_MAX)
+  const { text: html } = await readCapped(res, SEARCH_HTML_MAX)
   const hits: Hit[] = []
   const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g
   let m: RegExpExecArray | null
@@ -86,7 +111,7 @@ async function ddg(q: string, signal: AbortSignal): Promise<Hit[]> {
 
 async function bing(q: string, signal: AbortSignal): Promise<Hit[]> {
   const res = await fetch('https://www.bing.com/search?q=' + encodeURIComponent(q), { headers: { 'user-agent': UA }, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
-  const html = await readCapped(res, SEARCH_HTML_MAX)
+  const { text: html } = await readCapped(res, SEARCH_HTML_MAX)
   const hits: Hit[] = []
   const re = /<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<p[^>]*>([\s\S]*?)<\/p>)?[\s\S]*?<\/li>/g
   let m: RegExpExecArray | null
@@ -98,16 +123,41 @@ export const webTools: Tool[] = [
   {
     name: 'web_search',
     parallel: true,
-    description: 'Search the public web and return ranked hits, each with title, URL and snippet. DuckDuckGo answers first and Bing is the fallback when a query returns nothing. A query built from distinctive keywords (entity + topic + version or year) matches more precisely than a full sentence, and every hit is a reference only — the page body itself arrives from web_fetch on that URL.',
-    schema: schema({ query: { type: 'string', description: 'Search query — distinctive keywords (entity + topic + version or year) match more precisely than a full sentence' } }, ['query']),
+    description: 'Search the public web and return ranked hits, each with title, URL and snippet. DuckDuckGo and Bing are queried in parallel and merged. A query built from distinctive keywords (entity + topic + version or year) matches more precisely than a full sentence, and every hit is a reference only — the page body itself arrives from web_fetch on that URL.',
+    schema: schema(
+      {
+        query: { type: 'string', description: 'Search query — distinctive keywords (entity + topic + version or year) match more precisely than a full sentence' },
+        max_results: { type: 'number', description: 'Maximum hits to return (default 10, max 25)' },
+        allowed_domains: { type: 'array', items: { type: 'string' }, description: 'Optional domain suffixes to keep (e.g. ["github.com", "docs.rs"])' }
+      },
+      ['query']
+    ),
     async run(i, ctx) {
       const q = String(i.query)
+      const settled = await Promise.allSettled([ddg(q, ctx.signal), bing(q, ctx.signal)])
       let hits: Hit[] = []
       let lastErr = ''
-      for (const engine of [ddg, bing]) {
-        try { hits = await engine(q, ctx.signal) } catch (e) { lastErr = (e as Error).message }
-        if (hits.length) break
+      const seen = new Set<string>()
+      for (const r of settled) {
+        if (r.status === 'fulfilled') {
+          for (const h of r.value) {
+            if (seen.has(h.url)) continue
+            seen.add(h.url)
+            hits.push(h)
+          }
+        } else lastErr = (r.reason as Error).message
       }
+      const domains: string[] = Array.isArray(i.allowed_domains) ? i.allowed_domains.map((d: unknown) => String(d)).filter(Boolean) : []
+      if (domains.length)
+        hits = hits.filter((h) => {
+          try {
+            const host = new URL(h.url).hostname.toLowerCase()
+            return domains.some((d) => host === d.toLowerCase().replace(/^www\./, '') || host.endsWith(`.${d.toLowerCase().replace(/^www\./, '')}`))
+          } catch {
+            return false
+          }
+        })
+      hits = hits.slice(0, Math.min(Math.max(Number(i.max_results) || 10, 1), 25))
       if (!hits.length) return fail(`لم تُرجع محركات البحث نتائج${lastErr ? ` (${lastErr})` : ''}. جرّب صياغة أخرى أو web_fetch لصفحة التوثيق مباشرة.`)
       return ok(hits.map((h, k) => `${k + 1}. ${h.title}\n   ${h.url}\n   ${h.snippet}`).join('\n'))
     }
@@ -126,10 +176,14 @@ export const webTools: Tool[] = [
         const ct = res.headers.get('content-type') ?? ''
         if (!res.ok) return fail(`فشل الجلب: الخادم رد HTTP ${res.status} (${res.statusText}) للرابط ${i.url}. تحقق من الرابط، أو جرّب web_search للوصول لصفحة بديلة.`)
         if (/image|video|audio|zip|octet/.test(ct)) return fail(`نوع محتوى غير نصي: ${ct}`)
-        const maxChars = Math.min(Number(i.max_chars) || 40000, 80000)
-        const raw = await readCapped(res, Math.min(maxChars * 6, 480_000))
-        const text = /html/.test(ct) ? htmlToText(raw) : raw
-        return ok(clip(text, maxChars, 0.8))
+        if (/pdf/.test(ct)) return fail(`هذا ملف PDF (${res.url || rawUrl}) — web_fetch يقرأ النصوص والصفحات. افتحه عبر preview_open لعرضه في المعاينة، أو استخدم run_command بأداة استخراج نصوص إن توفرت.`)
+        const maxChars = Math.min(Math.max(Number(i.max_chars) || 40000, 1000), 80000)
+        const charset = /charset=([^\s;]+)/i.exec(ct)?.[1] ?? 'utf-8'
+        const read = await readCapped(res, Math.min(maxChars * 6, 480_000), charset)
+        const text = /html/.test(ct) ? htmlToText(read.text, res.url || rawUrl) : read.text
+        const header = `url: ${res.url || rawUrl} | HTTP ${res.status} | content-type: ${ct.split(';')[0] || 'unknown'}${read.hitCap ? ' | source read stopped at cap' : ''}\n`
+        const note = read.hitCap ? '\n[ملاحظة: توقّف الجلب عند حد القراءة من المصدر — الصفحة أطول مما قُرئ؛ أعد بـ max_chars أكبر أو حدّد قسماً معيناً من الصفحة]' : ''
+        return ok(header + clip(text, maxChars, 0.8) + note)
       } catch (e) {
         return fail(`تعذّر جلب ${i.url} (${(e as Error).message}). تحقق من الاتصال والإملاء ثم أعد المحاولة، أو استخدم web_search.`)
       }

@@ -5,6 +5,8 @@ import type {
   Bounds,
   ComputerControlAction,
   ComputerState,
+  CustomMcpInfo,
+  CustomMcpInput,
   DeviceKind,
   FileNode,
   HudPayload,
@@ -13,6 +15,8 @@ import type {
   IntegrationState,
   LoadedSession,
   LocalAgentInfo,
+  McpImportResult,
+  McpImportSource,
   ModelInfo,
   ModelRef,
   PickedFile,
@@ -24,6 +28,7 @@ import type {
   ProviderPublic,
   SessionInfo,
   SessionMode,
+  SessionSearchHit,
   Settings,
   SkillInfo
 } from './types'
@@ -122,6 +127,10 @@ export interface NtApi {
     reveal(projectId: string): Promise<void>
     delete(projectId: string): Promise<{ removed: boolean; sessions: number }>
     deleteAll(): Promise<{ removed: number; sessions: number; failed: string[] }>
+    removed(): Promise<ProjectInfo[]>
+    restore(projectId: string): Promise<ProjectInfo | null>
+    purge(projectId: string): Promise<{ purged: boolean; sessions: number }>
+    setPinned(projectId: string, pinned: boolean): Promise<ProjectInfo | null>
   }
   sessions: {
     create(mode?: SessionMode): Promise<LoadedSession>
@@ -131,6 +140,13 @@ export interface NtApi {
     list(): Promise<SessionInfo[]>
     deleteAll(): Promise<number>
     setIntegrations(sessionId: string, ids: IntegrationId[]): Promise<SessionInfo>
+    rename(sessionId: string, title: string): Promise<SessionInfo>
+    setPinned(sessionId: string, pinned: boolean): Promise<SessionInfo>
+    setArchived(sessionId: string, archived: boolean): Promise<SessionInfo>
+    deletePermanent(sessionId: string): Promise<boolean>
+    fork(sessionId: string): Promise<LoadedSession>
+    rewind(sessionId: string, msgIndex: number, restoreFiles: boolean): Promise<LoadedSession>
+    search(query: string): Promise<SessionSearchHit[]>
   }
   agent: {
     send(sessionId: string, text: string, model?: ModelRef, images?: ImageAttachment[]): Promise<void>
@@ -151,6 +167,11 @@ export interface NtApi {
     cancel(id: IntegrationId): Promise<IntegrationState[]>
     disconnect(id: IntegrationId): Promise<IntegrationState[]>
     refresh(id: IntegrationId): Promise<IntegrationState[]>
+    listCustom(): Promise<CustomMcpInfo[]>
+    addCustom(input: CustomMcpInput): Promise<CustomMcpInfo[]>
+    removeCustom(slug: string): Promise<CustomMcpInfo[]>
+    scanMcpImports(): Promise<McpImportSource[]>
+    importMcpServers(selections: Array<{ sourceId: string; name: string }>, target: 'global' | 'project'): Promise<McpImportResult>
   }
   preview: {
     setBounds(b: Bounds): Promise<void>

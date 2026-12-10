@@ -44,6 +44,73 @@ export async function findStartMenuShortcut(query: string): Promise<string | nul
   return matches[0]?.path ?? null
 }
 
+export interface InstalledAppRecord {
+  name: string
+  target_path: string
+}
+
+const UNINSTALLER_PATTERN = /uninstall|卸载|unins\d*\.exe$/iu
+
+export function isUninstallerRecord(app: InstalledAppRecord): boolean {
+  if (UNINSTALLER_PATTERN.test(app.name)) return true
+  const base = app.target_path.replaceAll('/', '\\').split('\\').pop() ?? ''
+  return UNINSTALLER_PATTERN.test(base)
+}
+
+export async function listInstalledApps(): Promise<InstalledAppRecord[]> {
+  const roots = [
+    process.env['ProgramData'] ? join(process.env['ProgramData'], 'Microsoft', 'Windows', 'Start Menu', 'Programs') : '',
+    process.env['APPDATA'] ? join(process.env['APPDATA'], 'Microsoft', 'Windows', 'Start Menu', 'Programs') : '',
+    process.env['LOCALAPPDATA'] ? join(process.env['LOCALAPPDATA'], 'Programs') : ''
+  ].filter(Boolean)
+  const out: InstalledAppRecord[] = []
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4 || out.length > 600) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return
+      throw error
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(full, depth + 1)
+      else if (entry.isFile() && /\.(lnk|exe)$/i.test(entry.name)) {
+        out.push({ name: entry.name.replace(/\.(lnk|exe)$/i, ''), target_path: full })
+      }
+    }
+  }
+  for (const root of roots) await walk(root, 0)
+  return out
+}
+
+function aliasKeysOf(record: InstalledAppRecord): string[] {
+  const keys = [record.name.trim().toLowerCase()]
+  const target = record.target_path.trim()
+  if (target) {
+    const withoutExtension = target.replace(/\.[^./\\]+$/u, '')
+    const base = withoutExtension.split(/[\\/]/u).pop() ?? ''
+    if (base) keys.push(base.toLowerCase())
+  }
+  return [...new Set(keys)]
+}
+
+export type InstalledAppFind =
+  | { status: 'found'; app: InstalledAppRecord }
+  | { status: 'none' }
+  | { status: 'ambiguous'; candidates: InstalledAppRecord[] }
+
+export async function findInstalledAppExact(name: string): Promise<InstalledAppFind> {
+  const wanted = name.trim().toLowerCase()
+  if (!wanted) return { status: 'none' }
+  const apps = await listInstalledApps()
+  const candidates = apps.filter((app) => aliasKeysOf(app).includes(wanted))
+  if (candidates.length === 0) return { status: 'none' }
+  if (candidates.length > 1) return { status: 'ambiguous', candidates }
+  return { status: 'found', app: candidates[0] }
+}
+
 export function appQueryHint(appName: string): string {
   const raw = appName.trim()
   const mapped = APP_ALIASES[raw.toLowerCase()]

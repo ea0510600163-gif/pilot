@@ -3,6 +3,7 @@ import type { WorkspaceLayout } from './WorkspaceRail'
 import type { SessionMode } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { useLang } from '@/lib/i18n'
+import logoUrl from '@/assets/logo.png'
 
 function WindowControls() {
   const { lang } = useLang()
@@ -36,7 +37,7 @@ export default function TopBar({ layout, onLayout, mode, onMode }: { layout: Wor
       }}
     >
       <div className="studio-brand no-drag">
-        <span className="brand-symbol"><img src="./favicon.png" width={31} height={31} className="brand-img" alt="" draggable={false} /></span>
+        <span className="brand-symbol"><img src={logoUrl} width={31} height={31} className="brand-img" alt="" draggable={false} /></span>
         <span className="brand-wordmark" dir="ltr">Pilot</span>
       </div>
 

@@ -285,7 +285,7 @@ export function operationTitle(facts: ToolFacts): Localized {
 
 export function describeOperation(platform: IntegrationId, facts: ToolFacts, args: unknown): Omit<IntegrationApproval, 'platform' | 'tool'> {
   const title = operationTitle(facts)
-  const brand = PLATFORMS[platform].name
+  const brand = PLATFORMS[platform]?.name ?? { ar: String(platform).replace(/^custom_/, ''), en: String(platform).replace(/^custom_/, '') }
   const details: { label: Localized; value: string }[] = []
   if (args && typeof args === 'object' && !Array.isArray(args)) {
     for (const [key, raw] of Object.entries(args as Record<string, unknown>)) {

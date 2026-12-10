@@ -147,6 +147,7 @@ function transcript(msgs: Msg[], maxChars = 100000): string {
   for (const m of msgs) {
     for (const b of m.content) {
       if (b.type === 'text') lines.push(`${m.role === 'assistant' ? 'الوكيل' : originOf(m) === 'human' ? 'المستخدم' : 'النظام'}: ${b.text.slice(0, 1500)}`)
+      else if (b.type === 'thinking') lines.push(`تفكير الوكيل: ${b.text.slice(0, 300).replace(/\n+/g, ' ')}`)
       else if (b.type === 'tool_use') lines.push(`→ ${b.name}(${JSON.stringify(b.input).slice(0, 220)})`)
       else if (b.type === 'tool_result') lines.push(`← ${b.is_error ? '[خطأ] ' : ''}${b.content.slice(0, 350).replace(/\n+/g, ' ⏎ ')}`)
     }

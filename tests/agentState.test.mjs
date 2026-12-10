@@ -66,10 +66,11 @@ test('هدف جديد (رسالة متابعة) لا يمسح الملفات', (
 
 /* ───────────── عقد لوحة الإيجنت (حاجز انحدار مصدري — نمط rtlPlacement في هذا المستودع) ───────────── */
 
-test('عقد لوحة الإيجنت: رسالة النموذج شفافة، بلا معاينة شاشة، والإيقاف زر صريح', () => {
+test('عقد لوحة الإيجنت: رسالة النموذج نص بسيط، بلا معاينة شاشة، والإيقاف زر صريح', () => {
   const cons = read('src/renderer/components/computer/AgentConsole.tsx')
-  assert.match(cons, /ai-msg/, 'رسالة النموذج في حاوية مستطيلة شفافة تماماً')
+  assert.doesNotMatch(cons, /ai-msg|geo-card|ai-ring/, 'رسالة النموذج نص مباشر داخل بطاقة الحالة بلا زخرفة')
   assert.match(cons, /computer\.thought/, 'رسالة النموذج الحية معروضة')
+  assert.match(cons, /!hasRun/, 'الحالة الخاملة تخفي إحصائيات وسجل المهمة السابقة')
   assert.match(cons, /btn-danger/, 'زر الإيقاف زر صريح دائم')
   assert.match(cons, /computer\.stuck/, 'حالة الحلقة البصرية معروضة')
   assert.match(cons, /activeWindowTitle/)
@@ -88,6 +89,9 @@ test('عقد المتحكم: بث نصي خفيف وحلقة بصرية وروب
   assert.match(controller, /const state = this\.snapshot\(\)\s+send\('computer:state', state\)/, 'بث لقطة الحالة مباشرة بلا صور')
   assert.doesNotMatch(controller, /prevFrame|lastFrame|stateForWire/, 'لا صور في سلك الواجهة إطلاقاً')
   assert.match(controller, /cycleGuard/, 'حارس الحلقة البصرية موصول في المتحكم')
+  assert.match(controller, /const clear = reason === 'stopped'/, 'الإيقاف يصفّر حالة المهمة في المتحكم')
+  assert.match(controller, /lastActions: \[\]/, 'سجل العمليات يُمسح عند الإيقاف')
+  assert.match(read('src/renderer/lib/store.ts'), /lastActions: \[\]/, 'الواجهة تصفّر السجل فور الإيقاف')
   assert.match(controller, /\[loop-guard\]/, 'سجل واضح عند منع التكرار')
   assert.match(controller, /activeWindowProcess/)
 

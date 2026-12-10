@@ -27,6 +27,15 @@ let signInUrl: string | null = null
 let walletRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let cachedDeviceKey: string | null = null
 let welcomeClaimKey: string | null = null
+let cachedUserId: string | null = null
+
+export function cachedAccountUserId(): string | null {
+  return cachedUserId
+}
+
+function rememberUserId(user: { id?: unknown } | undefined): void {
+  if (user && typeof user.id === 'string' && user.id) cachedUserId = user.id
+}
 
 function deviceKey(): string {
   if (cachedDeviceKey) return cachedDeviceKey
@@ -96,12 +105,14 @@ async function session(): Promise<AccountSession | null> {
   const saved = readStored<AccountSession>(SESSION_KEY)
   if (!saved) return null
   if (!validSession(saved)) throw new Error('account_invalid_session')
+  rememberUserId(saved.user)
   if (saved.expires_at * 1000 > Date.now() + 60000) return saved
   const currentGeneration = generation
   if (!refreshPromise || refreshGeneration !== currentGeneration) {
     refreshGeneration = currentGeneration
     const pending = tokenRequest({ refresh_token: saved.refresh_token }, 'refresh_token').then((next) => {
       if (generation !== currentGeneration) throw new Error('account_session_changed')
+      rememberUserId(next.user)
       saveSecret(SESSION_KEY, JSON.stringify(next))
       return next
     }).catch((e: unknown) => {
@@ -110,6 +121,7 @@ async function session(): Promise<AccountSession | null> {
         log.warn('تعذّر تجديد جلسة الحساب مؤقتاً — أُبقي الهوية وأعيد المحاولة لاحقاً', e instanceof Error ? e.message : String(e))
         return saved
       }
+      cachedUserId = null
       deleteSecret(SESSION_KEY)
       throw e
     }).finally(() => { if (refreshPromise === pending) refreshPromise = null })
@@ -178,7 +190,8 @@ export async function openAccountCheckout(plan: string | null): Promise<void> {
     signal: AbortSignal.timeout(15000)
   })
   if (!response.ok) {
-    log.warn('تعذّر إنشاء تذكرة جسر الحساب', `HTTP ${response.status}`)
+    const detail = await response.text().catch(() => '')
+    log.warn('تعذّر إنشاء تذكرة جسر الحساب', `HTTP ${response.status} ${detail.slice(0, 240)}`)
     throw new Error(`account_bridge_${response.status}`)
   }
   const ticket = (await response.json()) as unknown
@@ -265,6 +278,7 @@ async function completeSignIn(ticket: string, state: string): Promise<boolean> {
     deleteSecret(FLOW_KEY)
     closeSignInServer()
     generation++
+    rememberUserId(next.user)
     saveSecret(SESSION_KEY, JSON.stringify(next))
     rememberEmail(next.user.email)
     error = null
@@ -368,6 +382,7 @@ export async function signOutAccount(): Promise<void> {
   let refreshFailed = false
   try { current = await session() } catch { refreshFailed = true }
   if (generation !== currentGeneration || flowGeneration !== currentFlow) return
+  cachedUserId = null
   deleteSecret(SESSION_KEY)
   deleteSecret(FLOW_KEY)
   error = null

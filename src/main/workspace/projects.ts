@@ -28,7 +28,10 @@ export function ensureRoot(): string {
 }
 
 export const listProjects = (): ProjectInfo[] =>
-  db().all<ProjectInfo>('projects').sort((a, b) => b.updatedAt - a.updatedAt)
+  db().all<ProjectInfo>('projects').filter((p) => p.deleted !== true).sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updatedAt - a.updatedAt)
+
+export const listRemovedProjects = (): ProjectInfo[] =>
+  db().all<ProjectInfo>('projects').filter((p) => p.deleted === true).sort((a, b) => b.updatedAt - a.updatedAt)
 
 let projectListCache: { list: ProjectInfo[]; at: number } | null = null
 
@@ -47,20 +50,50 @@ export const findBySlug = (slug: string) => listProjects().find((p) => p.slug ==
 
 export function touchProject(id: string) {
   const p = getProject(id)
-  if (p) db().put('projects', id, { ...p, updatedAt: Date.now() })
+  if (p && p.deleted !== true) db().put('projects', id, { ...p, updatedAt: Date.now() })
   invalidateProjectList()
 }
 
 export function deleteProject(id: string): { removed: boolean } {
-  if (!getProject(id)) return { removed: false }
-  db().del('projects', id)
+  const p = getProject(id)
+  if (!p || p.deleted === true) return { removed: false }
+  db().put('projects', id, { ...p, deleted: true, updatedAt: Date.now() })
   invalidateProjectList()
   return { removed: true }
 }
 
+export function restoreProject(id: string): ProjectInfo | null {
+  const p = getProject(id)
+  if (!p) return null
+  const restored = { ...p, deleted: false, updatedAt: Date.now() }
+  db().put('projects', id, restored)
+  invalidateProjectList()
+  return restored
+}
+
+export function purgeProject(id: string): { purged: boolean } {
+  const p = getProject(id)
+  if (!p || p.deleted !== true) return { purged: false }
+  db().del('projects', id)
+  invalidateProjectList()
+  return { purged: true }
+}
+
+export function setProjectPinned(id: string, pinned: boolean): ProjectInfo | null {
+  const p = getProject(id)
+  if (!p) return null
+  const next = { ...p, pinned: pinned === true }
+  db().put('projects', id, next)
+  invalidateProjectList()
+  return next
+}
+
 export function importProject(dir: string): ProjectInfo {
-  const known = listProjects().find((p) => p.dir === dir)
-  if (known) return known
+  const known = db().all<ProjectInfo>('projects').find((p) => p.dir === dir)
+  if (known) {
+    if (known.deleted === true) return restoreProject(known.id) ?? known
+    return known
+  }
   const name = basename(dir) || dir
   mkdirSync(join(dir, '.agent'), { recursive: true })
   const now = Date.now()
@@ -115,11 +148,14 @@ export async function checkpoint(dir: string, message: string): Promise<GitOutco
     const init = await exec('git', ['init', '-q'], { cwd: dir, shell: sh })
     if (init.code !== 0) return gitFailure('تعذّر تهيئة Git', init)
   }
-  if (!existsSync(join(dir, '.gitignore'))) {
-    try {
-      writeFileSync(join(dir, '.gitignore'), 'node_modules\ndist\nbuild\n.next\n__pycache__\n.venv\n.env\n.agent/log.jsonl\n')
-    } catch {}
-  }
+  try {
+    const giPath = join(dir, '.gitignore')
+    const base = existsSync(giPath) ? readFileSync(giPath, 'utf8') : 'node_modules\ndist\nbuild\n.next\n__pycache__\n.venv\n.agent/log.jsonl\n'
+    const deny = ['.env', '.env.*', '*.pem', '*.key', '*.pfx', '*.p12', 'id_rsa*', 'id_ed25519*', '*.kdbx', 'wallet.dat', '*_credentials*', 'auth.json']
+    const existing = new Set(base.split(/\r?\n/).map((l) => l.trim()))
+    const missing = deny.filter((p) => !existing.has(p))
+    if (missing.length) writeFileSync(giPath, base.replace(/\s*$/, '') + '\n' + missing.join('\n') + '\n')
+  } catch {}
   const add = await exec('git', ['add', '-A'], { cwd: dir, shell: sh })
   if (add.code !== 0) return gitFailure('تعذّر إضافة الملفات', add)
   const st = await exec('git', ['status', '--porcelain'], { cwd: dir, shell: sh })
@@ -193,6 +229,34 @@ export async function undoLast(dir: string): Promise<GitOutcome> {
   const back = await exec('git', ['reset', '--hard', 'HEAD~1'], { cwd: dir, shell: sh })
   if (back.code !== 0) return gitFailure('تعذّر الرجوع إلى النقطة السابقة', back)
   return { code: 0, text: `رُجع إلى النقطة السابقة. (نسخة أمان: ${backup})` }
+}
+
+export async function restoreToCheckpoint(dir: string, beforeIso: string): Promise<GitOutcome> {
+  const sh = process.platform === 'win32'
+  if (!existsSync(join(dir, '.git'))) return { code: 1, text: 'لا يوجد Git في هذا المشروع — لم تُلمس الملفات.' }
+  const head = await exec('git', ['rev-parse', '--verify', 'HEAD'], { cwd: dir, shell: sh })
+  if (head.code !== 0) return { code: 1, text: 'لا توجد نقطة استرجاع بعد (المستودع بلا أي commit).' }
+  const log = await exec('git', ['log', `--before=${beforeIso}`, '-1', '--format=%H'], { cwd: dir, shell: sh })
+  const hash = log.stdout.trim().split(/\r?\n/)[0]?.trim()
+  if (log.code !== 0 || !hash) return { code: 1, text: 'لا توجد نقطة استرجاع قبل هذه الرسالة — لم تُلمس الملفات.' }
+  if (hash === head.stdout.trim()) return { code: 0, text: 'الملفات مطابقة أصلًا لآخر نقطة استرجاع.' }
+  const st = await exec('git', ['status', '--porcelain'], { cwd: dir, shell: sh })
+  if (st.code !== 0) return gitFailure('تعذّر قراءة الحالة', st)
+  if (st.stdout.trim()) {
+    const backup = await backupWorkingTree(dir, sh)
+    if ('error' in backup) return backup.error
+    const reset = await exec('git', ['reset', '--hard', hash], { cwd: dir, shell: sh })
+    if (reset.code !== 0) return gitFailure('تعذّرت استعادة الملفات', reset)
+    const clean = await exec('git', ['clean', '-fd', '-e', '.agent'], { cwd: dir, shell: sh })
+    if (clean.code !== 0) return gitFailure('تعذّر تنظيف الملفات غير المتتبعة', clean)
+    return { code: 0, text: `أُعيدت ملفات المشروع إلى نقطة الاسترجاع قبل الرسالة. (نسخة أمان كاملة: ${backup.branch})` }
+  }
+  const branch = `nt-backup-${Date.now().toString(36)}`
+  const bb = await exec('git', ['branch', branch], { cwd: dir, shell: sh })
+  if (bb.code !== 0) return gitFailure('تعذّر إنشاء نسخة الأمان قبل التراجع', bb)
+  const back = await exec('git', ['reset', '--hard', hash], { cwd: dir, shell: sh })
+  if (back.code !== 0) return gitFailure('تعذّرت استعادة الملفات', back)
+  return { code: 0, text: `أُعيدت ملفات المشروع إلى نقطة الاسترجاع قبل الرسالة. (نسخة أمان: ${branch})` }
 }
 
 export function readAgentFile(dir: string, name: string, max = 6000): string {
@@ -323,9 +387,11 @@ export async function gitPromptSnapshot(dir: string): Promise<string> {
   const now = Date.now()
   if (hit && now - hit.at < 20000 && hit.headMtime === headMtime && hit.indexMtime === indexMtime) return hit.text
   let text = ''
+  let okFetch = false
   try {
     const branchRes = await exec('git', ['branch', '--show-current'], { cwd: dir, timeout: 4000 })
     if (branchRes.code === 0) {
+      okFetch = true
       const branch = branchRes.stdout.trim() || 'HEAD (detached)'
       const mainRes = await exec('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: dir, timeout: 4000 })
       let main = mainRes.stdout.trim().replace(/^origin\//, '')
@@ -348,7 +414,7 @@ export async function gitPromptSnapshot(dir: string): Promise<string> {
   } catch {
     text = ''
   }
-  gitSnapCache.set(dir, { at: now, headMtime, indexMtime, text })
+  if (okFetch) gitSnapCache.set(dir, { at: now, headMtime, indexMtime, text })
   return text
 }
 

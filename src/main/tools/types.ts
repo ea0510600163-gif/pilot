@@ -1,4 +1,4 @@
-import type { FileDiff, ModelInfo, Phase, ProjectInfo, Settings, TodoItem } from '@shared/types'
+import type { FileDiff, ModelInfo, PermissionMode, Phase, ProjectInfo, Settings, TodoItem } from '@shared/types'
 import type { ImageData } from '../providers/types'
 import type { GitOutcome } from '../workspace/projects'
 
@@ -23,6 +23,7 @@ export interface ToolContext {
   setPlan(items: TodoItem[]): void
   setPhase(p: Phase, label?: string): void
   settings(): Settings
+  permissionMode(): PermissionMode
 }
 
 export interface Tool {
@@ -31,6 +32,8 @@ export interface Tool {
   schema: Record<string, unknown>
   parallel?: boolean
   phase?: Phase
+  timeoutMs?: number
+  maxOutputChars?: number
   run(input: any, ctx: ToolContext): Promise<ToolResult>
 }
 

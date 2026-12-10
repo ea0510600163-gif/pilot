@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Code2, Compass, Copy, LoaderCircle, TerminalSquare, X, Zap } from 'lucide-react'
-import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ChatItem } from '@shared/types'
 import { parseIntegrationTool } from '@shared/integrations'
 import { type AssistantItem, type FlowEntry, type Row, type ToolItem } from '@/lib/groups'
@@ -15,6 +15,12 @@ const FILE_NAV_TOOLS = new Set(['read_file', 'write_file', 'edit_file'])
 const SHELL_NAV_TOOLS = new Set(['run_command', 'read_process_output'])
 
 const fmtMs = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`)
+
+const fmtElapsed = (ms: number): string => {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(s / 60)
+  return m > 0 ? `${m}:${String(s % 60).padStart(2, '0')}` : `${s}s`
+}
 
 function SubAgentCard({ item }: { item: ToolItem }) {
   const [open, setOpen] = useState(false)
@@ -56,9 +62,11 @@ function SubAgentCard({ item }: { item: ToolItem }) {
         <span className="subagent-badge">
           {isExec ? L(lang, 'وكيل التنفيذ', 'Execute agent') : L(lang, 'وكيل الاستكشاف', 'Explore agent')}
         </span>
-        <span className="min-w-0 flex-1 truncate t-xs font-semibold text-ink">
+        <span className="min-w-0 truncate t-xs font-semibold text-ink">
           {title}
         </span>
+        <ChevronDown size={12} className={`shrink-0 text-faint transition ${open ? 'rotate-180' : ''}`} />
+        <span className="flex-1" />
         {opCount > 0 && (
           <span className="num shrink-0 rounded-full bg-bg/70 px-2 py-0.5 t-2xs text-mute">
             {opCount} {L(lang, 'خطوة', 'steps')}
@@ -74,7 +82,6 @@ function SubAgentCard({ item }: { item: ToolItem }) {
         {item.ms != null && !running && (
           <span className="num shrink-0 t-2xs text-faint">{fmtMs(item.ms)}</span>
         )}
-        <ChevronDown size={12} className={`shrink-0 text-faint transition ${open ? 'rotate-180' : ''}`} />
       </button>
 
       {running && lastLiveLine && !open && (
@@ -96,6 +103,61 @@ function SubAgentCard({ item }: { item: ToolItem }) {
               {item.output}
             </pre>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const WORKFLOW_TOOLS = new Set(['create_workflow', 'amend_workflow', 'resume_workflow_run'])
+
+function WorkflowCard({ item }: { item: ToolItem }) {
+  const { lang } = useLang()
+  const workflows = useStore((s) => s.workflows)
+  const openFileInStage = useStore((s) => s.openFileInStage)
+  const runId = /run_id: (\S+)/.exec(item.output ?? '')?.[1] ?? /new run_id: (\S+)/i.exec(item.output ?? '')?.[1] ?? ''
+  const wf = runId ? workflows[runId] : undefined
+  if (!wf) return null
+  const statusText = wf.status === 'running' ? L(lang, 'قيد التشغيل', 'Running') : wf.status === 'completed' ? L(lang, 'اكتمل', 'Completed') : wf.status === 'stopped' ? L(lang, 'متوقف', 'Stopped') : wf.status === 'superseded' ? L(lang, 'استُبدل', 'Superseded') : L(lang, 'خطأ', 'Errored')
+  return (
+    <div className="wf-card">
+      <div className="wf-head">
+        <span className="wf-name">{wf.name}</span>
+        <span className="wf-status" data-status={wf.status}>{statusText}</span>
+        <span className="num t-2xs text-faint">{wf.reportedCount} {L(lang, 'مُبلّغ', 'reported')}</span>
+      </div>
+      {wf.phases.length > 0 && (
+        <ol className="wf-phases">
+          {wf.phases.map((p, idx) => {
+            const state = wf.status === 'completed' || wf.status === 'superseded' ? 'done' : idx < wf.phases.length - 1 ? 'done' : wf.status === 'running' ? 'active' : 'pending'
+            return (
+              <li key={`${p}-${idx}`} className="wf-phase" data-state={state}>
+                <span className="wf-phase-dot" aria-hidden />
+                <span>{p}</span>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+      {wf.pendingHoles.length > 0 && (
+        <div className="wf-wait">{wf.pendingHoles.map((h) => h.name).join(' · ')}</div>
+      )}
+      {wf.pendingQuestions.length > 0 && (
+        <div className="wf-wait">{L(lang, 'سؤال تصعيد بانتظار إجابة الوكيل الرئيسي', 'Escalation waiting for the main agent')}</div>
+      )}
+      {wf.artifacts.length > 0 && (
+        <div className="wf-artifacts">
+          {wf.artifacts.map((a) => (
+            <span key={a.id} className="wf-artifact" data-primary={a.primary || undefined}>
+              <span className="wf-artifact-kind">{a.kind}</span>
+              <span className="min-w-0 flex-1 truncate">{a.title || a.id}</span>
+              {a.path && (
+                <button type="button" className="wf-artifact-open" onClick={() => openFileInStage(a.path ?? '')}>
+                  <Code2 size={11} /> {L(lang, 'فتح', 'Open')}
+                </button>
+              )}
+            </span>
+          ))}
         </div>
       )}
     </div>
@@ -128,6 +190,7 @@ function ToolDetails({ item }: { item: ToolItem }) {
 
   return (
     <div className="mt-1 mb-1.5 space-y-2 rounded-lg border border-hair/60 bg-bg/60 p-2.5">
+      {WORKFLOW_TOOLS.has(item.name) && <WorkflowCard item={item} />}
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-faint">
         <span className="mono">{item.name}</span>
         <span className="flex-1" />
@@ -227,6 +290,15 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
   const okWord = lang === 'en' ? 'Passed' : 'نجح'
   const running = row.item.status === 'running'
   const isErr = row.item.status === 'error'
+  const isDenied = row.item.status === 'denied'
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return
+    setNowTick(Date.now())
+    const t = setInterval(() => setNowTick(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [running])
+  const elapsed = running && row.item.startedAt ? fmtElapsed(nowTick - row.item.startedAt) : null
   const rowBodyId = `${row.key}-body`
   const expandable = !!(diff || row.item.output || row.item.image || row.item.input)
   return (
@@ -246,7 +318,7 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
         </span>
         <span className={`shrink-0 t-xs font-medium ${running ? 'stage-wave' : 'ev-label'}`}>{m.label}</span>
         {m.arg && (
-          <span className="ev-arg mono min-w-0 truncate t-2xs" dir="ltr">
+          <span className="ev-arg mono min-w-0 flex-1 truncate t-2xs" dir="ltr">
             {m.arg}
           </span>
         )}
@@ -260,7 +332,16 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
         {failWord && failWord !== okWord && (
           <span className="shrink-0 t-2xs font-medium text-coral/90">{failWord}</span>
         )}
-        <span className="flex-1" />
+        {isDenied && (
+          <span className="shrink-0 t-2xs font-medium text-coral/90" aria-label={L(lang, 'مرفوض', 'Denied')}>{L(lang, 'مرفوض', 'Denied')}</span>
+        )}
+        {elapsed && (
+          <span className="num shrink-0 t-2xs text-faint" dir="ltr">{elapsed}</span>
+        )}
+        {!m.arg && <span className="flex-1" />}
+        {expandable && (
+          <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />
+        )}
         {running ? (
           <LoaderCircle size={12} className="spin shrink-0 text-brass-hi" />
         ) : isErr ? (
@@ -268,9 +349,6 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
         ) : null}
         {row.item.ms != null && !running && (
           <span className="ev-time num shrink-0 t-2xs">{fmtMs(row.item.ms)}</span>
-        )}
-        {expandable && (
-          <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />
         )}
       </button>
       {open && (

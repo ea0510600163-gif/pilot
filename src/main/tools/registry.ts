@@ -5,6 +5,7 @@ import { browserTools } from './browser'
 import { computerTools } from './computer'
 import { fileTools } from './files'
 import { memoryTools } from './memory'
+import { planModeTools } from './planMode'
 import { projectTools } from './project'
 import { publishTools } from './publish'
 import { shellTools } from './shell'
@@ -15,6 +16,7 @@ import type { Tool } from './types'
 import { uploadTools } from './upload'
 import { verifyTools } from './verify'
 import { webTools } from './web'
+import { workflowTools } from './workflow'
 import { worktreeTools } from './worktree'
 
 export const ALL_TOOLS: Tool[] = [
@@ -31,7 +33,9 @@ export const ALL_TOOLS: Tool[] = [
   ...verifyTools,
   ...skillTools,
   ...worktreeTools,
-  ...subagentTools
+  ...subagentTools,
+  ...planModeTools,
+  ...workflowTools
 ]
 
 const BY_NAME = new Map<string, Tool>()

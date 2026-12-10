@@ -50,7 +50,8 @@ test('الموجّه يعرّف الأدوات الميدانية بدل أن ي
 
 test('نظام المهارات: مهارة Skill Creator واحدة بالإنجليزية ويدعم الإنشاء والحذف', () => {
   assert.ok(DEFAULT_SKILL_FILES['skill-creator'])
-  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 1)
+  assert.ok(DEFAULT_SKILL_FILES['dynamic-workflows'])
+  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 2)
   const dir = mkdtempSync(join(tmpdir(), 'nt-skills-'))
   try {
     ensureSkillsDir(dir)

@@ -1,5 +1,5 @@
 import { handleAccountLink } from './account'
-import { BrowserWindow, app, dialog } from 'electron'
+import { BrowserWindow, app, dialog, session } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { join } from 'path'
 import { flushAll, getWindow, send, setActivitySink, setWindow } from './bus'
@@ -29,6 +29,31 @@ if (!singleInstance) app.quit()
 const startupAt = performance.now()
 let winRef: BrowserWindow | null = null
 let runtimeInitialized = false
+
+function isAppOrigin(raw: string | undefined): boolean {
+  if (!raw) return false
+  try {
+    const url = new URL(raw)
+    if (url.protocol === 'file:') return true
+    const devUrl = process.env['ELECTRON_RENDERER_URL']
+    return !!devUrl && url.origin === new URL(devUrl).origin
+  } catch {
+    return false
+  }
+}
+
+function configureSessionPermissions(ses: Electron.Session) {
+  ses.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    const mediaTypes = (details as { mediaTypes?: Array<'video' | 'audio'> }).mediaTypes
+    const audioOnly = !mediaTypes || mediaTypes.every((t) => t === 'audio')
+    callback(permission === 'media' && audioOnly && isAppOrigin(details.requestingUrl))
+  })
+  ses.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
+    if (permission !== 'media') return false
+    if (details.mediaType === 'video') return false
+    return isAppOrigin(details.requestingUrl ?? requestingOrigin)
+  })
+}
 
 const ZOOM_STEP = 0.5
 const ZOOM_MIN = -3
@@ -151,6 +176,8 @@ app.whenReady().then(() => {
     app.quit()
     return
   }
+  app.on('session-created', (ses) => configureSessionPermissions(ses))
+  configureSessionPermissions(session.defaultSession)
   try { floatingHud.setLanguage(getSettings().language) } catch (e) { log.warn('تعذّر قراءة لغة الواجهة', String(e)) }
   setActivitySink((event) => floatingHud.onAgentEvent(event))
   if (app.isPackaged) app.setAsDefaultProtocolClient('nt-studio')

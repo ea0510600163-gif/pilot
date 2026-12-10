@@ -103,30 +103,29 @@ export function reduceResponses(st: ResponsesState, j: any, onText: (s: string) 
                 st.thinking += s.text
                 onThinking?.(s.text)
               }
+      const used = new Set<number>()
+      const next = new Map<number, ResponsesCall>()
       let k = 0
       for (const it of r.output) {
         if (it?.type === 'function_call') {
           const id = it.call_id || it.id || ''
           const finalArgs = typeof it.arguments === 'string' ? it.arguments : ''
-          const rawByIndex = st.calls.get(k)
-          const byIndexValid = !!rawByIndex && (!rawByIndex.name || !it.name || rawByIndex.name === it.name)
-          const byIdentity = [...st.calls.entries()].find(
-            ([, c]) => (id && c.id === id) || (!!it.name && c.name === it.name && finalArgs.length > 0 && c.args === finalArgs)
-          )
-          const targetKey = byIndexValid ? k : byIdentity?.[0]
-          if (targetKey !== undefined) {
-            const cur = st.calls.get(targetKey)!
-            st.calls.set(targetKey, {
-              id: id || cur.id,
-              name: it.name || cur.name,
-              args: finalArgs.length ? finalArgs : cur.args
-            })
-          } else {
-            st.calls.set(1000 + k, { id, name: it.name || '', args: finalArgs })
-          }
+          const entries = [...st.calls.entries()].filter(([kk]) => !used.has(kk))
+          const byId = id ? entries.find(([, c]) => c.id === id) : undefined
+          const byNameArgs = entries.find(([, c]) => !!it.name && c.name === it.name && finalArgs.length > 0 && c.args === finalArgs)
+          const byIndex = entries.find(([kk]) => kk === k)
+          const hit = byId ?? byNameArgs ?? byIndex
+          if (hit) used.add(hit[0])
+          const cur = hit?.[1]
+          next.set(k, {
+            id: id || cur?.id || '',
+            name: it.name || cur?.name || '',
+            args: finalArgs.length ? finalArgs : (cur?.args ?? '')
+          })
         }
         k++
       }
+      st.calls = next
     }
     st.done = true
   }

@@ -1,6 +1,6 @@
 import { ChevronDown, LoaderCircle, Plug, RefreshCw, Search, Unplug } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { IntegrationState, IntegrationStatus } from '@shared/types'
+import type { CustomMcpInfo, IntegrationState, IntegrationStatus, McpImportSource } from '@shared/types'
 import { CATEGORIES, PLATFORMS, PLATFORM_IDS } from '@shared/integrations'
 import { useStore } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
@@ -282,6 +282,241 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
   )
 }
 
+function CustomMcpsSection() {
+  const { lang } = useLang()
+  const notify = useStore((s) => s.notify)
+  const [list, setList] = useState<CustomMcpInfo[]>([])
+  const [name, setName] = useState('')
+  const [transport, setTransport] = useState<'http' | 'stdio'>('http')
+  const [url, setUrl] = useState('')
+  const [command, setCommand] = useState('')
+  const [argsText, setArgsText] = useState('')
+  const [envText, setEnvText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [sources, setSources] = useState<McpImportSource[] | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [importTarget, setImportTarget] = useState<'global' | 'project'>('global')
+  const [importBusy, setImportBusy] = useState(false)
+  const [importNote, setImportNote] = useState('')
+
+  const load = () => {
+    void window.nt.integrations.listCustom().then(setList).catch(() => {})
+  }
+  useEffect(load, [])
+
+  const parseRecord = (text: string): Record<string, string> | undefined => {
+    const out: Record<string, string> = {}
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim()
+      if (!t) continue
+      const idx = t.indexOf('=')
+      if (idx <= 0) continue
+      out[t.slice(0, idx).trim()] = t.slice(idx + 1).trim()
+    }
+    return Object.keys(out).length ? out : undefined
+  }
+
+  const add = async () => {
+    if (busy || !name.trim()) return
+    setBusy(true)
+    try {
+      const args = argsText.trim() ? argsText.trim().split(/\s+/).filter(Boolean) : []
+      const updated = await window.nt.integrations.addCustom({
+        name: name.trim(),
+        transport,
+        url: transport === 'http' ? url.trim() : undefined,
+        command: transport === 'stdio' ? command.trim() : undefined,
+        args: transport === 'stdio' ? args : undefined,
+        env: transport === 'stdio' ? parseRecord(envText) : undefined
+      })
+      setList(updated)
+      setName('')
+      setUrl('')
+      setCommand('')
+      setArgsText('')
+      setEnvText('')
+      notify(L(lang, 'أُضيف الموصل المخصص وبدأ الربط.', 'Custom connector added; connecting.'), 'info')
+    } catch (e) {
+      notify(`${L(lang, 'تعذّرت إضافة الموصل', 'Could not add connector')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (slug: string, display: string) => {
+    const ok = await confirmAction({
+      title: L(lang, `حذف الموصل «${display}»`, `Delete connector "${display}"`),
+      message: L(lang, 'ستُحذف إعدادات الخادم المحفوظة وتُزال أدواته من الوكيل نهائيًا. يمكنك إضافته مجددًا في أي وقت.', 'The saved server settings are deleted and its tools are removed from the agent permanently. You can add it again anytime.'),
+      confirmLabel: L(lang, 'حذف', 'Delete'),
+      tone: 'coral'
+    })
+    if (!ok) return
+    try {
+      setList(await window.nt.integrations.removeCustom(slug))
+    } catch (e) {
+      notify(`${L(lang, 'تعذّر حذف الموصل', 'Could not delete connector')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
+    }
+  }
+
+  const scanImports = async () => {
+    setImportBusy(true)
+    try {
+      const found = await window.nt.integrations.scanMcpImports()
+      setSources(found)
+      const initial = new Set<string>()
+      for (const s of found) for (const sv of s.servers) if (!sv.skipReason) initial.add(`${s.id}\n${sv.name}`)
+      setSelected(initial)
+      setImportNote(found.length ? '' : L(lang, 'لم تُعثر على إعدادات MCP في أي تطبيق آخر على هذا الجهاز.', 'No MCP settings found in any other app on this machine.'))
+    } catch (e) {
+      notify(`${L(lang, 'تعذّر فحص إعدادات MCP', 'Could not scan MCP settings')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const runImport = async () => {
+    if (importBusy || !selected.size) return
+    setImportBusy(true)
+    try {
+      const selections = [...selected].map((key) => {
+        const [sourceId, name] = key.split('\n')
+        return { sourceId, name }
+      })
+      const res = await window.nt.integrations.importMcpServers(selections, importTarget)
+      load()
+      const parts: string[] = []
+      if (res.imported.length) parts.push(L(lang, `استُوردت: ${res.imported.join('، ')}`, `Imported: ${res.imported.join(', ')}`))
+      if (res.skipped.length) parts.push(L(lang, `تُركت (موجودة مسبقًا): ${res.skipped.map((x) => x.name).join('، ')}`, `Skipped (already exists): ${res.skipped.map((x) => x.name).join(', ')}`))
+      if (res.failed.length) parts.push(L(lang, `فشلت: ${res.failed.map((x) => `${x.name} (${x.error})`).join('، ')}`, `Failed: ${res.failed.map((x) => `${x.name} (${x.error})`).join(', ')}`))
+      setImportNote(parts.join(' · ') || L(lang, 'لا شيء للاستيراد.', 'Nothing to import.'))
+    } catch (e) {
+      notify(`${L(lang, 'تعذّر الاستيراد', 'Could not import')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const togglePick = (key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  return (
+    <section className="int-group">
+      <h3 className="int-group-title">
+        {L(lang, 'خادمات MCP مخصصة', 'Custom MCP servers')}
+        <span className="num">{list.length}</span>
+      </h3>
+      <div className="int-rows">
+        {list.map((m) => (
+          <article key={m.slug} className="int-item" data-status={m.status}>
+            <div className="int-summary" style={{ cursor: 'default' }}>
+              <span className="int-icon"><Plug size={17} /></span>
+              <span className="int-name">{m.name}</span>
+              <span className="int-status" data-status={m.status}>{STATUS[m.status][lang]}</span>
+              <span className="num t-2xs text-faint">{m.tools.length} {L(lang, 'أداة', 'tools')}</span>
+              <button type="button" className="btn btn-ghost" onClick={() => void remove(m.slug, m.name)}>
+                <Unplug size={13} /> {L(lang, 'حذف', 'Remove')}
+              </button>
+            </div>
+            <p className="int-desc" dir="auto">{m.transport === 'http' ? m.url : `${m.command ?? ''}`}{m.detail ? ` — ${m.detail}` : ''}</p>
+          </article>
+        ))}
+      </div>
+      <div className="int-body" style={{ marginTop: 8 }}>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="flex flex-col gap-1">
+            <span className="t-2xs text-faint">{L(lang, 'الاسم', 'Name')}</span>
+            <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="My MCP server" />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="t-2xs text-faint">{L(lang, 'النقل', 'Transport')}</span>
+            <select className="field" value={transport} onChange={(e) => setTransport(e.target.value === 'stdio' ? 'stdio' : 'http')}>
+              <option value="http">HTTP</option>
+              <option value="stdio">stdio</option>
+            </select>
+          </label>
+          {transport === 'http' ? (
+            <label className="flex min-w-52 flex-1 flex-col gap-1">
+              <span className="t-2xs text-faint">{L(lang, 'رابط الخادم', 'Server URL')}</span>
+              <input className="field mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" dir="ltr" />
+            </label>
+          ) : (
+            <>
+              <label className="flex min-w-44 flex-1 flex-col gap-1">
+                <span className="t-2xs text-faint">{L(lang, 'الأمر', 'Command')}</span>
+                <input className="field mono" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx -y @modelcontextprotocol/server-filesystem" dir="ltr" />
+              </label>
+              <label className="flex min-w-36 flex-1 flex-col gap-1">
+                <span className="t-2xs text-faint">{L(lang, 'الحجج (مسافة بينها)', 'Args (space-separated)')}</span>
+                <input className="field mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="/path/to/dir" dir="ltr" />
+              </label>
+              <label className="flex min-w-36 flex-1 flex-col gap-1">
+                <span className="t-2xs text-faint">{L(lang, 'البيئة KEY=value لكل سطر', 'Env KEY=value per line')}</span>
+                <input className="field mono" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="API_KEY=…" dir="ltr" />
+              </label>
+            </>
+          )}
+          <button type="button" className="btn btn-brass" disabled={busy || !name.trim()} onClick={() => void add()}>
+            {busy ? <LoaderCircle size={13} className="spin" /> : <Plug size={13} />}
+            {L(lang, 'إضافة وربط', 'Add & connect')}
+          </button>
+        </div>
+        <p className="int-desc">{L(lang, 'أدوات الخادم تظهر للوكيل ببادئة مخصصة وتخضع لبوابة الموافقة نفسها.', 'Server tools reach the agent with a custom prefix under the same approval gate.')}</p>
+      </div>
+      <div className="int-body" style={{ marginTop: 8 }}>
+        <div className="flex flex-wrap items-end gap-2">
+          <button type="button" className="btn btn-ghost" disabled={importBusy} onClick={() => void scanImports()}>
+            {importBusy ? <LoaderCircle size={13} className="spin" /> : <Search size={13} />}
+            {L(lang, 'فحص إعدادات MCP في تطبيقات أخرى', 'Scan MCP settings in other apps')}
+          </button>
+          {sources && (
+            <>
+              <label className="flex flex-col gap-1">
+                <span className="t-2xs text-faint">{L(lang, 'نطاق الاستيراد', 'Import target')}</span>
+                <select className="field" value={importTarget} onChange={(e) => setImportTarget(e.target.value === 'project' ? 'project' : 'global')}>
+                  <option value="global">{L(lang, 'عام (هذا الجهاز)', 'Global (this machine)')}</option>
+                  <option value="project">{L(lang, 'مشروع (مساحة العمل)', 'Project (workspace)')}</option>
+                </select>
+              </label>
+              <button type="button" className="btn btn-brass" disabled={importBusy || !selected.size} onClick={() => void runImport()}>
+                {L(lang, `استيراد ${selected.size} خادم`, `Import ${selected.size} server(s)`)}
+              </button>
+            </>
+          )}
+        </div>
+        {sources && sources.length > 0 && (
+          <div className="grid gap-2" style={{ marginTop: 8 }}>
+            {sources.map((src) => (
+              <div key={src.id}>
+                <p className="int-desc"><strong>{src.label}</strong> · {src.scope} · <span dir="ltr">{src.path}</span></p>
+                <div className="flex flex-wrap gap-2">
+                  {src.servers.map((sv) => {
+                    const key = `${src.id}\n${sv.name}`
+                    const disabled = !!sv.skipReason
+                    return (
+                      <label key={key} className="int-chip" style={{ opacity: disabled ? 0.5 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}>
+                        <input type="checkbox" checked={selected.has(key)} disabled={disabled} onChange={() => togglePick(key)} />
+                        <span dir="ltr">{sv.name}</span>
+                        <span className="t-2xs text-faint">{sv.transport}{sv.skipReason ? ` · ${sv.skipReason}` : ''}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {importNote && <p className="int-desc" style={{ marginTop: 6 }}>{importNote}</p>}
+      </div>
+    </section>
+  )
+}
+
 export default function IntegrationsHub() {
   const { lang } = useLang()
   const integrations = useStore((s) => s.integrations)
@@ -335,6 +570,7 @@ export default function IntegrationsHub() {
             </section>
           ))}
         </div>
+        <CustomMcpsSection />
         <p className="int-foot">
           {L(
             lang,

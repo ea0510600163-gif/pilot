@@ -28,6 +28,24 @@ export default function AccountGate({ children }: { children: React.ReactNode })
     setFailed(false)
     try { await window.nt.account.signIn() } catch { setFailed(true) } finally { setBusy(false) }
   }
+  const retry = async () => {
+    setBusy(true)
+    try {
+      const value = await window.nt.account.state()
+      setAccount(value)
+      setFailed(false)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const errorText =
+    account?.error === 'account_unavailable'
+      ? L(lang, 'تعذّر الاتصال بخادم الحساب. تحقق من الإنترنت ثم أعد المحاولة.', 'Could not reach the account server. Check your connection and try again.')
+      : account?.error === 'account_sign_in_failed'
+        ? L(lang, 'لم يكتمل تسجيل الدخول. أعد فتح نافذة الدخول وأكمله في المتصفح.', 'Sign-in did not complete. Reopen the sign-in window and finish it in your browser.')
+        : L(lang, 'تعذّر الاتصال بالحساب. تحقق من اتصال الإنترنت وأعد المحاولة.', 'Could not connect to your account. Check your connection and try again.')
   return (
     <div className="gate-screen flex h-full flex-col">
       <header className="drag flex h-[46px] shrink-0 items-center justify-between px-2">
@@ -54,9 +72,12 @@ export default function AccountGate({ children }: { children: React.ReactNode })
 
       <div className="mx-auto w-full max-w-[440px] shrink-0 px-6 pb-10">
         {(failed || account?.error) && (
-          <p role="alert" className="mb-3 text-center t-sm text-coral">
-            {L(lang, 'تعذّر الاتصال بالحساب. تحقق من اتصال الإنترنت وأعد المحاولة.', 'Could not connect to your account. Check your connection and try again.')}
-          </p>
+          <div className="mb-3 text-center">
+            <p role="alert" className="t-sm text-coral">{errorText}</p>
+            <button type="button" className="btn btn-ghost mt-2 t-sm" disabled={busy} onClick={() => void retry()}>
+              {L(lang, 'إعادة المحاولة', 'Retry')}
+            </button>
+          </div>
         )}
         {account?.pending && (
           <p role="status" className="mb-3 text-center t-sm text-mute">

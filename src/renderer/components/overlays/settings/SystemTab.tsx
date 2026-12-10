@@ -16,7 +16,7 @@ import { useLang } from '@/lib/i18n'
 import { errText, SectionCard } from '@/components/settingsShared'
 import { PERMISSION_OPTIONS, applyPermissionMode, pickPermissionText } from '@/components/PermissionPicker'
 
-type LimitKey = 'maxSteps' | 'maxTotalStepsAcrossResumes' | 'maxRunMs' | 'commandTimeoutSec' | 'compactAtPercent' | 'maxOutputTokens'
+type LimitKey = 'maxSteps' | 'maxTotalStepsAcrossResumes' | 'maxRunMs' | 'commandTimeoutSec' | 'compactAtPercent' | 'maxOutputTokens' | 'autoArchiveDays'
 
 const LIMITS: { k: LimitKey; min: number; max: number; scale?: number; defaultValue: number }[] = [
   { k: 'maxSteps', min: 1, max: 100000, defaultValue: DEFAULT_MAX_STEPS },
@@ -24,7 +24,8 @@ const LIMITS: { k: LimitKey; min: number; max: number; scale?: number; defaultVa
   { k: 'maxRunMs', min: 1, max: 1440, scale: 60_000, defaultValue: DEFAULT_MAX_RUN_MS },
   { k: 'commandTimeoutSec', min: 1, max: 86400, defaultValue: DEFAULT_COMMAND_TIMEOUT_SEC },
   { k: 'compactAtPercent', min: 10, max: 99, defaultValue: DEFAULT_COMPACT_AT_PERCENT },
-  { k: 'maxOutputTokens', min: 256, max: 2000000, defaultValue: DEFAULT_MAX_OUTPUT_TOKENS }
+  { k: 'maxOutputTokens', min: 256, max: 2000000, defaultValue: DEFAULT_MAX_OUTPUT_TOKENS },
+  { k: 'autoArchiveDays', min: 0, max: 3650, defaultValue: 0 }
 ]
 
 function limitText(lang: Lang, k: LimitKey): { label: string; hint: string } {
@@ -35,6 +36,7 @@ function limitText(lang: Lang, k: LimitKey): { label: string; hint: string } {
     case 'commandTimeoutSec': return { label: lang === 'ar' ? 'مهلة الأمر (ثانية)' : 'Command timeout (seconds)', hint: lang === 'ar' ? '1 – 86,400 ثانية' : '1 – 86,400 seconds' }
     case 'compactAtPercent': return { label: lang === 'ar' ? 'تلخيص السياق عند %' : 'Compact context at %', hint: '10 – 99%' }
     case 'maxOutputTokens': return { label: lang === 'ar' ? 'أقصى tokens للرد' : 'Max reply tokens', hint: '256 – 2,000,000' }
+    case 'autoArchiveDays': return { label: lang === 'ar' ? 'الأرشفة التلقائية بعد (يوم) — 0 = إيقاف' : 'Auto-archive after (days) — 0 = off', hint: lang === 'ar' ? '0 – 3,650 يوماً بلا نشاط' : '0 – 3,650 days idle' }
   }
 }
 
@@ -54,6 +56,14 @@ export default function SystemTab() {
   const [root, setRoot] = useState(settings?.workspaceRoot ?? '')
   useEffect(() => { setRoot(settings?.workspaceRoot ?? '') }, [settings?.workspaceRoot])
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+  const [allowText, setAllowText] = useState('')
+  const [disallowText, setDisallowText] = useState('')
+  useEffect(() => { setAllowText((settings?.permissionAllowedTools ?? []).join(', ')) }, [settings?.permissionAllowedTools])
+  useEffect(() => { setDisallowText((settings?.permissionDisallowedTools ?? []).join(', ')) }, [settings?.permissionDisallowedTools])
+  const commitToolList = (value: string, key: 'permissionAllowedTools' | 'permissionDisallowedTools') => {
+    const list = value.split(/[\s,]+/).filter(Boolean)
+    void setSettings({ [key]: list }).catch((e) => notify(lang === 'ar' ? `تعذّر حفظ القائمة: ${errText(e)}` : `Could not save list: ${errText(e)}`, 'error'))
+  }
   useEffect(() => {
     let alive = true
     void window.nt.app.info().then((x) => { if (alive) setAppInfo(x) }).catch(() => {})
@@ -89,13 +99,57 @@ export default function SystemTab() {
             const I = o.icon
             const t = pickPermissionText(o, lang)
             return (
-              <button key={o.id} type="button" role="option" aria-selected={settings.permissionMode === o.id} title={t.hint} onClick={() => void applyPermissionMode(o.id)} className="seg-item">
-                <I size={15} /> {t.label}
+              <button key={o.id} type="button" role="option" aria-selected={settings.permissionMode === o.id} title={`${t.label} — ${t.hint}`} onClick={() => void applyPermissionMode(o.id)} className="seg-item">
+                <I size={15} /> {t.short}
               </button>
             )
           })}
         </div>
         <p className="set-hint">{pickPermissionText(activePermission, lang).hint}</p>
+        <label className="mt-3 flex items-center gap-2 t-sm">
+          <input
+            type="checkbox"
+            checked={settings.autoApproveHighRisk === true}
+            onChange={(e) => void setSettings({ autoApproveHighRisk: e.target.checked }).catch((err) => notify(lang === 'ar' ? `تعذّر حفظ الإعداد: ${errText(err)}` : `Could not save setting: ${errText(err)}`, 'error'))}
+          />
+          <span>{lang === 'ar' ? 'الموافقة التلقائية على الإجراءات عالية الخطورة غير الحرجة (في وضعي السؤال والتعديلات)' : 'Auto-approve high-risk but non-critical actions (in Ask and Accept-edits modes)'}</span>
+        </label>
+        <div className="mt-4">
+          <label className="set-label" htmlFor="perm-allowed-tools">{lang === 'ar' ? 'أدوات مسموحة دائماً (افصل بفاصلة) — تتجاوز سؤال الوضعين ask/edit' : 'Always-allowed tools (comma-separated) — bypass prompts in ask/edit modes'}</label>
+          <input
+            id="perm-allowed-tools"
+            dir="ltr"
+            className="field mono"
+            value={allowText}
+            onChange={(e) => setAllowText(e.target.value)}
+            onBlur={() => commitToolList(allowText, 'permissionAllowedTools')}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitToolList(allowText, 'permissionAllowedTools') } }}
+            placeholder="write_file, run_command"
+          />
+          {(settings.permissionAllowedTools ?? []).length > 0 && (
+            <button type="button" className="chip mt-2" onClick={() => { setAllowText(''); void setSettings({ permissionAllowedTools: [] }) }}>
+              {lang === 'ar' ? 'استعادة الافتراضي (فارغ)' : 'Restore default (empty)'}
+            </button>
+          )}
+        </div>
+        <div className="mt-4">
+          <label className="set-label" htmlFor="perm-disallowed-tools">{lang === 'ar' ? 'أدوات ممنوعة دائماً (افصل بفاصلة) — تُرفض في كل الأوضاع عدا التام والمستقل' : 'Always-denied tools (comma-separated) — rejected in every mode except full and guarded'}</label>
+          <input
+            id="perm-disallowed-tools"
+            dir="ltr"
+            className="field mono"
+            value={disallowText}
+            onChange={(e) => setDisallowText(e.target.value)}
+            onBlur={() => commitToolList(disallowText, 'permissionDisallowedTools')}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitToolList(disallowText, 'permissionDisallowedTools') } }}
+            placeholder="publish_site"
+          />
+          {(settings.permissionDisallowedTools ?? []).length > 0 && (
+            <button type="button" className="chip mt-2" onClick={() => { setDisallowText(''); void setSettings({ permissionDisallowedTools: [] }) }}>
+              {lang === 'ar' ? 'استعادة الافتراضي (فارغ)' : 'Restore default (empty)'}
+            </button>
+          )}
+        </div>
       </SectionCard>
 
       <SectionCard
@@ -189,7 +243,7 @@ export default function SystemTab() {
                   className="field mono num"
                   min={f.min}
                   max={f.max}
-                  value={settings[f.k] / scale}
+                  value={(settings[f.k] ?? f.defaultValue) / scale}
                   onChange={(e) => void setSettings({ [f.k]: Math.min(f.max, Math.max(f.min, +e.target.value || f.min)) * scale })}
                 />
                 <p className="set-hint num">{t.hint}</p>

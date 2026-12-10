@@ -72,6 +72,7 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
   const [name, setName] = useState(initial?.name ?? '')
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '')
   const [apiKey, setApiKey] = useState('')
+  const [clearKey, setClearKey] = useState(false)
   const [style, setStyle] = useState<ApiStyle>(initial?.apiStyle ?? 'openai')
   const [opencode, setOpencode] = useState<boolean>(initial?.opencode ?? false)
   const [models, setModels] = useState<ModelInfo[]>(initial?.models ?? [])
@@ -114,7 +115,7 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
   const urlBad = baseUrl.trim() !== '' && !urlOk
   const endpointPreview = urlOk ? endpointUrl(baseUrl.trim(), style, operationForStyle(style), initial?.barePath ?? false) : ''
   const madar = isMadarEndpoint(baseUrl)
-  const valid = baseUrl.trim() && urlOk && models.length > 0 && (apiKey.trim() || initial?.hasKey || initial?.keyless || isLocalBaseUrl(baseUrl) || madar)
+  const valid = baseUrl.trim() && urlOk && models.length > 0 && (apiKey.trim() || (!clearKey && initial?.hasKey) || initial?.keyless || isLocalBaseUrl(baseUrl) || madar)
 
   const addModel = (id: string) => {
     const t = id.trim()
@@ -147,7 +148,7 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
     setBusy('save')
     setErr('')
     try {
-      const p = await window.nt.providers.save({ id: initial?.id, name: name || host() || (lang === 'ar' ? 'مزوّد' : 'Provider'), baseUrl, apiKey, apiStyle: style, models, opencode, headers: initial?.headers, barePath: initial?.barePath, tool: initial?.tool, keyless: initial?.keyless })
+      const p = await window.nt.providers.save({ id: initial?.id, name: name || host() || (lang === 'ar' ? 'مزوّد' : 'Provider'), baseUrl, ...(apiKey.trim() ? { apiKey } : {}), ...(clearKey && !apiKey.trim() ? { clearKey: true } : {}), apiStyle: style, models, opencode, headers: initial?.headers, barePath: initial?.barePath, tool: initial?.tool, keyless: initial?.keyless })
       await refresh()
       onDone()
       if (!isMadarEndpoint(p.baseUrl)) {
@@ -172,7 +173,15 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
             {preset?.keyUrl && <a href={preset.keyUrl} target="_blank" rel="noreferrer noopener">{L(lang, 'إنشاء مفتاح', 'Get a key')} <ExternalLink size={13} /></a>}
           </div>
           <input id={keyId} ref={keyInput} dir="ltr" type="password" autoComplete="off" className="field mono" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={initial?.hasKey ? '••••••••••••' : 'sk-…'} />
-          {initial?.hasKey && <p className="set-hint mt-2">{L(lang, 'اتركه فارغاً للإبقاء على المفتاح المحفوظ.', 'Leave blank to keep the saved key.')}</p>}
+          {initial?.hasKey && (
+            <>
+              <p className="set-hint mt-2">{L(lang, 'اتركه فارغاً للإبقاء على المفتاح المحفوظ.', 'Leave blank to keep the saved key.')}</p>
+              <label className="mt-2 flex items-center gap-2 t-sm">
+                <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} />
+                {L(lang, 'مسح المفتاح المحفوظ عند الحفظ', 'Clear the saved key on save')}
+              </label>
+            </>
+          )}
           {isLocalBaseUrl(baseUrl) && <p className="set-hint mt-2">{L(lang, 'المفتاح اختياري للاتصال المحلي.', 'The key is optional for local connections.')}</p>}
         </>}
       </div>

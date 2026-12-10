@@ -247,22 +247,153 @@ test('الوضع full ينفّذ العادي بلا سؤال', async () => {
   }
 })
 
-test('الوضع full يسأل فقط للحساس جداً', async () => {
-  const critical = [
-    ['delete_path', { path: 'C:\\proj' }],
-    ['run_command', { command: 'Remove-Item C:\\ -Recurse -Force' }],
-    ['publish_site', { dir: 'dist', repo: 'r' }],
-    ['read_file', { path: '.env' }],
-    ['browser_upload', { paths: 'photo.png', ref: 4 }],
-    ['memory', { action: 'forget', query: 'n1' }]
-  ]
-  for (const [toolName, args] of critical) {
+const CRITICAL_CALLS = [
+  ['delete_path', { path: 'C:\\proj' }],
+  ['run_command', { command: 'Remove-Item C:\\ -Recurse -Force' }],
+  ['publish_site', { dir: 'dist', repo: 'r' }],
+  ['read_file', { path: '.env' }],
+  ['browser_upload', { paths: 'photo.png', ref: 4 }],
+  ['memory', { action: 'forget', query: 'n1' }]
+]
+
+test('الوضع guarded يتجاوز الكل إلا الأوامر الخطرة', async () => {
+  for (const [toolName, args] of CRITICAL_CALLS.filter(([t]) => t !== 'run_command')) {
     globalThis.__sent = []
-    const promise = gateTool({ permissionMode: 'full', sessionId: 'sess', toolName, args })
+    assert.equal(await gateTool({ permissionMode: 'guarded', sessionId: 'sess', toolName, args }), null, `توقّع تجاوزاً: ${toolName}`)
+    assert.equal(globalThis.__sent.length, 0)
+  }
+  globalThis.__sent = []
+  const promise = gateTool({ permissionMode: 'guarded', sessionId: 'sess', toolName: 'run_command', args: { command: 'Remove-Item C:\\proj -Recurse -Force' } })
+  await tick()
+  assert.equal(globalThis.__sent.length, 1)
+  answerApproval(globalThis.__sent[0].payload.requestId, true)
+  assert.equal(await promise, null)
+})
+
+test('وضع ask (build) يسأل قبل التغيير والأمر ويمرر القرائي الآمن', async () => {
+  const cwd = workspace()
+  try {
+    writeFileSync(join(cwd, 'exists.txt'), 'before')
+    const asks = [
+      ['write_file', { path: 'brand-new.txt', content: 'x' }, { cwd }],
+      ['edit_file', { path: 'exists.txt', old_str: 'before', new_str: 'after' }, { cwd }],
+      ['run_command', { command: 'npm run build' }, {}],
+      ['computer', { action: 'click', x: 1, y: 2 }, {}]
+    ]
+    for (const [toolName, args, extra] of asks) {
+      globalThis.__sent = []
+      const promise = gateTool({ permissionMode: 'ask', sessionId: 'sess', toolName, args, ...extra })
+      await tick()
+      assert.equal(globalThis.__sent.length, 1, `توقّع سؤال بناء: ${toolName}`)
+      answerApproval(globalThis.__sent[0].payload.requestId, true)
+      assert.equal(await promise, null)
+    }
+    const allows = [
+      ['run_command', { command: 'git status --short' }, {}],
+      ['run_command', { command: 'Get-Content package.json' }, {}],
+      ['memory', { action: 'remember', text: 'note' }, {}],
+      ['computer', { action: 'screenshot' }, {}]
+    ]
+    for (const [toolName, args, extra] of allows) {
+      globalThis.__sent = []
+      assert.equal(await gateTool({ permissionMode: 'ask', sessionId: 'sess', toolName, args, ...extra }), null, `توقّع سماح بناء: ${toolName}`)
+      assert.equal(globalThis.__sent.length, 0)
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test('الوضع full لا يسأل أبداً حتى عن الحساس جداً', async () => {
+  for (const [toolName, args] of CRITICAL_CALLS) {
+    globalThis.__sent = []
+    assert.equal(await gateTool({ permissionMode: 'full', sessionId: 'sess', toolName, args }), null, `توقّع مروراً مباشراً: ${toolName}`)
+    assert.equal(globalThis.__sent.length, 0)
+  }
+})
+
+test('الوضع plan يرفض التغيير والخطر ويسمح بالقراءة', async () => {
+  const denied = [
+    ['write_file', { path: 'new.txt', content: 'x' }],
+    ['edit_file', { path: 'a.ts', old_str: 'a', new_str: 'b' }],
+    ['run_command', { command: 'npm run build' }],
+    ['delete_path', { path: 'C:\\proj' }],
+    ['read_file', { path: '.env' }],
+    ['computer', { action: 'click', x: 1, y: 2 }],
+    ['browser_click', { ref: 1 }]
+  ]
+  for (const [toolName, args] of denied) {
+    const r = await gateTool({ permissionMode: 'plan', sessionId: 'sess', toolName, args })
+    assert.equal(typeof r, 'string', `توقّع رفض خطة: ${toolName}`)
+    assert.match(r, /الخطة/)
+  }
+  const allowed = [
+    ['read_file', { path: 'src/index.ts' }],
+    ['grep', { pattern: 'x' }],
+    ['computer', { action: 'screenshot' }],
+    ['memory', { action: 'recall', query: 'n' }]
+  ]
+  for (const [toolName, args] of allowed) {
+    assert.equal(await gateTool({ permissionMode: 'plan', sessionId: 'sess', toolName, args }), null, `توقّع سماح خطة: ${toolName}`)
+  }
+})
+
+test('الوضع edit يسمح بتعديل الملفات تلقائياً ويسأل عن الحذف', async () => {
+  const cwd = workspace()
+  try {
+    writeFileSync(join(cwd, 'exists.txt'), 'before')
+    globalThis.__sent = []
+    assert.equal(await gateTool({ permissionMode: 'edit', sessionId: 'sess', toolName: 'write_file', args: { path: 'exists.txt', content: 'after' }, cwd }), null)
+    assert.equal(await gateTool({ permissionMode: 'edit', sessionId: 'sess', toolName: 'edit_file', args: { path: 'exists.txt', old_str: 'before', new_str: 'after' }, cwd }), null)
+    assert.equal(globalThis.__sent.length, 0)
+    const promise = gateTool({ permissionMode: 'edit', sessionId: 'sess', toolName: 'delete_path', args: { path: join(cwd, 'exists.txt') } })
     await tick()
-    assert.equal(globalThis.__sent.length, 1, `توقّع سؤالاً: ${toolName}`)
-    answerApproval(globalThis.__sent[0].payload.requestId, true)
-    assert.equal(await promise, null)
+    assert.equal(globalThis.__sent.length, 1)
+    answerApproval(globalThis.__sent[0].payload.requestId, false)
+    assert.equal(await promise, DENIED)
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test('راية autoApproveHighRisk لا تتجاوز فرع الموافقة المطلوبة في build', async () => {
+  for (const flag of [false, true]) {
+    globalThis.__sent = []
+    const promise = gateTool({ permissionMode: 'ask', autoApproveHighRisk: flag, sessionId: 'sess', toolName: 'run_command', args: { command: 'git restore .' } })
+    await tick()
+    assert.equal(globalThis.__sent.length, 1, `توقّع سؤالاً رغم الراية=${flag}`)
+    answerApproval(globalThis.__sent[0].payload.requestId, false)
+    assert.equal(await promise, DENIED)
+  }
+})
+
+test('قائمتا السماح والمنع بترتيب المقيّم: المنع يسبق والسماح يتجاوز البناء', async () => {
+  globalThis.__sent = []
+  assert.equal(await gateTool({ permissionMode: 'ask', disallowedTools: ['read_file'], sessionId: 'sess', toolName: 'read_file', args: { path: 'src/index.ts' } }) !== null, true)
+  assert.equal(globalThis.__sent.length, 0)
+  const cwd = workspace()
+  try {
+    writeFileSync(join(cwd, 'exists.txt'), 'before')
+    globalThis.__sent = []
+    assert.equal(await gateTool({ permissionMode: 'ask', allowedTools: ['write_file'], sessionId: 'sess', toolName: 'write_file', args: { path: 'exists.txt', content: 'after' }, cwd }), null)
+    assert.equal(await gateTool({ permissionMode: 'ask', allowedTools: ['write_file'], sessionId: 'sess', toolName: 'edit_file', args: { path: 'exists.txt', old_str: 'before', new_str: 'after' }, cwd }), null)
+    assert.equal(globalThis.__sent.length, 0)
+    assert.equal(await gateTool({ permissionMode: 'full', disallowedTools: ['read_file'], sessionId: 'sess', toolName: 'read_file', args: { path: 'src/index.ts' } }), null)
+    assert.equal(await gateTool({ permissionMode: 'guarded', disallowedTools: ['delete_path'], sessionId: 'sess', toolName: 'delete_path', args: { path: 'C:\\proj' } }), null)
+    assert.equal(await gateTool({ permissionMode: 'plan', allowedTools: ['write_file'], sessionId: 'sess', toolName: 'write_file', args: { path: 'brand-new.txt', content: 'x' }, cwd }) !== null, true)
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+test('قواعد git الخطر الموسعة تُبوَّب في guarded', async () => {
+  for (const command of ['git push --force-with-lease origin main', 'git push --mirror origin', 'git stash clear']) {
+    globalThis.__sent = []
+    const promise = gateTool({ permissionMode: 'guarded', sessionId: 'sess', toolName: 'run_command', args: { command } })
+    await tick()
+    assert.equal(globalThis.__sent.length, 1, `توقّع سؤال خطر: ${command}`)
+    answerApproval(globalThis.__sent[0].payload.requestId, false)
+    assert.equal(await promise, DENIED)
   }
 })
 

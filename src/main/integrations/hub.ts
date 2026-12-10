@@ -1,5 +1,8 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { homedir } from 'os'
 import { join } from 'path'
-import type { IntegrationId, IntegrationOperation, IntegrationState, IntegrationStatus } from '@shared/types'
+import type { CustomMcpInfo, CustomMcpInput, IntegrationId, IntegrationOperation, IntegrationState, IntegrationStatus, McpImportResult, McpImportSource } from '@shared/types'
+import { getSettings } from '../store/providers'
 import { PLATFORMS, PLATFORM_IDS, classifyTool, isConnectorEnabled, namespacedToolName, operationTitle, type ToolFacts } from '@shared/integrations'
 import { send } from '../bus'
 import { log } from '../logger'
@@ -504,7 +507,7 @@ export async function callIntegrationTool(name: string, args: unknown, signal: A
   const entry = integrationToolEntry(name)
   if (!entry) throw new Error(`أداة تكامل غير معروفة: ${name}`)
   const r = rt(entry.platform)
-  if (!r.client) throw new Error(`منصة ${PLATFORMS[entry.platform].name.en} غير متصلة`)
+  if (!r.client) throw new Error(`منصة ${PLATFORMS[entry.platform]?.name.en ?? entry.platform} غير متصلة`)
   const started = Date.now()
   try {
     const res = await r.client.callTool(entry.tool, args, signal)
@@ -512,7 +515,7 @@ export async function callIntegrationTool(name: string, args: unknown, signal: A
     broadcast()
     return res
   } catch (e) {
-    if (e instanceof McpError && e.auth) {
+    if (e instanceof McpError && e.auth && !(entry.platform as string).startsWith('custom_')) {
       const fresh = entry.platform === 'supabase' ? await supabaseToken(true) : ((await freshCredential(entry.platform, true))?.accessToken ?? null)
       const client = fresh && (await establish(entry.platform, fresh)) ? rt(entry.platform).client : null
       if (client) {
@@ -536,7 +539,342 @@ export function integrationsPromptSection(enabled?: IntegrationId[] | null): str
     const account = r.account ? ` (account: ${r.account})` : ''
     return `- ${PLATFORMS[id].name.en}${account}: ${r.tools.length} tools exposed with the \`${id}_\` prefix; each tool's schema describes its parameters and results.`
   })
+  for (const m of customMeta()) {
+    const id = customPlatformId(m.slug)
+    const r = rt(id)
+    if (r.status === 'connected' && r.tools.length) lines.push(`- ${m.name} (custom MCP): ${r.tools.length} tools exposed with the \`${id}_\` prefix; each tool's schema describes its parameters and results.`)
+  }
   return lines.length ? `# CONNECTED PLATFORMS\n${lines.join('\n')}` : ''
+}
+
+interface CustomMcpConfig {
+  slug: string
+  name: string
+  transport: 'http' | 'stdio'
+  url?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  headers?: Record<string, string>
+}
+
+interface CustomMeta {
+  name: string
+  transport: 'http' | 'stdio'
+  url?: string
+  command?: string
+}
+
+const customMeta = (): Array<{ slug: string } & CustomMeta> =>
+  (db().all<CustomMeta>('custom_mcps') as Array<{ slug: string } & CustomMeta>).map((m) => {
+    const slug = (m as { slug?: string }).slug ?? ''
+    return { ...m, slug }
+  })
+
+function loadCustomConfig(slug: string): CustomMcpConfig | null {
+  const raw = readSecret(`custom-mcp:${slug}`)
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as CustomMcpConfig
+  } catch {
+    return null
+  }
+}
+
+function customPlatformId(slug: string): IntegrationId {
+  return `custom_${slug}` as IntegrationId
+}
+
+function customTransport(cfg: CustomMcpConfig): McpTransport {
+  if (cfg.transport === 'stdio') return stdioTransport(cfg.command ?? '', cfg.args ?? [], cfg.env ?? {})
+  return httpTransport(cfg.url ?? '', cfg.headers ?? {})
+}
+
+async function establishCustom(slug: string): Promise<boolean> {
+  const cfg = loadCustomConfig(slug)
+  const id = customPlatformId(slug)
+  const r = rt(id)
+  if (!cfg) {
+    r.status = 'error'
+    r.detail = 'إعداد الموصل المخصص مفقود'
+    return false
+  }
+  let client: McpClient | null = null
+  try {
+    r.status = 'connecting'
+    broadcast()
+    client = await McpClient.connect(customTransport(cfg))
+    const tools = await client.listTools()
+    r.client?.close()
+    r.client = client
+    r.tools = tools
+    r.status = 'connected'
+    r.detail = null
+    r.account = cfg.name
+    publishTools(id, tools)
+    log.info(`موصل مخصص ${slug}: متصل — ${tools.length} أداة`)
+    broadcast()
+    return true
+  } catch (e) {
+    client?.close()
+    r.client = null
+    r.tools = []
+    r.status = 'error'
+    r.detail = errMsg(e)
+    clearPlatformTools(id)
+    log.warn(`موصل مخصص ${slug}: ${errMsg(e)}`)
+    broadcast()
+    return false
+  }
+}
+
+export function listCustomMcps(): CustomMcpInfo[] {
+  return customMeta().map((m) => {
+    const r = rt(customPlatformId(m.slug))
+    return {
+      slug: m.slug,
+      name: m.name,
+      transport: m.transport,
+      url: m.url,
+      command: m.command,
+      status: r.status,
+      detail: r.detail,
+      tools: r.tools.map((tool) => {
+        const facts = factsOf(tool)
+        const kind = classifyTool(facts)
+        return { name: namespacedToolName(customPlatformId(m.slug), tool.name), tool: tool.name, title: operationTitle(facts).en, readOnly: kind.readOnly, destructive: kind.destructive }
+      })
+    }
+  })
+}
+
+function broadcastCustom(): void {
+  send('integrations:changed', listIntegrations())
+}
+
+export async function addCustomMcp(input: CustomMcpInput): Promise<CustomMcpInfo[]> {
+  const name = String(input?.name ?? '').trim()
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
+  if (!name || !slug) throw new Error('اسم الموصل مطلوب')
+  if (customMeta().some((m) => m.slug === slug)) throw new Error(`يوجد موصل مخصص بالاسم «${name}» مسبقاً`)
+  const transport = input.transport === 'stdio' ? 'stdio' : 'http'
+  const cfg: CustomMcpConfig = { slug, name, transport }
+  if (transport === 'http') {
+    const url = String(input.url ?? '').trim()
+    if (!/^https?:\/\//i.test(url)) throw new Error('رابط خادم MCP يجب أن يبدأ بـ http:// أو https://')
+    cfg.url = url
+    if (input.headers && typeof input.headers === 'object') cfg.headers = Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k, String(v)]))
+  } else {
+    const command = String(input.command ?? '').trim()
+    if (!command) throw new Error('أمر خادم MCP مطلوب لخادمات stdio')
+    cfg.command = command
+    cfg.args = Array.isArray(input.args) ? input.args.map(String) : []
+    if (input.env && typeof input.env === 'object') cfg.env = Object.fromEntries(Object.entries(input.env).map(([k, v]) => [k, String(v)]))
+  }
+  saveSecret(`custom-mcp:${slug}`, JSON.stringify(cfg))
+  db().put('custom_mcps', slug, { slug, name, transport, url: cfg.url, command: cfg.command } satisfies { slug: string } & CustomMeta)
+  await establishCustom(slug)
+  broadcastCustom()
+  return listCustomMcps()
+}
+
+export function removeCustomMcp(slugRaw: string): CustomMcpInfo[] {
+  const slug = String(slugRaw ?? '').trim()
+  const id = customPlatformId(slug)
+  const r = rt(id)
+  r.flow?.abort()
+  r.client?.close()
+  r.client = null
+  r.tools = []
+  r.status = 'disconnected'
+  clearPlatformTools(id)
+  runtimes.delete(id)
+  deleteSecret(`custom-mcp:${slug}`)
+  db().del('custom_mcps', slug)
+  broadcastCustom()
+  return listCustomMcps()
+}
+
+interface ScannedServer {
+  name: string
+  transport: 'http' | 'stdio'
+  url?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  headers?: Record<string, string>
+}
+
+function readJsonFile(path: string): Record<string, unknown> | null {
+  try {
+    if (!existsSync(path)) return null
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+export function serversFromRecord(record: unknown, containerKeys: string[]): ScannedServer[] {
+  if (!record || typeof record !== 'object') return []
+  const root = record as Record<string, unknown>
+  let bag: Record<string, unknown> | null = null
+  for (const k of containerKeys) {
+    const v = root[k]
+    if (v && typeof v === 'object' && !Array.isArray(v)) { bag = v as Record<string, unknown>; break }
+  }
+  if (!bag) bag = root
+  const out: ScannedServer[] = []
+  for (const [name, raw] of Object.entries(bag)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const spec = raw as Record<string, unknown>
+    const env = (spec.env ?? spec.environment) as Record<string, unknown> | undefined
+    const envRec: Record<string, string> | undefined = env && typeof env === 'object' ? Object.fromEntries(Object.entries(env).map(([k, v]) => [k, String(v)])) : undefined
+    const headers = spec.headers && typeof spec.headers === 'object' ? Object.fromEntries(Object.entries(spec.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)])) : undefined
+    const url = typeof spec.url === 'string' ? spec.url : typeof spec.endpoint === 'string' ? spec.endpoint : undefined
+    const commandArr = Array.isArray(spec.command) ? spec.command.map(String) : null
+    const command = commandArr ? commandArr[0] : typeof spec.command === 'string' ? spec.command : undefined
+    const args = commandArr ? commandArr.slice(1) : Array.isArray(spec.args) ? spec.args.map(String) : undefined
+    const type = typeof spec.type === 'string' ? spec.type : ''
+    if ((type === 'http' || type === 'sse' || type === 'remote') && url) out.push({ name, transport: 'http', url, headers, env: envRec })
+    else if (command) out.push({ name, transport: 'stdio', command, args, env: envRec })
+    else if (url) out.push({ name, transport: 'http', url, headers, env: envRec })
+  }
+  return out
+}
+
+export function parseCodexToml(raw: string): ScannedServer[] {
+  const out: ScannedServer[] = []
+  const sections = raw.split(/^\s*(?=\[mcp_servers\.)/m)
+  for (const section of sections) {
+    const head = /^\[mcp_servers\.([A-Za-z0-9_-]+)\]/.exec(section.trim()) ?? /^\[mcp_servers\]/.exec(section.trim())
+    if (!head) continue
+    const name = head[1]
+    if (!name) continue
+    const str = (key: string): string | undefined => {
+      const m = new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, 'm').exec(section)
+      return m?.[1]
+    }
+    const command = str('command')
+    const url = str('url')
+    const argsM = /^args\s*=\s*\[([\s\S]*?)\]/m.exec(section)
+    const args = argsM ? [...argsM[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]) : undefined
+    const env: Record<string, string> = {}
+    for (const em of section.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"/g)) {
+      if (em[1] !== 'command' && em[1] !== 'url') env[em[1]] = em[2]
+    }
+    if (command) out.push({ name, transport: 'stdio', command, args, env: Object.keys(env).length ? env : undefined })
+    else if (url) out.push({ name, transport: 'http', url, env: Object.keys(env).length ? env : undefined })
+  }
+  return out
+}
+
+interface ImportSourceFull {
+  id: string
+  label: string
+  scope: 'global' | 'project'
+  path: string
+  servers: ScannedServer[]
+}
+
+function scanImportSourcesFull(wsRoot: string): ImportSourceFull[] {
+  const home = homedir()
+  const sources: ImportSourceFull[] = []
+  const defs: Array<{ id: string; label: string; scope: 'global' | 'project'; path: string; kind: 'claude' | 'cursor' | 'vscode' | 'opencode' | 'codex' }> = [
+    { id: 'claude-global', label: 'Claude Code (global)', scope: 'global', path: join(home, '.claude.json'), kind: 'claude' },
+    { id: 'cursor-global', label: 'Cursor (global)', scope: 'global', path: join(home, '.cursor', 'mcp.json'), kind: 'cursor' },
+    { id: 'cursor-project', label: 'Cursor (project)', scope: 'project', path: join(wsRoot, '.cursor', 'mcp.json'), kind: 'cursor' },
+    { id: 'vscode-global', label: 'VS Code (global)', scope: 'global', path: join(home, '.config', 'Code', 'User', 'mcp.json'), kind: 'vscode' },
+    { id: 'vscode-project', label: 'VS Code (project)', scope: 'project', path: join(wsRoot, '.vscode', 'mcp.json'), kind: 'vscode' },
+    { id: 'opencode-global', label: 'OpenCode (global)', scope: 'global', path: join(home, '.config', 'opencode', 'opencode.json'), kind: 'opencode' },
+    { id: 'opencode-project', label: 'OpenCode (project)', scope: 'project', path: join(wsRoot, 'opencode.json'), kind: 'opencode' },
+    { id: 'codex-global', label: 'Codex (global)', scope: 'global', path: join(home, '.codex', 'config.toml'), kind: 'codex' }
+  ]
+  for (const def of defs) {
+    try {
+      if (!existsSync(def.path)) continue
+      let servers: ScannedServer[] = []
+      if (def.kind === 'codex') {
+        servers = parseCodexToml(readFileSync(def.path, 'utf8'))
+      } else {
+        const json = readJsonFile(def.path)
+        if (!json) continue
+        servers = serversFromRecord(json, def.kind === 'opencode' ? ['mcp'] : def.kind === 'vscode' ? ['servers', 'mcpServers'] : ['mcpServers'])
+      }
+      if (servers.length) sources.push({ id: def.id, label: def.label, scope: def.scope, path: def.path, servers })
+    } catch {}
+  }
+  return sources
+}
+
+function slugForImport(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
+}
+
+export function scanMcpImports(): McpImportSource[] {
+  const wsRoot = getSettings().workspaceRoot
+  const existing = new Set(customMeta().map((m) => m.slug))
+  return scanImportSourcesFull(wsRoot).map((s) => ({
+    id: s.id,
+    label: s.label,
+    scope: s.scope,
+    path: s.path,
+    servers: s.servers.map((sv) => ({
+      name: sv.name,
+      transport: sv.transport,
+      url: sv.url,
+      command: sv.command,
+      args: sv.args,
+      envKeys: Object.keys(sv.env ?? {}),
+      skipReason: existing.has(slugForImport(sv.name)) ? 'sameNameExists' : undefined
+    }))
+  }))
+}
+
+export async function importMcpServers(selections: Array<{ sourceId: string; name: string }>, target: 'global' | 'project'): Promise<McpImportResult> {
+  const wsRoot = getSettings().workspaceRoot
+  const sources = scanImportSourcesFull(wsRoot)
+  const result: McpImportResult = { imported: [], skipped: [], failed: [] }
+  const projectRecords: Array<Record<string, unknown>> = []
+  for (const sel of selections) {
+    const source = sources.find((s) => s.id === sel.sourceId)
+    const server = source?.servers.find((sv) => sv.name === sel.name)
+    if (!source || !server) {
+      result.failed.push({ name: sel.name, error: 'source server not found (re-scan first)' })
+      continue
+    }
+    const slug = slugForImport(server.name)
+    if (customMeta().some((m) => m.slug === slug)) {
+      result.skipped.push({ name: server.name, reason: 'sameNameExists' })
+      continue
+    }
+    try {
+      await addCustomMcp({ name: server.name, transport: server.transport, url: server.url, command: server.command, args: server.args, env: server.env, headers: server.headers })
+      result.imported.push(server.name)
+      if (target === 'project') {
+        projectRecords.push({ name: server.name, transport: server.transport, url: server.url, command: server.command, args: server.args ?? [], envKeys: Object.keys(server.env ?? {}) })
+      }
+    } catch (e) {
+      result.failed.push({ name: server.name, error: errMsg(e) })
+    }
+  }
+  if (target === 'project' && projectRecords.length) {
+    try {
+      const dir = join(wsRoot, '.agent')
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, 'mcp-servers.json')
+      const prev = readJsonFile(file)
+      const prevList = Array.isArray(prev?.servers) ? (prev?.servers as Array<Record<string, unknown>>) : []
+      const merged = [...prevList]
+      for (const rec of projectRecords) {
+        const idx = merged.findIndex((r) => r.name === rec.name)
+        if (idx >= 0) merged[idx] = rec
+        else merged.push(rec)
+      }
+      writeFileSync(file, JSON.stringify({ servers: merged }, null, 2), 'utf8')
+    } catch {}
+  }
+  return result
 }
 
 export function initIntegrations(): void {
@@ -556,11 +894,18 @@ export function initIntegrations(): void {
       else if (meta) db().del('integrations', id)
     })()
   }
+  for (const m of customMeta()) void establishCustom(m.slug)
 }
 
 export function shutdownIntegrations(): void {
   for (const id of PLATFORM_IDS) {
     const r = rt(id)
+    r.flow?.abort()
+    r.client?.close()
+    r.client = null
+  }
+  for (const m of customMeta()) {
+    const r = rt(customPlatformId(m.slug))
     r.flow?.abort()
     r.client?.close()
     r.client = null

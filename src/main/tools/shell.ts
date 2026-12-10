@@ -20,14 +20,18 @@ export const shellTools: Tool[] = [
         cwd: { type: 'string', description: 'Working directory (default: active project/workspace root)' },
         background: { type: 'boolean', description: 'Run as a background process (for dev servers or watchers)' },
         name: { type: 'string', description: 'Optional label for the process' },
+        description: { type: 'string', description: 'Optional short human description of what this command does (shown in process lists/history)' },
+        input: { type: 'string', description: 'Optional initial stdin text written immediately after spawn (background=true only)' },
         timeout_sec: { type: 'number', description: 'Foreground timeout in seconds (5–1800)' }
       },
       ['command']
     ),
     async run(i, ctx) {
       if (ctx.signal.aborted) throw abortError()
+      if (i.input != null && !i.background) return fail('حقل input يعمل فقط مع background=true (يُكتب في stdin فور التشغيل).')
       const cwd = resolvePath(ctx.cwd(), i.cwd ?? '.')
-      const p = processes.spawn(String(i.command), cwd, i.name, ctx.sessionId)
+      const p = processes.spawn(String(i.command), cwd, i.name ?? i.description, ctx.sessionId)
+      if (i.background && i.input != null) p.write(String(i.input))
       const onAbort = () => p.kill()
       ctx.signal.addEventListener('abort', onAbort, { once: true })
       try {
@@ -104,7 +108,8 @@ export const shellTools: Tool[] = [
       if (ctx.signal.aborted) return fail('أُوقف: هذه الجلسة متوقفة.')
       const p = processes.get(String(i.id))
       if (!p || p.owner !== ctx.sessionId || !p.running) return fail('العملية غير موجودة أو انتهت.')
-      p.write(String(i.input) + (i.press_enter === false ? '' : '\r'))
+      const sent = p.write(String(i.input) + (i.press_enter === false ? '' : '\r'))
+      if (!sent) return fail('تعذّر الكتابة في إدخال العملية (انتهت أو أُغلق stdin). تحقق بـ read_process_output/list_processes.')
       return ok('أُرسل.')
     }
   },
@@ -116,8 +121,9 @@ export const shellTools: Tool[] = [
       const p = processes.get(String(i.id))
       if (!p || p.owner !== ctx.sessionId) return fail('عملية غير موجودة.')
       processes.stop(p.id)
-      await sleep(300)
-      return ok('أُوقفت.')
+      await waitFor(() => !p.running, 3000, ctx.signal)
+      if (p.running) return fail(`لم تتوقف العملية ${p.id} خلال 3 ثوانٍ — قد يبقى ابنها يعمل. تحقق عبر list_processes وأعد stop_process إن لزم.`)
+      return ok('أُوقفت وتحقّق توقفها.')
     }
   },
   {

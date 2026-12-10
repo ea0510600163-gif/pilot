@@ -12,7 +12,7 @@ import { ResolvedTarget, getSettings, listVisionModel, resolveModel } from '../s
 import { db } from '../store/db'
 import { allTools, getTool, toSchemas } from '../tools/registry'
 import type { ToolContext, ToolResult } from '../tools/types'
-import { abortError, clip, errMsg, isAbort, uid } from '../util/index'
+import { abortError, clip, errMsg, isAbort, resolvePath, uid } from '../util/index'
 import { checkpoint, logToolCallTrimmed, touchProject } from '../workspace/projects'
 import { buildCompacted, contextTokensOf, dropStaleImages, estimateTokens, persistable, shrinkOld } from './context'
 import { LoopGuard, normalizeTarget } from './loopGuard'
@@ -20,12 +20,13 @@ import { actionsDigest, agentMemorySection, createAgentMemory, recordAction, rec
 import { longTermSection, recordTaskOutcome } from './agentNotes'
 import { pickModelRef } from './modelRef'
 import { buildSystemPrompt } from './prompt'
-import { Session, isDefaultSessionTitle } from './session'
+import { Session, anyOtherAgentRunning, isDefaultSessionTitle } from './session'
 import { addCost } from '../providers/cost'
 import { promoteReasoningAnswer } from './chatItems'
 import { opencodeSessionKey } from '../providers/opencode/sessionKey'
 import { desktopController } from '../desktop/controller'
 import { executeTool } from './toolExecutor'
+import { DENIED, PLAN_DENIED, PLAN_EXIT_DENIED, RULE_DENIED } from '../tools/permission'
 import { scheduleChatPush } from '../accountSync'
 
 const emit = (e: AgentEvent) => send('agent:event', e)
@@ -80,6 +81,9 @@ function makeCtx(s: Session, signal: AbortSignal, vision: boolean, model: () => 
     setPhase(phase: Phase, label?: string) {
       emit({ t: 'status', sessionId: s.id, phase, label })
     },
+    permissionMode() {
+      return s.permissionModeOverride ?? getSettings().permissionMode
+    },
     ask(question, options) {
       return new Promise<string>((resolve) => {
         const askId = uid('ask_')
@@ -118,16 +122,19 @@ async function runOne(s: Session, use: Extract<Block, { type: 'tool_use' }>, ctx
   emit({ t: 'tool_start', sessionId: s.id, callId: use.id, name: use.name, input: clipInput(use.input) })
   let res: ToolResult
   if (use.name === SYNTHETIC_TOOL) res = { content: `استدعاء أداة غير صالح: ${use.input?.__parse_error ?? ''}\nصيغة JSON الصحيحة مطلوبة لتنفيذ أي أداة.`, isError: true }
-  else if (connector && !isConnectorEnabled(s.integrations, connector.platform)) res = { content: `الموصل «${PLATFORMS[connector.platform].name.ar}» غير مفعّل في هذه المحادثة. فعّله من قائمة الموصلات في صندوق الكتابة ثم أعد المحاولة.`, isError: true }
+  else if (connector && !isConnectorEnabled(s.integrations, connector.platform)) res = { content: `الموصل «${PLATFORMS[connector.platform]?.name.ar ?? connector.platform}» غير مفعّل في هذه المحادثة. فعّله من قائمة الموصلات في صندوق الكتابة ثم أعد المحاولة.`, isError: true }
   else if (!tool) res = { content: `الأداة "${use.name}" غير متاحة. المتاح: ${allTools(s.integrations).map((t) => t.name).join(', ')}`, isError: true }
   else res = await executeTool(tool, use.input, ctx, use.id)
-  res = { ...res, content: redact(clip(res.content, LIMITS.toolOutputChars)) }
+  const cap = tool?.maxOutputChars ?? LIMITS.toolOutputChars
+  res = { ...res, content: redact(clip(res.content, cap)) }
+  const denied = res.content === DENIED || res.content === PLAN_DENIED || res.content === RULE_DENIED || res.content === PLAN_EXIT_DENIED
   const ms = Date.now() - started
   emit({
     t: 'tool_end',
     sessionId: s.id,
     callId: use.id,
     ok: !res.isError,
+    denied: denied || undefined,
     output: clip(res.content, LIMITS.uiOutputChars, 0.5),
     ms,
     image: res.images?.[0] ? `data:${res.images[0].mediaType};base64,${res.images[0].data}` : undefined,
@@ -144,6 +151,9 @@ async function execTools(s: Session, calls: Extract<Block, { type: 'tool_use' }>
   const out = new Map<string, ToolResult>()
   const isReadPar = (c: (typeof calls)[number]) => !!getTool(c.name)?.parallel
   const isFileMut = (c: (typeof calls)[number]) => PARALLEL_FILE_MUTATIONS.has(c.name)
+  const runBatch = async (list: typeof calls) => {
+    for (let k = 0; k < list.length; k += 8) await Promise.all(list.slice(k, k + 8).map(async (c) => out.set(c.id, await runOne(s, c, ctx))))
+  }
 
   let i = 0
   while (i < calls.length) {
@@ -151,19 +161,25 @@ async function execTools(s: Session, calls: Extract<Block, { type: 'tool_use' }>
     if (isReadPar(calls[i])) {
       let j = i
       while (j < calls.length && isReadPar(calls[j])) j++
-      await Promise.all(calls.slice(i, j).map(async (c) => out.set(c.id, await runOne(s, c, ctx))))
+      await runBatch(calls.slice(i, j))
+      i = j
+    } else if (calls[i].name === 'spawn_agent' && (calls[i].input as { agent?: unknown } | undefined)?.agent === 'explore') {
+      let j = i
+      while (j < calls.length && calls[j].name === 'spawn_agent' && (calls[j].input as { agent?: unknown } | undefined)?.agent === 'explore') j++
+      await runBatch(calls.slice(i, j))
       i = j
     } else if (isFileMut(calls[i])) {
       const seenTargets = new Set<string>()
       let j = i
       while (j < calls.length && isFileMut(calls[j])) {
         const target = normalizeTarget(calls[j].input)
-        if (!target || seenTargets.has(target)) break
-        seenTargets.add(target)
+        const key = target ? resolvePath(ctx.cwd(), target).toLowerCase() : target
+        if (!key || seenTargets.has(key)) break
+        seenTargets.add(key)
         j++
       }
       if (j > i + 1) {
-        await Promise.all(calls.slice(i, j).map(async (c) => out.set(c.id, await runOne(s, c, ctx))))
+        await runBatch(calls.slice(i, j))
         i = j
       } else {
         out.set(calls[i].id, await runOne(s, calls[i], ctx))
@@ -274,6 +290,7 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
       emit({ t: 'thinking_reset', sessionId: s.id })
       system = await buildSystemPrompt({
         settings: getSettings(),
+        permissionMode: s.permissionModeOverride ?? getSettings().permissionMode,
         project: s.project,
         plan: s.plan,
         model: a.current.model,
@@ -312,6 +329,23 @@ async function summarizer(s: Session, a: Active, signal: AbortSignal) {
   }
 }
 
+const TITLE_SYSTEM = 'You name conversations for a chat list. Reply with only a short title: at most 7 words, in the same language as the conversation, no quotes, no trailing punctuation, no explanation.'
+
+function cleanTitle(raw: string): string {
+  const line = raw.split('\n').map((x) => x.trim()).find(Boolean) ?? ''
+  return line.replace(/^["'`\u201c\u201d\u00ab\u00bb\s]+/, '').replace(/["'`\u201c\u201d\u00ab\u00bb\s.\u060c,]+$/, '').replace(/\s+/g, ' ').slice(0, 60).trim()
+}
+
+async function generateTitle(s: Session, a: Active, userText: string, signal: AbortSignal): Promise<string> {
+  if (a.current.provider.tool === 'opencode') return ''
+  const r = await callLlm(
+    { system: TITLE_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: userText.slice(0, 1200) }] }], tools: [], target: a.current, signal, maxTokens: 80, sessionId: a.sessionId, idleMs: 45_000, connectMs: LIMITS.llmConnectMs },
+    { onText: () => {}, onThinking: () => {} }
+  )
+  addCost(s, r.usage, a.current.model.cost)
+  return cleanTitle(r.content.map((b) => (b.type === 'text' ? b.text : '')).join(''))
+}
+
 function persistPush(s: Session, msgs: Msg[]) {
   db().msgAppend(s.id, msgs.map(persistable))
   s.messages.push(...msgs)
@@ -344,6 +378,37 @@ function truncationAdvice(times: number): string {
     : base
 }
 
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`).join(',')}}`
+  }
+  return JSON.stringify(v) ?? 'undefined'
+}
+
+function repeatedToolCallReminder(toolName: string, times: number): string {
+  return [
+    `You have called ${toolName} with the same input ${times} times in a row.`,
+    'Do not repeat the exact same tool call again unless the user explicitly asked you to retry it unchanged.',
+    'Use the existing result to take a different next step, explain the blocker, or ask the user for guidance.'
+  ].join('\n')
+}
+
+function toolCallBudgetReminder(count: number): string {
+  return [
+    `This turn has already made ${count} tool calls.`,
+    'Do not keep calling tools reflexively. Use the gathered results to choose a different next step, summarize the blocker, or ask the user for guidance if you are stuck.'
+  ].join('\n')
+}
+
+function todoReminder(plan: TodoItem[]): string {
+  const head = "The TodoWrite tool hasn't been used recently. If you're working on tasks that would benefit from tracking progress, consider using the TodoWrite tool to track progress. Also consider cleaning up the todo list if has become stale and no longer matches what you are working on. Only use it if it's relevant to the current work. This is just a gentle reminder - ignore if not applicable."
+  if (!plan.length) return head
+  const list = plan.map((t) => `- [${t.status}] ${t.text}`).join('\n')
+  return `${head}\n\nHere are the existing contents of your todo list:\n\n[${list}]`
+}
+
 class RunBudgetStop extends Error {
   constructor(
     readonly reason: BudgetStopReason,
@@ -371,6 +436,11 @@ interface RunOptions {
 export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
   if (s.running) {
     if (opts.userText || opts.images?.length) s.pending.push({ text: opts.userText ?? '', images: opts.images })
+    return
+  }
+  if (s.mode === 'agent' && anyOtherAgentRunning(s.id)) {
+    emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'جلسة تحكم أخرى تعمل الآن على سطح المكتب — انتظر انتهاءها قبل بدء هذه.' })
+    emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
   }
   const settings = getSettings()
@@ -416,6 +486,18 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
   let emptyRetries = 0
   let truncations = 0
   let truncStalls = 0
+  let brokenStalls = 0
+  let planReminderSent = false
+  let planOpenAtEnd = false
+  let anomalyWarnings = 0
+  let budgetWarned = false
+  let toolCallsTotal = 0
+  let repeatSig = ''
+  let repeatStreak = 0
+  let lastTodoStep = 0
+  let lastTodoReminderStep = -99
+  let titlePromise: Promise<string> | null = null
+  let derivedTitle = ''
 
   try {
     if (s.mode === 'agent') {
@@ -424,16 +506,18 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
 
     if (s.mode === 'agent' && opts.userText?.trim()) {
       if (!s.memory) s.memory = createAgentMemory(opts.userText)
-      else setAgentGoal(s.memory, opts.userText)
+      else if (!s.plan.length) setAgentGoal(s.memory, opts.userText)
       s.save()
     }
 
     repairDangling(s)
 
     if (opts.userText || images.length) {
-      s.cumulativeSteps = 0
-      if (opts.userText && isDefaultSessionTitle(s.title))
-        s.title = opts.userText.replace(/\s+/g, ' ').slice(0, 60)
+      if (opts.userText && isDefaultSessionTitle(s.title)) {
+        derivedTitle = opts.userText.replace(/\s+/g, ' ').slice(0, 60)
+        s.title = derivedTitle
+        if (opts.userText.trim().length >= 10) titlePromise = generateTitle(s, active, opts.userText, signal).catch(() => '')
+      }
       const blocks: Block[] = []
       if (opts.userText) blocks.push({ type: 'text', text: opts.userText })
       for (const im of images) blocks.push({ type: 'image', mediaType: im.mediaType, data: im.data })
@@ -495,7 +579,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       const toolSchemas = toSchemas(allTools(s.integrations))
       const toolsChars = JSON.stringify(toolSchemas).length
 
-      let system = await buildSystemPrompt({ settings, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
+      let system = await buildSystemPrompt({ settings, permissionMode: s.permissionModeOverride ?? settings.permissionMode, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
       let trimmed = dropStaleImages(s.messages)
       trimmed = shrinkOld(s.messages) || trimmed
       let tokens = estimateTokens(system, s.messages, toolsChars)
@@ -508,7 +592,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
           trimmed = shrinkOld(s.messages, 4, true) || trimmed
           emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'تعذّر تلخيص السياق؛ قُلّصت الرسائل القديمة بقوة بدلاً من ذلك.' })
         }
-        system = await buildSystemPrompt({ settings, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
+        system = await buildSystemPrompt({ settings, permissionMode: s.permissionModeOverride ?? settings.permissionMode, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
         tokens = estimateTokens(system, s.messages, toolsChars)
       }
 
@@ -525,7 +609,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
             shrinkOld(s.messages, 4, true)
             emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'فشل تلخيص السياق؛ قُلّص السجل بقوة قبل إعادة المحاولة.' })
           }
-          system = await buildSystemPrompt({ settings, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
+          system = await buildSystemPrompt({ settings, permissionMode: s.permissionModeOverride ?? settings.permissionMode, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
           result = await llmTurn(s, active, system, toolSchemas, signal)
         } else throw e
       }
@@ -544,6 +628,8 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       emit({ t: 'usage', sessionId: s.id, contextTokens: tokens, contextWindow: win, step, cost: s.cost })
 
       const broken = uses.filter((u) => (u.input as { __parse_error?: string } | undefined)?.__parse_error)
+      if (broken.length && result.truncated) brokenStalls++
+      else brokenStalls = 0
       if (result.truncated) {
         truncations++
         emit({
@@ -580,11 +666,30 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
           continue
         }
         if (s.pending.length) continue
+        const openPlan = s.plan.filter((t) => t.status !== 'done')
+        if (openPlan.length && !planReminderSent) {
+          planReminderSent = true
+          persistPush(s, [
+            {
+              role: 'user',
+              origin: 'system',
+              content: [
+                {
+                  type: 'text',
+                  text: `الخطة الحالية ما زالت تحتوي بنوداً مفتوحة:\n${openPlan.map((t) => `[${t.status}] ${t.text}`).join('\n')}\nأكمل البنود المفتوحة، أو حدّث الخطة بـ todo_write إن تغيّر المسار، أو اشرح للمستخدم صراحة ما بقي ولماذا توقَّف العمل. الإنهاء الآن يعني إيقاف الجولة عند هذه البنود.`
+                }
+              ]
+            }
+          ])
+          continue
+        }
+        if (openPlan.length) planOpenAtEnd = true
         reason = 'done'
         break
       }
 
       const assistantMsg: Msg = { role: 'assistant', content: result.content }
+      persistPush(s, [assistantMsg])
       const results = await execTools(s, uses, ctx)
       const blocks: Block[] = uses.map((u) => {
         if (broken.some((b) => b.id === u.id))
@@ -602,6 +707,29 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       if (verdict.warning) {
         blocks.push({ type: 'text', text: verdict.warning })
       }
+      for (const u of uses) {
+        const sig = `${JSON.stringify(u.name)}:${stableJson(u.input)}`
+        if (sig === repeatSig) repeatStreak++
+        else { repeatSig = sig; repeatStreak = 1 }
+        if (repeatStreak === 3 && anomalyWarnings < 3) {
+          anomalyWarnings++
+          blocks.push({ type: 'text', text: repeatedToolCallReminder(u.name, repeatStreak) })
+          emit({ t: 'notice', sessionId: s.id, level: 'warn', text: repeatedToolCallReminder(u.name, repeatStreak) })
+        }
+        if (u.name === 'todo_write') lastTodoStep = step
+      }
+      toolCallsTotal += uses.length
+      if (!budgetWarned && settings.maxSteps > 0 && step >= Math.ceil(settings.maxSteps * 0.8)) {
+        budgetWarned = true
+        if (anomalyWarnings < 3) {
+          anomalyWarnings++
+          blocks.push({ type: 'text', text: toolCallBudgetReminder(toolCallsTotal) })
+        }
+      }
+      if (s.plan.some((t) => t.status !== 'done') && step - lastTodoStep >= 10 && step - lastTodoReminderStep >= 10) {
+        lastTodoReminderStep = step
+        blocks.push({ type: 'text', text: todoReminder(s.plan) })
+      }
 
       if (s.mode === 'agent' && s.memory) {
         const mem = s.memory
@@ -611,14 +739,26 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
             recordAction(mem, step, describeUse(u), String(r.content ?? '').split('\n')[0], !r.isError)
           }
           if (!r || r.isError) continue
+          const inp = (u.input ?? {}) as { path?: unknown; to?: unknown; files?: unknown }
           if (u.name === 'write_file' || u.name === 'edit_file') {
-            recordAgentFile(mem, String((u.input as { path?: unknown } | undefined)?.path ?? ''), u.name === 'edit_file' ? 'edit' : 'write', step)
+            recordAgentFile(mem, String(inp.path ?? ''), u.name === 'edit_file' ? 'edit' : 'write', step)
+          } else if (u.name === 'move_path') {
+            recordAgentFile(mem, String(inp.to ?? ''), 'move', step)
+          } else if (u.name === 'delete_path') {
+            recordAgentFile(mem, String(inp.path ?? ''), 'delete', step)
+          } else if (u.name === 'apply_patch' && Array.isArray(inp.files)) {
+            for (const f of inp.files as Array<{ path?: unknown }>) recordAgentFile(mem, String(f?.path ?? ''), 'edit', step)
           }
         }
       }
 
       const resultMsg: Msg = { role: 'user', origin: 'tool', content: blocks }
-      persistPush(s, [assistantMsg, resultMsg])
+      persistPush(s, [resultMsg])
+      if (brokenStalls >= 4)
+        throw new LlmError(
+          `تكرّر قطع استدعاءات الأدوات عند حد الإخراج ${brokenStalls} مرات متتالية دون اكتمال JSON واحد. ` +
+            'قسّم المحتوى إلى دفعات أصغر (write_file مع append=true على أجزاء)، أو ارفع «أقصى tokens للرد» من إعدادات «البيئة والحدود»، ثم اضغط «استئناف».'
+        )
       const dropped = dropStaleImages(s.messages)
       const shrunk = shrinkOld(s.messages)
       if (dropped || shrunk || trimmed) db().msgReplace(s.id, s.messages.map(persistable))
@@ -639,7 +779,8 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
   } finally {
     s.running = false
     s.abort = null
-    s.resumable = reason !== 'done' && reason !== 'stopped'
+    s.resumable = planOpenAtEnd || (reason !== 'done' && reason !== 'stopped')
+    if (planOpenAtEnd) emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'أُنهي الرد والخطة ما زالت تحتوي بنوداً مفتوحة — الجولة قابلة للاستئناف.' })
     const pendingAsks = [...s.asks.values()]
     s.asks.clear()
     for (const resolve of pendingAsks) resolve('')
@@ -662,6 +803,14 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       }
     }
     if (reason === 'done' && s.project) void checkpoint(s.project.dir, 'نهاية المهمة').catch((e) => log.warn('تعذّر حفظ نقطة استرجاع نهاية المهمة', errMsg(e)))
+    if (titlePromise && reason === 'done' && derivedTitle) {
+      try {
+        const generated = await Promise.race([titlePromise, new Promise<string>((resolve) => setTimeout(() => resolve(''), 12000))])
+        if (generated && s.title === derivedTitle) s.title = generated
+      } catch (e) {
+        log.warn('تعذّر توليد عنوان المحادثة', errMsg(e))
+      }
+    }
     emit({ t: 'status', sessionId: s.id, phase: 'idle' })
     emit({ t: 'run_end', sessionId: s.id, reason })
   }
@@ -695,13 +844,16 @@ async function compactNow(s: Session, a: Active, signal: AbortSignal, keep = 10)
 }
 
 function repairDangling(s: Session) {
-  const stubs: Block[] = []
   const answered = new Set<string>()
   for (const m of s.messages)
     for (const b of m.content)
       if (b.type === 'tool_result') answered.add(b.tool_use_id)
+  const rebuilt: Msg[] = []
+  let repaired = false
   for (const m of s.messages) {
+    rebuilt.push(m)
     if (m.role !== 'assistant') continue
+    const stubs: Block[] = []
     for (const b of m.content) {
       if (b.type !== 'tool_use' || answered.has(b.id)) continue
       answered.add(b.id)
@@ -712,8 +864,16 @@ function repairDangling(s: Session) {
         is_error: true
       })
     }
+    if (stubs.length) {
+      rebuilt.push({ role: 'user', origin: 'tool', content: stubs })
+      repaired = true
+    }
   }
-  if (stubs.length) persistPush(s, [{ role: 'user', origin: 'tool', content: stubs }])
+  if (repaired) {
+    s.messages = rebuilt
+    db().msgReplace(s.id, rebuilt.map(persistable))
+    s.save()
+  }
 }
 
 export function answerAsk(s: Session, askId: string, value: string) {

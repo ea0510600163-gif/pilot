@@ -84,6 +84,8 @@ export default function CommandPalette({ onClose, onNavigate }: { onClose: () =>
     const s = useStore.getState()
     const list: Entry[] = [
       { id: 'new-chat', g: 'cmd', label: lang === 'ar' ? 'شات جديد على نفس المشروع' : 'New chat on the same project', kw: 'شات جلسة جديدة conversation new chat', icon: <MessageSquarePlus size={16} />, run: () => void s.newChatForProject() },
+      { id: 'prev-chat', g: 'nav', label: lang === 'ar' ? 'المحادثة السابقة' : 'Previous conversation', kw: 'السابقة تنقل previous conversation prev', icon: <MessageSquare size={16} />, run: () => void s.cycleSession(-1) },
+      { id: 'next-chat', g: 'nav', label: lang === 'ar' ? 'المحادثة التالية' : 'Next conversation', kw: 'التالية تنقل next conversation', icon: <MessageSquare size={16} />, run: () => void s.cycleSession(1) },
       { id: 'new-project', g: 'cmd', label: lang === 'ar' ? 'مشروع جديد / المشاريع' : 'New project / Projects', kw: 'مشروع project درج drawer', icon: <FolderPlus size={16} />, run: () => s.setOverlay('projects') },
       { id: 'skills', g: 'cmd', label: lang === 'ar' ? 'إدارة المهارات وصنع مهارة جديدة' : 'Manage skills & create a new skill', kw: 'مهارات skills صانع مهارة', icon: <Sparkles size={16} />, run: () => s.openSettingsTab('skills') },
       { id: 'integrations', g: 'cmd', label: lang === 'ar' ? 'التطبيقات والتكاملات' : 'Apps & integrations', kw: 'تكامل integrations github supabase gumroad ربط حساب', icon: <Plug size={16} />, run: () => s.setOverlay('integrations') },

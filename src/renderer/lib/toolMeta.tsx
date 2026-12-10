@@ -1,6 +1,6 @@
 import {
-  BookOpen, Bot, Brain, Camera, CircleAlert, CircleHelp, Code2, Compass, Cpu, Eye, FilePen, FilePlus2, FileSearch, FolderOpen, FolderPlus, GitCommitHorizontal,
-  Globe, Keyboard, ListChecks, MousePointerClick, Move, Paperclip, Play, Search, ShieldCheck, Sparkles, SquareTerminal, Square, Trash2, Wand2, Zap, type LucideIcon
+  BookOpen, Bot, Brain, Camera, CircleAlert, CircleHelp, ClipboardCheck, ClipboardList, Code2, Compass, Cpu, Eye, FilePen, FilePlus2, FileSearch, FolderOpen, FolderPlus, GitCommitHorizontal,
+  Globe, Hourglass, Keyboard, ListChecks, MessageSquare, MessagesSquare, MousePointerClick, Move, Paperclip, Play, Search, Send, ShieldCheck, Sparkles, SquareTerminal, Square, Trash2, Wand2, Workflow, Zap, type LucideIcon
 } from 'lucide-react'
 
 import type { Lang, ToolCat } from '@shared/types'
@@ -25,6 +25,7 @@ export const CATS: Record<ToolCat, { name: string; en: string; icon: LucideIcon;
   memory: { name: 'الذاكرة', en: 'Memory', icon: Brain, color: 'var(--cat-memory)' },
   system: { name: 'النظام', en: 'System', icon: Cpu, color: 'var(--cat-system)' },
   agent: { name: 'وكيل ذكي', en: 'Agent', icon: Bot, color: 'var(--color-brass-hi)' },
+  workflow: { name: 'سير عمل', en: 'Workflow', icon: Workflow, color: 'var(--cat-workflow)' },
   note: { name: 'ملاحظة', en: 'Note', icon: Sparkles, color: 'var(--color-faint)' },
   other: { name: 'أخرى', en: 'Other', icon: Wand2, color: 'var(--color-faint)' }
 }
@@ -45,7 +46,10 @@ const META: Record<string, Meta> = {
   open_project: { label: 'فتح مشروع', en: 'Open project', icon: FolderOpen, arg: (i) => s(i.slug) },
   list_projects: { label: 'قائمة المشاريع', en: 'Projects list', icon: FolderOpen },
   todo_write: { label: 'تحديث الخطة', en: 'Update plan', icon: ListChecks, arg: (i, lang) => `${(i.items ?? []).length}${lang === 'en' ? ' items' : ' بنود'}` },
+  todo_read: { label: 'قراءة الخطة', en: 'Read plan', icon: ListChecks },
   checkpoint: { label: 'نقطة استرجاع', en: 'Checkpoint', icon: GitCommitHorizontal, arg: (i) => s(i.message) },
+  git_status: { label: 'حالة Git', en: 'Git status', icon: GitCommitHorizontal },
+  git_diff: { label: 'فروق Git', en: 'Git diff', icon: GitCommitHorizontal },
   memory_read: { label: 'قراءة الذاكرة', en: 'Read memory', icon: Brain, arg: (i) => s(i.scope) },
   memory_write: { label: 'حفظ في الذاكرة', en: 'Save memory', icon: Brain, arg: (i) => s(i.key) },
   memory: { label: 'ذاكرة دائمة', en: 'Persistent memory', icon: Brain, arg: (i) => s(i.action) },
@@ -60,6 +64,8 @@ const META: Record<string, Meta> = {
   verify_file: { label: 'إثبات ملف', en: 'Verify file', icon: ShieldCheck, arg: (i) => s(i.path) },
   write_file: { label: 'كتابة', en: 'Write', icon: FilePlus2, arg: (i) => s(i.path) },
   edit_file: { label: 'تعديل', en: 'Edit', icon: FilePen, arg: (i) => s(i.path) },
+  apply_patch: { label: 'تطبيق رقعة', en: 'Apply patch', icon: FilePen, arg: (i, lang) => `${Array.isArray(i.files) ? i.files.length : 0}${lang === 'en' ? ' files' : ' ملفات'}` },
+  session_context: { label: 'سياق الجلسة', en: 'Session context', icon: Brain },
   delete_path: { label: 'حذف', en: 'Delete', icon: Trash2, arg: (i) => s(i.path) },
   move_path: { label: 'نقل', en: 'Move', icon: Move, arg: (i) => `${s(i.from)} ← ${s(i.to)}` },
   make_dir: { label: 'مجلد', en: 'New folder', icon: FolderPlus, arg: (i) => s(i.path) },
@@ -101,6 +107,26 @@ const META: Record<string, Meta> = {
     icon: Bot,
     arg: (i, lang) => `${i.agent === 'execute' ? (lang === 'en' ? 'Execute agent' : 'وكيل تنفيذ') : (lang === 'en' ? 'Explore agent' : 'وكيل استكشاف')} · ${short(s(i.title || i.prompt), 60)}`
   },
+  send_message: { label: 'متابعة وكيل', en: 'Continue agent', icon: MessageSquare, arg: (i) => short(s(i.message), 60) },
+  task_output: { label: 'مخرجات وكيل', en: 'Agent output', icon: FileSearch, arg: (i) => s(i.task_id) },
+  task_stop: { label: 'إيقاف وكيل', en: 'Stop agent', icon: Square, arg: (i) => s(i.task_id) },
+  enter_plan_mode: { label: 'دخول وضع الخطة', en: 'Enter plan mode', icon: ClipboardList },
+  exit_plan_mode: { label: 'خروج من وضع الخطة', en: 'Exit plan mode', icon: ClipboardCheck, arg: (i) => short(s(i.plan), 50) },
+  create_workflow: { label: 'تشغيل سير عمل', en: 'Create workflow', icon: Workflow, arg: (i) => s(i.name) },
+  amend_workflow: { label: 'تعديل سير عمل', en: 'Amend workflow', icon: Workflow, arg: (i) => s(i.run_id) },
+  fill_workflow_hole: { label: 'ملء ثغرة سير عمل', en: 'Fill workflow hole', icon: Workflow, arg: (i) => s(i.hole_id) },
+  get_workflow_run: { label: 'حالة سير عمل', en: 'Workflow run status', icon: Workflow, arg: (i) => s(i.run_id) },
+  list_workflow_runs: { label: 'قائمة سير العمل', en: 'Workflow runs', icon: Workflow },
+  resume_workflow_run: { label: 'استئناف سير عمل', en: 'Resume workflow', icon: Workflow, arg: (i) => s(i.run_id) },
+  stop_workflow: { label: 'إيقاف سير عمل', en: 'Stop workflow', icon: Square, arg: (i) => s(i.run_id) },
+  resolve_workflow_question: { label: 'إجابة تصعيد', en: 'Resolve escalation', icon: CircleHelp, arg: (i) => s(i.question_id) },
+  save_workflow: { label: 'حفظ سير عمل', en: 'Save workflow', icon: Workflow, arg: (i) => s(i.name) },
+  list_saved_workflows: { label: 'سير العمل المحفوظ', en: 'Saved workflows', icon: Workflow },
+  eval_workflow_snippet: { label: 'تجربة مقطع سير عمل', en: 'Eval workflow snippet', icon: Workflow },
+  list_sessions: { label: 'قائمة الجلسات', en: 'List sessions', icon: MessagesSquare },
+  read_session: { label: 'قراءة جلسة', en: 'Read session', icon: BookOpen, arg: (i) => s(i.session_id) },
+  send_to_session: { label: 'إرسال لجلسة', en: 'Send to session', icon: Send, arg: (i) => short(s(i.message), 50) },
+  wait_sessions: { label: 'انتظار جلسات', en: 'Wait for sessions', icon: Hourglass },
   computer: {
     label: 'تحكم بسطح المكتب',
     en: 'Desktop control',
@@ -193,17 +219,23 @@ const META: Record<string, Meta> = {
 
 const CAT: Record<string, ToolCat> = {
   read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', verify_file: 'read',
-  write_file: 'edit', edit_file: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit',
+  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit',
   grep: 'search', glob: 'search',
   run_command: 'shell', send_process_input: 'shell', stop_process: 'shell',
   web_search: 'web', web_fetch: 'web', web_open: 'web', publish_site: 'web',
-  todo_write: 'plan',
+  todo_write: 'plan', todo_read: 'plan',
   progress: 'plan',
   computer: 'agent',
-  create_project: 'project', open_project: 'project', checkpoint: 'project', worktree_create: 'project', worktree_list: 'project', worktree_remove: 'project',
+  create_project: 'project', open_project: 'project', checkpoint: 'project', git_status: 'project', git_diff: 'project', session_context: 'project', worktree_create: 'project', worktree_list: 'project', worktree_remove: 'project',
   memory_read: 'memory', memory_write: 'memory', memory: 'memory',
   system_info: 'system', free_port: 'system',
-  spawn_agent: 'agent'
+  spawn_agent: 'agent', send_message: 'agent', task_output: 'agent', task_stop: 'agent',
+  enter_plan_mode: 'plan', exit_plan_mode: 'plan',
+  create_workflow: 'workflow', amend_workflow: 'workflow', fill_workflow_hole: 'workflow',
+  get_workflow_run: 'workflow', list_workflow_runs: 'workflow', resume_workflow_run: 'workflow',
+  stop_workflow: 'workflow', resolve_workflow_question: 'workflow', save_workflow: 'workflow',
+  list_saved_workflows: 'workflow', eval_workflow_snippet: 'workflow',
+  list_sessions: 'project', read_session: 'project', send_to_session: 'project', wait_sessions: 'project'
 }
 
 function toolCat(name: string): ToolCat {
@@ -217,10 +249,11 @@ export function toolMeta(name: string, input: unknown, lang?: Lang | string | nu
   const l = langOf(lang)
   if (name === 'spawn_agent') {
     const raw = (input ?? {}) as Record<string, unknown>
-    const isExec = raw.agent === 'execute'
+    const isExec = raw.agent === 'execute' || raw.agent === 'general-purpose'
+    const custom = typeof raw.agent === 'string' && raw.agent && !['explore', 'execute', 'general-purpose'].includes(raw.agent) ? raw.agent : null
     return {
-      label: l === 'en' ? (isExec ? 'Execute agent' : 'Explore agent') : isExec ? 'وكيل التنفيذ' : 'وكيل الاستكشاف',
-      icon: isExec ? Zap : Compass,
+      label: custom ?? (l === 'en' ? (isExec ? 'Execute agent' : 'Explore agent') : isExec ? 'وكيل التنفيذ' : 'وكيل الاستكشاف'),
+      icon: custom ? Bot : isExec ? Zap : Compass,
       arg: short(s(raw.title || raw.prompt), 65),
       cat: 'agent'
     }

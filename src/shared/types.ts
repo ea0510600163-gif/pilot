@@ -37,6 +37,7 @@ export interface ProviderInput {
   name: string
   baseUrl: string
   apiKey?: string
+  clearKey?: boolean
   apiStyle: ApiStyle
   models: ModelInfo[]
   opencode?: boolean
@@ -72,7 +73,7 @@ export interface ModelRef {
   modelId: string
 }
 
-export type PermissionMode = 'ask' | 'full'
+export type PermissionMode = 'plan' | 'ask' | 'edit' | 'guarded' | 'full'
 
 export type Lang = 'ar' | 'en'
 
@@ -99,6 +100,10 @@ export interface Settings {
   defaultModel: ModelRef | null
   fallbackModel: ModelRef | null
   permissionMode: PermissionMode
+  autoApproveHighRisk?: boolean
+  permissionAllowedTools?: string[]
+  permissionDisallowedTools?: string[]
+  autoArchiveDays?: number
   persona?: string
   studioPrompt?: string
   agentPrompt?: string
@@ -135,6 +140,51 @@ export interface IntegrationOperation {
   ok: boolean
   ms: number
   at: number
+}
+
+export interface CustomMcpInput {
+  name: string
+  transport: 'http' | 'stdio'
+  url?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  headers?: Record<string, string>
+}
+
+export interface CustomMcpInfo {
+  slug: string
+  name: string
+  transport: 'http' | 'stdio'
+  url?: string
+  command?: string
+  status: IntegrationStatus
+  detail: string | null
+  tools: IntegrationToolInfo[]
+}
+
+export interface McpImportServer {
+  name: string
+  transport: 'http' | 'stdio'
+  url?: string
+  command?: string
+  args?: string[]
+  envKeys: string[]
+  skipReason?: string
+}
+
+export interface McpImportSource {
+  id: string
+  label: string
+  scope: 'global' | 'project'
+  path: string
+  servers: McpImportServer[]
+}
+
+export interface McpImportResult {
+  imported: string[]
+  skipped: Array<{ name: string; reason: string }>
+  failed: Array<{ name: string; error: string }>
 }
 
 export interface IntegrationState {
@@ -177,6 +227,7 @@ export interface SkillInfo {
   descriptionAr?: string
   content: string
   isDefault?: boolean
+  dir?: string
 }
 
 export interface PickedFile {
@@ -202,6 +253,8 @@ export interface ProjectInfo {
   dir: string
   createdAt: number
   updatedAt: number
+  pinned?: boolean
+  deleted?: boolean
 }
 
 export interface SessionInfo {
@@ -212,6 +265,17 @@ export interface SessionInfo {
   running: boolean
   mode?: SessionMode
   integrations?: IntegrationId[] | null
+  pinned?: boolean
+  archived?: boolean
+  permissionMode?: PermissionMode | null
+}
+
+export interface SessionSearchHit {
+  sessionId: string
+  title: string
+  updatedAt: number
+  snippet: string
+  archived: boolean
 }
 
 export type SessionMode = 'studio' | 'agent'
@@ -240,7 +304,7 @@ export interface ImageAttachment {
 }
 
 export type ChatItem =
-  | { kind: 'user'; id: string; text: string; images?: string[]; at?: number; step?: number }
+  | { kind: 'user'; id: string; text: string; images?: string[]; at?: number; step?: number; msg?: number }
   | { kind: 'task'; id: string; text: string; status: 'start' | 'done'; step?: number }
   | { kind: 'assistant'; id: string; text: string; streaming?: boolean; task?: string; taskText?: string; step?: number }
   | { kind: 'thinking'; id: string; text: string; streaming?: boolean; task?: string; taskText?: string; step?: number }
@@ -249,8 +313,9 @@ export type ChatItem =
       id: string
       name: string
       input: unknown
-      status: 'running' | 'ok' | 'error'
+      status: 'running' | 'ok' | 'error' | 'denied'
       pending?: boolean
+      startedAt?: number
       output?: string
       ms?: number
       image?: string
@@ -278,10 +343,28 @@ export type AgentEvent =
       sessionId: string
       callId: string
       ok: boolean
+      denied?: boolean
       output: string
       ms: number
       image?: string
       diff?: FileDiff
+      __seq?: number
+    }
+  | { t: 'permission_mode'; sessionId: string; mode: PermissionMode | null; __seq?: number }
+  | {
+      t: 'workflow'
+      sessionId: string
+      run: {
+        id: string
+        name: string
+        status: 'running' | 'completed' | 'errored' | 'stopped' | 'superseded'
+        phases: string[]
+        artifacts: Array<{ id: string; kind: string; version: number; path?: string; title?: string; primary?: boolean }>
+        reportedCount: number
+        pendingHoles: Array<{ id: string; name: string; prompt: string; typeExpr: string }>
+        pendingQuestions: Array<{ id: string; agentName: string; question: string }>
+        scriptPath: string
+      }
       __seq?: number
     }
   | { t: 'plan'; sessionId: string; items: TodoItem[]; __seq?: number }
@@ -327,7 +410,7 @@ export interface ComputerPlanStep {
 
 export type ToolCat =
   | 'read' | 'edit' | 'search' | 'shell' | 'preview' | 'web'
-  | 'plan' | 'project' | 'memory' | 'system' | 'agent' | 'note' | 'other'
+  | 'plan' | 'project' | 'memory' | 'system' | 'agent' | 'workflow' | 'note' | 'other'
 
 export const ROBOT_POSES = ['hero', 'camera', 'pointer', 'pen', 'keyboard', 'search', 'thinking', 'monitor', 'globe', 'folder', 'book', 'checklist', 'wrench', 'scroll', 'terminal', 'trash', 'agent', 'pause', 'done', 'alert'] as const
 export type RobotPoseName = typeof ROBOT_POSES[number]
@@ -482,6 +565,7 @@ export interface LoadedSession {
   items: ChatItem[]
   plan: TodoItem[]
   needsResume: boolean
+  rewindNote?: string
 }
 
 export interface FileNode {
