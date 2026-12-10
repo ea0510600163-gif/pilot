@@ -90,8 +90,10 @@ test('عقد المتحكم: بث نصي خفيف وحلقة بصرية وروب
   assert.doesNotMatch(controller, /prevFrame|lastFrame|stateForWire/, 'لا صور في سلك الواجهة إطلاقاً')
   assert.match(controller, /cycleGuard/, 'حارس الحلقة البصرية موصول في المتحكم')
   assert.match(controller, /const clear = reason === 'stopped'/, 'الإيقاف يصفّر حالة المهمة في المتحكم')
+  assert.match(controller, /clearedComputerState/, 'المتحكم يستخدم دالة التصفير المشتركة الوحيدة')
+  assert.match(read('src/shared/types.ts'), /export function clearedComputerState/, 'تصفير الإيقاف له مصدر واحد مشترك')
   assert.match(controller, /lastActions: \[\]/, 'سجل العمليات يُمسح عند الإيقاف')
-  assert.match(read('src/renderer/lib/store.ts'), /lastActions: \[\]/, 'الواجهة تصفّر السجل فور الإيقاف')
+  assert.match(read('src/renderer/lib/store.ts'), /clearedComputerState/, 'الواجهة تصفّر السجل فور الإيقاف بنفس الدالة')
   assert.match(controller, /\[loop-guard\]/, 'سجل واضح عند منع التكرار')
   assert.match(controller, /activeWindowProcess/)
 

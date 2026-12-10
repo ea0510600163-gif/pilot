@@ -996,7 +996,7 @@ public class NtDesktopWin32 {
             if (ip == null) return "{\\"status\\":\\"unsupported\\",\\"element\\":" + elJson + "}";
             string fgBefore = ActiveWindowTitle();
             ip.Invoke();
-            Thread.Sleep(90);
+            Thread.Sleep(250);
             string fgAfter = ActiveWindowTitle();
             return "{\\"status\\":\\"invoked\\",\\"element\\":" + elJson
                 + ",\\"fgBefore\\":\\"" + EscJson(fgBefore) + "\\",\\"fgAfter\\":\\"" + EscJson(fgAfter) + "\\"}";

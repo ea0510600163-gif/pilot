@@ -501,6 +501,23 @@ export interface ComputerState {
   ownerSessionId?: string | null
 }
 
+export const EMPTY_COMPUTER_STATS: ComputerStats = { clicks: 0, chars: 0, screenshots: 0, steps: 0, elapsedMs: 0 }
+
+export function clearedComputerState(state: ComputerState): ComputerState {
+  return {
+    ...state,
+    status: 'idle',
+    thought: '',
+    stats: { ...EMPTY_COMPUTER_STATS },
+    plan: [],
+    lastAction: null,
+    lastActions: [],
+    stuck: null,
+    errorMessage: undefined,
+    ownerSessionId: null
+  }
+}
+
 export interface HudMotion {
   centerX: number
   panelBelow: boolean

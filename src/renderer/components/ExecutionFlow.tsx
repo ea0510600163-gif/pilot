@@ -318,7 +318,7 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
         </span>
         <span className={`shrink-0 t-xs font-medium ${running ? 'stage-wave' : 'ev-label'}`}>{m.label}</span>
         {m.arg && (
-          <span className="ev-arg mono min-w-0 flex-1 truncate t-2xs" dir="ltr">
+          <span className="ev-arg mono min-w-0 truncate t-2xs" dir="ltr">
             {m.arg}
           </span>
         )}
@@ -338,10 +338,10 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
         {elapsed && (
           <span className="num shrink-0 t-2xs text-faint" dir="ltr">{elapsed}</span>
         )}
-        {!m.arg && <span className="flex-1" />}
         {expandable && (
           <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />
         )}
+        <span className="flex-1" />
         {running ? (
           <LoaderCircle size={12} className="spin shrink-0 text-brass-hi" />
         ) : isErr ? (

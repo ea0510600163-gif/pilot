@@ -1,4 +1,4 @@
-@import '@fontsource/ibm-plex-sans-arabic/400.css';
+﻿@import '@fontsource/ibm-plex-sans-arabic/400.css';
 @import '@fontsource/ibm-plex-sans-arabic/500.css';
 @import '@fontsource/ibm-plex-sans-arabic/600.css';
 @import '@fontsource/noto-kufi-arabic/500.css';
@@ -1899,7 +1899,7 @@ html:has(.hud-body), .hud-body {
 .radar-axis { stroke: var(--radar-axis); }
 .radar-beam { stroke: var(--radar-beam); }
 .radar-robot { position: absolute; width: 44px; height: 44px; object-fit: contain; transform: translate(-50%, -58%); pointer-events: none; filter: drop-shadow(0 0 6px color-mix(in srgb, var(--ai-c1) 60%, transparent)); transition: left 160ms linear, top 160ms linear; animation: pet-bob 3.2s ease-in-out infinite; }
-.console-robot { width: 30px; height: 30px; object-fit: contain; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--ai-c1) 55%, transparent)); }
+
 .ai-ring { position: relative; isolation: isolate; }
 .ai-ring::before {
   content: '';
@@ -1916,44 +1916,6 @@ html:has(.hud-body), .hud-body {
   pointer-events: none;
 }
 
-.ai-hairline {
-  height: 1px;
-  background: var(--color-hair);
-}
-
-.ai-msg {
-  border: 1px solid color-mix(in srgb, var(--color-hair) 80%, transparent);
-  border-radius: var(--r-2);
-  background: transparent;
-}
-
-.geo-card {
-  position: relative;
-  border-radius: 13px;
-  border: 1px solid var(--color-hair);
-  background: var(--color-surface);
-}
-
-.geo-corners { position: relative; }
-.geo-corners::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  pointer-events: none;
-  background:
-    linear-gradient(to right, var(--ai-c1) 6px, transparent 6px) 0 0,
-    linear-gradient(to bottom, var(--ai-c1) 6px, transparent 6px) 0 0,
-    linear-gradient(to left, var(--ai-c1) 6px, transparent 6px) 100% 0,
-    linear-gradient(to bottom, var(--ai-c1) 6px, transparent 6px) 100% 0,
-    linear-gradient(to right, var(--ai-c2) 6px, transparent 6px) 0 100%,
-    linear-gradient(to top, var(--ai-c2) 6px, transparent 6px) 0 100%,
-    linear-gradient(to left, var(--ai-c2) 6px, transparent 6px) 100% 100%,
-    linear-gradient(to top, var(--ai-c2) 6px, transparent 6px) 100% 100%;
-  background-repeat: no-repeat;
-  background-size: 10px 10px;
-  opacity: 0.7;
-}
 
 .int-hub { display: flex; flex-direction: column; gap: var(--sp-4); }
 .int-intro { max-width: 72ch; font-size: var(--text-base); line-height: 1.75; color: var(--color-mute); }
@@ -2103,3 +2065,4 @@ html:has(.hud-body), .hud-body {
   .sub-current { flex-direction: column; align-items: flex-start; }
   .sub-starter { align-items: stretch; flex-direction: column; }
 }
+

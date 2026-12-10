@@ -3,6 +3,7 @@ import type {
   AgentEvent, ChatItem, ComputerControlAction, ComputerState, IntegrationId, IntegrationState, LoadedSession, ModelRef, Phase, PreviewState, ProjectInfo, ProviderPublic, SessionInfo, SessionMode, SessionSearchHit, Settings, SkillInfo, TodoItem
 } from '@shared/types'
 import { validateImages } from '@shared/images'
+import { clearedComputerState } from '@shared/types'
 import { isEnglish } from './lang'
 
 export type Tab = 'preview' | 'code' | 'terminal' | 'log'
@@ -502,18 +503,7 @@ export const useStore = create<State>((set, get) => ({
           running: false,
           phase: 'idle',
           phaseLabel: '',
-          computer: {
-            ...s.computer,
-            status: 'idle',
-            thought: '',
-            stats: { clicks: 0, chars: 0, screenshots: 0, steps: 0, elapsedMs: 0 },
-            plan: [],
-            lastAction: null,
-            lastActions: [],
-            stuck: null,
-            errorMessage: undefined,
-            ownerSessionId: null
-          }
+          computer: clearedComputerState(s.computer)
         }))
         get().notify(en() ? '⏹ Agent stopped immediately' : '⏹ أُوقف الإيجنت فوراً', 'warn')
       }

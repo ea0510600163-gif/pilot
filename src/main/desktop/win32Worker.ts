@@ -116,6 +116,7 @@ export function windowMatchesQuery(title: string, proc: string, query: string): 
 import { PS_WORKER_SCRIPT } from './workerScript'
 
 interface PendingReq {
+  id: number
   resolve: (val: any) => void
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -126,10 +127,10 @@ export class Win32Worker {
   private readyPromise: Promise<void> | null = null
   private seq = 0
   private bootId = 0
-  private pending = new Map<number, PendingReq>()
+  private callChain: Promise<unknown> = Promise.resolve()
+  private inflight: PendingReq | null = null
   private buf = ''
   private scriptPath: string | null = null
-  private timeoutStreak = 0
   private bootErr = ''
 
   async ensure(): Promise<void> {
@@ -137,13 +138,12 @@ export class Win32Worker {
     this.readyPromise = new Promise<void>((resolve, reject) => {
       try {
         this.bootErr = ''
-        this.timeoutStreak = 0
         const scriptPath = join(tmpdir(), `nt-studio-win32-worker-${process.pid}-${++this.bootId}-${Math.random().toString(36).slice(2, 10)}.ps1`)
         writeFileSync(scriptPath, '\uFEFF' + PS_WORKER_SCRIPT, 'utf8')
         this.scriptPath = scriptPath
         const child = spawn(
           'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+          ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
           { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
         )
         this.proc = child
@@ -177,11 +177,10 @@ export class Win32Worker {
                 continue
               }
               if (typeof msg.id === 'number') {
-                const p = this.pending.get(msg.id)
-                if (p) {
-                  this.pending.delete(msg.id)
+                const p = this.inflight
+                if (p && msg.id === p.id) {
+                  this.inflight = null
                   clearTimeout(p.timer)
-                  this.timeoutStreak = 0
                   if (msg.ok === false) p.reject(new Error(msg.error || 'فشل أمر Win32'))
                   else p.resolve(msg)
                 }
@@ -240,26 +239,28 @@ export class Win32Worker {
   }
 
   async call<T = any>(cmd: string, payload: Record<string, unknown> = {}, timeoutMs = 10000): Promise<T> {
+    const run = this.callChain.then(() => this.callOnce<T>(cmd, payload, timeoutMs))
+    this.callChain = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private async callOnce<T = any>(cmd: string, payload: Record<string, unknown> = {}, timeoutMs = 10000): Promise<T> {
     await this.ensure()
     if (!this.proc || this.proc.killed) throw new Error('محرك Win32 غير متاح')
     const id = ++this.seq
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id)
-        if (++this.timeoutStreak >= 2) {
-          this.timeoutStreak = 0
-          try { this.destroy() } catch {}
-        }
+        if (this.inflight?.id === id) this.inflight = null
+        try { this.destroy() } catch {}
         reject(new Error(`انتهت مهلة أمر سطح المكتب (${cmd})`))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+      this.inflight = { id, resolve, reject, timer }
       const line = JSON.stringify({ ...payload, id, cmd }) + '\n'
       const failWrite = (e: Error) => {
-        const pending = this.pending.get(id)
-        if (!pending) return
-        this.pending.delete(id)
-        clearTimeout(pending.timer)
-        pending.reject(e)
+        if (this.inflight?.id !== id) return
+        this.inflight = null
+        clearTimeout(timer)
+        reject(e)
       }
       try {
         this.proc!.stdin.write(line, 'utf8', (e) => { if (e) failWrite(e) })
@@ -270,11 +271,12 @@ export class Win32Worker {
   }
 
   private rejectPending(message: string) {
-    for (const [, p] of this.pending) {
+    const p = this.inflight
+    this.inflight = null
+    if (p) {
       clearTimeout(p.timer)
       p.reject(new Error(message))
     }
-    this.pending.clear()
   }
 
   private cleanupScript() {

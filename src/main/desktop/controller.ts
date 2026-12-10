@@ -11,6 +11,7 @@ import type {
   RobotPoseName,
   RunEndReason
 } from '@shared/types'
+import { clearedComputerState } from '@shared/types'
 import { POINTER_ACTIONS, ROBOT_POSES } from '@shared/types'
 import { ROBOT_ACTION_POSE } from '@shared/robotPoseMap'
 import { getSession } from '../agent/session'
@@ -397,22 +398,8 @@ class DesktopController {
           : reason === 'error'
             ? errorMessage || 'توقف الوكيل بسبب خطأ.'
             : 'بلغ الوكيل حد التشغيل. يمكنك استئناف المهمة.'
-    this.state = {
-      ...this.state,
-      status: nextStatus,
-      thought: nextThought,
-      errorMessage,
-      ...(clear
-        ? {
-            thought: '',
-            stats: { clicks: 0, chars: 0, screenshots: 0, steps: 0, elapsedMs: 0 },
-            plan: [],
-            lastAction: null,
-            lastActions: [],
-            stuck: null
-          }
-        : {})
-    }
+    if (clear) this.state = clearedComputerState(this.state)
+    else this.state = { ...this.state, status: nextStatus, thought: nextThought, errorMessage }
     this.broadcast()
   }
 
