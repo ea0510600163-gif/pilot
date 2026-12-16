@@ -2320,6 +2320,43 @@ html:has(.hud-body), .hud-body {
 .sub-current .set-hint { margin: var(--sp-1) 0 0; }
 .sub-starter { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); margin-top: var(--sp-4); padding: var(--sp-4); border: 1px solid color-mix(in srgb, var(--color-brass) 38%, var(--color-hair)); border-radius: var(--r-4); background: linear-gradient(120deg, color-mix(in srgb, var(--color-brass) 10%, transparent), transparent 70%), var(--color-surface); }
 .sub-starter strong { color: var(--color-ink); font-size: var(--text-md); }
+
+.mission { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-5); background: radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, var(--color-sky) 9%, var(--color-raised)), var(--color-surface) 65%); box-shadow: var(--shadow-2); }
+.mission-top { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.mission-orb { display: grid; place-items: center; flex-shrink: 0; width: var(--sp-8); height: var(--sp-8); border-radius: var(--r-full); color: var(--color-brass-hi); background: color-mix(in srgb, var(--color-brass) 10%, var(--color-raised)); border: 1px solid color-mix(in srgb, var(--color-brass) 40%, transparent); }
+.mission[data-phase='waiting'] .mission-orb { color: var(--color-sky); border-color: color-mix(in srgb, var(--color-sky) 55%, transparent); }
+.mission[data-phase='retrying'] .mission-orb { color: var(--color-coral); border-color: color-mix(in srgb, var(--color-coral) 55%, transparent); }
+.mission-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.mission-phase { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 700; color: var(--color-ink); }
+.mission-now { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; font-size: var(--text-xs); color: var(--color-mute); }
+.mission-now > span { flex-shrink: 0; }
+.mission-now .mission-arg { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-2xs); color: var(--color-faint); }
+.mission-clock { flex-shrink: 0; padding: 2px var(--sp-2); border-radius: var(--r-2); font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-mute); background: color-mix(in srgb, var(--color-bg) 60%, transparent); border: 1px solid color-mix(in srgb, var(--color-hair) 60%, transparent); }
+.mission-plan { display: flex; flex-direction: column; gap: var(--sp-1); }
+.mission-track { display: flex; gap: 3px; }
+.mission-track i { flex: 1; height: var(--sp-1); border-radius: var(--r-full); background: color-mix(in srgb, var(--color-hair) 70%, transparent); transition: background var(--dur-2) var(--ease-out); }
+.mission-track i[data-status='done'] { background: var(--color-jade); }
+.mission-track i[data-status='doing'] { background: linear-gradient(90deg, var(--color-sky), var(--color-brass-hi), var(--color-sky)); background-size: 200% 100%; animation: shimmer 1.6s linear infinite; }
+.mission-track i[data-status='blocked'] { background: var(--color-coral); }
+.mission-step { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; font-size: var(--text-xs); color: var(--color-mute); }
+.mission-step .num { flex-shrink: 0; color: var(--color-ink); font-weight: 600; }
+.mission-chips { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.turn > .mission-chips { padding-inline: var(--sp-2); }
+.mission-chip { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; padding: 2px var(--sp-2); border-radius: var(--r-full); font-size: var(--text-2xs); color: var(--color-mute); background: color-mix(in srgb, var(--color-bg) 55%, transparent); border: 1px solid color-mix(in srgb, var(--color-hair) 70%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mission-chip[data-tone='ok'] { color: var(--color-jade); border-color: color-mix(in srgb, var(--color-jade) 35%, transparent); }
+.mission-chip[data-tone='bad'] { color: var(--color-coral); border-color: color-mix(in srgb, var(--color-coral) 35%, transparent); }
+.mission-diff { display: inline-flex; gap: var(--sp-1); margin-inline-start: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .mission-orb { animation: bot-breathe 1.7s ease-in-out infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mission.ai-ring::before, .mission-track i[data-status='doing'], .mission .stage-wave { animation: none; }
+}
+@media (forced-colors: active) {
+  .mission { border: 1px solid CanvasText; }
+  .mission-track i { background: GrayText; }
+  .mission-track i[data-status='done'], .mission-track i[data-status='doing'] { background: Highlight; }
+}
 .sub-starter .set-hint { margin: var(--sp-1) 0 0; }
 .sub-activity { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--color-hair); border-radius: var(--r-4); background: var(--color-surface); overflow: hidden; }
 .sub-activity-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); padding: var(--sp-3) var(--sp-4); }

@@ -721,12 +721,16 @@ export async function callIntegrationTool(name: string, args: unknown, signal: A
 
 export function integrationsPromptSection(enabled?: IntegrationId[] | null): string {
   const lines: string[] = []
+  const connectable: string[] = []
   for (const id of PLATFORM_IDS) {
     if (!isConnectorEnabled(enabled, id)) continue
     const r = rt(id)
-    if (r.status !== 'connected') continue
-    const count = toolInfos(id, r.tools).length
-    if (!count) continue
+    const count = r.status === 'connected' ? toolInfos(id, r.tools).length : 0
+    if (!count) {
+      const p = PLATFORMS[id]
+      connectable.push(`- ${id} — ${promptText(p.name.en, 40)} [${p.category.en}${r.status === 'disconnected' ? '' : `, ${r.status}`}]: ${promptText(p.description.en, 110)}`)
+      continue
+    }
     const account = r.account ? ` (account: ${promptText(r.account, 80)})` : ''
     lines.push(`- ${promptText(PLATFORMS[id].name.en, 60)}${account}: ${count} tools exposed with the \`${id}_\` prefix; each tool's schema describes its parameters and results.`)
   }
@@ -736,7 +740,11 @@ export function integrationsPromptSection(enabled?: IntegrationId[] | null): str
     const count = toolInfos(id, r.tools).length
     if (r.status === 'connected' && count) lines.push(`- ${promptText(m.name, 80)} (custom MCP): ${count} tools exposed with the \`${id}_\` prefix; each tool's schema describes its parameters and results.`)
   }
-  return lines.length ? `# CONNECTED PLATFORMS\n${lines.join('\n')}` : ''
+  const connected = lines.length ? `# CONNECTED PLATFORMS\n${lines.join('\n')}` : ''
+  const available = connectable.length
+    ? `# CONNECTABLE PLATFORMS\nBuilt into Pilot but not linked in this session yet. The user links one from the Integrations button in the workspace rail (Apps & integrations); once linked, its tools join the CONNECTED PLATFORMS list with the \`<id>_\` prefix. Custom MCP servers are added from the same window.\n${connectable.join('\n')}`
+    : ''
+  return [connected, available].filter(Boolean).join('\n\n')
 }
 
 interface CustomMcpConfig {

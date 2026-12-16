@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, LoaderCircle, RefreshCw, Sparkles, Wallet } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, RefreshCw, Sparkles, Wallet } from 'lucide-react'
 import { confirmAction } from '@/components/ConfirmDialog'
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatItem } from '@shared/types'
@@ -6,6 +6,7 @@ import { Md } from '@/lib/md'
 import { flowOf, formatDuration, type Block } from '@/lib/groups'
 import { useStore } from '@/lib/store'
 import ExecutionFlow from '@/components/ExecutionFlow'
+import { MissionLive, MissionReport } from '@/components/chat/MissionBar'
 import ThinkPill from '@/components/ThinkPill'
 import AskForm from '@/components/chat/AskForm'
 import { CATS, toolMeta } from '@/lib/toolMeta'
@@ -269,46 +270,48 @@ export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId
     )
   }
   const bodyId = `turn-${block.id}`
-  const expanded = block.live || open
+  if (block.live) {
+    return (
+      <div className="turn">
+        <MissionLive flow={flow} />
+        <div id={bodyId} role="region" aria-label={L(lang, 'سجل العمل', 'Work log')} className="turn-body">
+          <ExecutionFlow entries={flow} live renderItem={(item) => itemNode(item, true)} />
+        </div>
+        {tail}
+      </div>
+    )
+  }
   return (
     <div className="turn">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        aria-expanded={expanded}
+        aria-expanded={open}
         aria-controls={bodyId}
         className="turn-head flex w-fit max-w-full items-center gap-3 text-start"
       >
         <span className="flex min-w-0 items-baseline gap-2">
-          {block.live ? (
-            <>
-              <LoaderCircle size={16} className="spin shrink-0 text-brass-hi" />
-              <span className="t-base font-semibold text-brass-hi">{L(lang, 'يعمل الآن', 'Working now')}</span>
-            </>
-          ) : (
-            <>
-              <span className="turn-tag t-sm font-semibold text-ink">{errCount > 0 ? L(lang, 'تفاصيل العمل', 'Work details') : L(lang, 'أُنجز العمل', 'Work done')}</span>
-              <span className="turn-tag t-xs"><span className="num">{tools}</span> {tools === 1 ? L(lang, 'أداة', 'tool') : L(lang, 'أدوات', 'tools')}</span>
-              <span className="turn-tag turn-icons t-xs flex items-center gap-1">
-                {usedTools.map((m, i) => {
-                  const Icon = m.icon
-                  return <Icon key={i} size={12} strokeWidth={2} style={{ color: CATS[m.cat].color }} aria-hidden />
-                })}
-              </span>
-              <span className="turn-tag turn-time num t-2xs">{formatDuration(block.ms)}</span>
-              {errCount > 0 ? (
-                <span className="turn-tag t-xs" style={{ color: 'var(--danger)' }}>
-                  <span className="num">{errCount}</span> {errCount === 1 ? L(lang, 'خطأ', 'error') : L(lang, 'أخطاء', 'errors')}
-                </span>
-              ) : null}
-            </>
-          )}
+          <span className="turn-tag t-sm font-semibold text-ink">{errCount > 0 ? L(lang, 'تفاصيل العمل', 'Work details') : L(lang, 'أُنجز العمل', 'Work done')}</span>
+          <span className="turn-tag t-xs"><span className="num">{tools}</span> {tools === 1 ? L(lang, 'أداة', 'tool') : L(lang, 'أدوات', 'tools')}</span>
+          <span className="turn-tag turn-icons t-xs flex items-center gap-1">
+            {usedTools.map((m, i) => {
+              const Icon = m.icon
+              return <Icon key={i} size={12} strokeWidth={2} style={{ color: CATS[m.cat].color }} aria-hidden />
+            })}
+          </span>
+          <span className="turn-tag turn-time num t-2xs">{formatDuration(block.ms)}</span>
+          {errCount > 0 ? (
+            <span className="turn-tag t-xs" style={{ color: 'var(--danger)' }}>
+              <span className="num">{errCount}</span> {errCount === 1 ? L(lang, 'خطأ', 'error') : L(lang, 'أخطاء', 'errors')}
+            </span>
+          ) : null}
         </span>
-        <ChevronDown size={16} className={`shrink-0 text-sky transition ${expanded ? 'rotate-180' : ''}`} />
+        <ChevronDown size={16} className={`shrink-0 text-sky transition ${open ? 'rotate-180' : ''}`} />
       </button>
-      {expanded && (
+      <MissionReport flow={flow} />
+      {open && (
         <div id={bodyId} role="region" aria-label={L(lang, 'سجل العمل', 'Work log')} className="turn-body">
-          <ExecutionFlow entries={flow} live={block.live} renderItem={(item) => itemNode(item, true)} />
+          <ExecutionFlow entries={flow} live={false} renderItem={(item) => itemNode(item, true)} />
         </div>
       )}
       {tail}

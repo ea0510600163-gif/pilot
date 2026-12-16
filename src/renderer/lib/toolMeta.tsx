@@ -341,3 +341,9 @@ export function parseSearchSources(output: string): SearchSource[] {
   }
   return out.filter((s) => s.url)
 }
+
+export function toolPassed(status: string, output: string | undefined): boolean | null {
+  if (status === 'running') return null
+  const m = (output ?? '').match(/exit code:\s*(-?\d+)/) ?? (output ?? '').match(/انته[تى] برمز\s*(-?\d+)/)
+  return m ? Number(m[1]) === 0 : status === 'ok'
+}

@@ -7,7 +7,7 @@ import { useStore } from '@/lib/store'
 import { copyText } from '@/lib/clipboard'
 import { maskSecrets } from '@/lib/redact'
 import { useLang, L } from '@/lib/i18n'
-import { CATS, parseSearchSources, toolMeta, type Lang } from '@/lib/toolMeta'
+import { CATS, parseSearchSources, toolMeta, toolPassed } from '@/lib/toolMeta'
 import DiffView from './DiffView'
 import { IntegrationRow } from './integrations/IntegrationRow'
 import ThinkPill from './ThinkPill'
@@ -288,15 +288,6 @@ function ToolDetails({ item }: { item: ToolItem }) {
   )
 }
 
-const shellWord = (item: ToolItem, lang: Lang): string | null => {
-  if (item.status === 'running') return null
-  const out = item.output ?? ''
-  const m = out.match(/exit code:\s*(-?\d+)/) ?? out.match(/انته[تى] برمز\s*(-?\d+)/)
-  const code = m ? Number(m[1]) : null
-  const ok = code === null ? item.status === 'ok' : code === 0
-  return ok ? (lang === 'en' ? 'Passed' : 'نجح') : (lang === 'en' ? 'Failed' : 'فشل')
-}
-
 const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open: boolean; onToggle: (key: string) => void }) {
   if (row.type === 'think') {
     return <ThinkPill item={row.item} open={open} onToggle={() => onToggle(row.key)} />
@@ -312,8 +303,7 @@ const ToolFlowRow = memo(function ToolFlowRow({ row, open, onToggle }: { row: Ex
   const m = toolMeta(row.item.name, row.item.input, lang)
   const Icon = m.icon
   const diff = row.item.diff
-  const failWord = shellWord(row.item, lang)
-  const okWord = lang === 'en' ? 'Passed' : 'نجح'
+  const failed = toolPassed(row.item.status, row.item.output) === false
   const running = row.item.status === 'running'
   const isErr = row.item.status === 'error'
   const isDenied = row.item.status === 'denied'
@@ -355,8 +345,8 @@ const ToolFlowRow = memo(function ToolFlowRow({ row, open, onToggle }: { row: Ex
             {diff.removed > 0 && <span className="text-coral/90">−{diff.removed}</span>}
           </span>
         )}
-        {failWord && failWord !== okWord && (
-          <span className="shrink-0 t-2xs font-medium text-coral/90">{failWord}</span>
+        {failed && (
+          <span className="shrink-0 t-2xs font-medium text-coral/90">{L(lang, 'فشل', 'Failed')}</span>
         )}
         {isDenied && (
           <span className="shrink-0 t-2xs font-medium text-coral/90" aria-label={L(lang, 'مرفوض', 'Denied')}>{L(lang, 'مرفوض', 'Denied')}</span>
