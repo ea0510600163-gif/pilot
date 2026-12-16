@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useSyncExternalStore } from 'react'
 import type { ApprovalRequest } from '@shared/types'
 import { PLATFORMS } from '@shared/integrations'
 import { L, useLang } from '@/lib/i18n'
+import { maskSecrets } from '@/lib/redact'
 import { useOverlayHold } from '@/lib/overlay'
 import { trapDialogFocus } from '@/components/ConfirmDialog'
 import { PlatformIcon, platformAccent } from '@/lib/platforms'
@@ -45,16 +46,23 @@ function ApprovalCard({ entry }: { entry: Entry }) {
   const descId = useId()
   const panel = useRef<HTMLDivElement>(null)
   const rejectRef = useRef<HTMLButtonElement>(null)
+  const acted = useRef(false)
   useOverlayHold()
   const approval = entry.req.integration
+  const choose = (v: boolean) => {
+    if (acted.current) return
+    acted.current = true
+    answer(v)
+  }
 
   useEffect(() => {
+    if (!approval) { choose(false); return }
     const restore = document.activeElement as HTMLElement | null
     rejectRef.current?.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        answer(false)
+        choose(false)
       } else if (e.key === 'Tab') trapDialogFocus(panel.current, e)
     }
     window.addEventListener('keydown', onKey)
@@ -65,21 +73,22 @@ function ApprovalCard({ entry }: { entry: Entry }) {
   }, [])
 
   if (!approval) return null
-  const platform = PLATFORMS[approval.platform]
+  const platform = PLATFORMS[approval.platform] as (typeof PLATFORMS)[keyof typeof PLATFORMS] | undefined
+  const platformName = platform?.name[lang] ?? String(approval.platform).replace(/^custom_/, '').replace(/_/g, ' ')
   const accent = platformAccent(approval.platform)
 
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/55 p-6 backdrop-blur-md" onMouseDown={(e) => e.target === e.currentTarget && answer(false)}>
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/55 p-6 backdrop-blur-md" onMouseDown={(e) => e.target === e.currentTarget && choose(false)}>
       <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descId} tabIndex={-1} className="pop rise int-approval r-5 w-full max-w-[520px]">
         <header className="int-approval-head">
           <span className="int-icon" style={{ color: accent }}>
             <PlatformIcon id={approval.platform} size={20} />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="int-approval-platform">{platform.name[lang]}</p>
+            <p className="int-approval-platform">{platformName}</p>
             <h2 id={titleId} className="int-approval-title">{approval.title[lang]}</h2>
           </div>
-          <button className="icon-btn -me-1 -mt-1 shrink-0" onClick={() => answer(false)} aria-label={L(lang, 'رفض', 'Reject')}><X size={16} /></button>
+          <button className="icon-btn -me-1 -mt-1 shrink-0" onClick={() => choose(false)} aria-label={L(lang, 'رفض', 'Reject')}><X size={16} /></button>
         </header>
 
         <div className="int-approval-body">
@@ -89,7 +98,7 @@ function ApprovalCard({ entry }: { entry: Entry }) {
               {approval.details.map((d, i) => (
                 <div key={`${d.label.en}-${i}`} className="int-kv-row">
                   <dt>{d.label[lang]}</dt>
-                  <dd dir="auto">{d.value}</dd>
+                  <dd dir="auto">{maskSecrets(d.value)}</dd>
                 </div>
               ))}
             </dl>
@@ -103,8 +112,8 @@ function ApprovalCard({ entry }: { entry: Entry }) {
         </div>
 
         <footer className="int-approval-foot">
-          <button ref={rejectRef} className="btn btn-ghost" onClick={() => answer(false)}>{L(lang, 'رفض', 'Reject')}</button>
-          <button className="btn btn-brass" onClick={() => answer(true)}>{L(lang, 'موافقة وتنفيذ', 'Approve and run')}</button>
+          <button ref={rejectRef} className="btn btn-ghost" onClick={() => choose(false)}>{L(lang, 'رفض', 'Reject')}</button>
+          <button className="btn btn-brass" onClick={() => choose(true)}>{L(lang, 'موافقة وتنفيذ', 'Approve and run')}</button>
         </footer>
       </div>
     </div>

@@ -4,13 +4,16 @@ import { inferModel } from './models'
 type Raw = Record<string, unknown>
 
 const rec = (v: unknown): Raw => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Raw) : {})
+const MAX_SANE_TOKENS = 10_000_000
+const MAX_SANE_PRICE = 1_000_000
+
 const num = (v: unknown): number | undefined => {
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
-  return Number.isFinite(n) && n > 0 ? n : undefined
+  return Number.isFinite(n) && n > 0 ? Math.min(n, MAX_SANE_TOKENS) : undefined
 }
 const money = (v: unknown): number | undefined => {
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
-  return Number.isFinite(n) && n >= 0 ? n : undefined
+  return Number.isFinite(n) && n >= 0 ? Math.min(n, MAX_SANE_PRICE) : undefined
 }
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const hasImage = (v: unknown): boolean => list(v).some((x) => typeof x === 'string' && /image/i.test(x))
@@ -74,10 +77,10 @@ export function enrichModel(
   } = {}
 ): ModelInfo {
   const out: ModelInfo = { ...inferModel(id), id }
+  const keys: Array<keyof Omit<ModelInfo, 'id'>> = ['tools', 'vision', 'contextWindow', 'apiStyle', 'maxOutput', 'origin', 'cost']
   for (const layer of [sources.provider, sources.catalog, sources.dev, sources.live]) {
     if (!layer) continue
-    for (const key of Object.keys(layer) as Array<keyof ModelInfo>) {
-      if (key === 'id') continue
+    for (const key of keys) {
       if (key === 'apiStyle' && layer === sources.dev) continue
       const value = layer[key]
       if (value === undefined || value === null) continue
@@ -88,7 +91,18 @@ export function enrichModel(
 }
 
 export function mergeModelLists(current: ModelInfo[], incoming: ModelInfo[]): ModelInfo[] {
-  const live = new Set(incoming.map((m) => m.id))
-  const manual = current.filter((m) => m.origin === 'manual' && !live.has(m.id))
-  return [...incoming.map((m) => ({ ...m, origin: 'catalog' as const })), ...manual]
+  const seen = new Set<string>()
+  const fresh: ModelInfo[] = []
+  for (const m of incoming) {
+    if (!m?.id || seen.has(m.id)) continue
+    seen.add(m.id)
+    fresh.push({ ...m, origin: 'catalog' as const })
+  }
+  const manual: ModelInfo[] = []
+  for (const m of current) {
+    if (!m?.id || m.origin !== 'manual' || seen.has(m.id)) continue
+    seen.add(m.id)
+    manual.push(m)
+  }
+  return [...fresh, ...manual]
 }

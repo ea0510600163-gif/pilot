@@ -3,8 +3,15 @@ import assert from 'node:assert/strict'
 import { MAX_IMAGES, MAX_IMAGE_BYTES, validateImages } from '../src/shared/images.ts'
 
 const b64 = (bytes) => 'A'.repeat(4 * Math.ceil(bytes / 3)) // base64 صالح بطول محدد البايتات
-const png = (kb = 100) => ({ mediaType: 'image/png', data: b64(kb * 1024) })
-const jpg = (kb = 100) => ({ mediaType: 'image/jpeg', data: b64(kb * 1024) })
+const signed = (prefix, kb) => {
+  const total = b64(kb * 1024).length
+  const pad = (4 - (prefix.length % 4)) % 4
+  return prefix + 'A'.repeat(total - pad - prefix.length) + '='.repeat(pad)
+}
+const png = (kb = 100) => ({ mediaType: 'image/png', data: signed('iVBORw0KGgo', kb) })
+const jpg = (kb = 100) => ({ mediaType: 'image/jpeg', data: signed('/9j/', kb) })
+const gif = (kb = 100) => ({ mediaType: 'image/gif', data: signed('R0lGODlh', kb) })
+const webp = (kb = 100) => ({ mediaType: 'image/webp', data: signed('UklGRgAAAABXRUJQ', kb) })
 
 test('قائمة صحيحة ⇒ تمرّ كما هي', () => {
   const r = validateImages([png(), jpg()])
@@ -38,7 +45,20 @@ test('بيانات تالفة (base64 غير صالح) ⇒ خطأ', () => {
 })
 
 test('صورة أضخ من 4MB ⇒ خطأ يذكر الحد', () => {
-  const r = validateImages([{ mediaType: 'image/png', data: 'A'.repeat(Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 4) }])
+  const r = validateImages([{ mediaType: 'image/png', data: 'A'.repeat(Math.ceil(MAX_IMAGE_BYTES * 4 / 3 / 4) * 4) }])
   assert.ok(r.error?.includes('4'))
   assert.equal(r.ok.length, 0)
+})
+
+test('بايتات jpeg معلنة png ⇒ رفض signature-mismatch صريح', () => {
+  const r = validateImages([{ mediaType: 'image/png', data: jpg(1).data }])
+  assert.equal(r.code, 'signature-mismatch')
+  assert.ok(r.error?.includes('لا تطابق'))
+  assert.equal(r.ok.length, 0)
+})
+
+test('gif وwebp بتوقيعات حقيقية تمرّان', () => {
+  const r = validateImages([gif(), webp()])
+  assert.equal(r.error, undefined)
+  assert.equal(r.ok.length, 2)
 })

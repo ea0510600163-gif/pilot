@@ -16,6 +16,8 @@ export function normalizeWebTarget(raw: string): string {
       throw new Error(`رابط غير صالح: ${text}`)
     }
   } else {
+    const barePort = /:(\d{1,5})(?=\/|$)/.exec(text)?.[1]
+    if (barePort !== undefined && Number(barePort) > 65535) throw new Error(`رابط غير صالح: ${text}`)
     if (/^[A-Za-z0-9.-]+:\d{1,5}(\/\S*)?$/.test(text)) return `http://${text}`
     if (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(:\d{1,5})?(\/\S*)?$/.test(text)) return `https://${text}`
   }

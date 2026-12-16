@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, ChevronDown, ExternalLink, LoaderCircle, LogOut, Settings, Wallet } from 'lucide-react'
+import { AlertCircle, ChevronDown, LoaderCircle, LogOut, Settings, Wallet } from 'lucide-react'
 import type { AccountState, AccountWallet, AccountWalletEvent } from '@shared/ipc'
 import { L, useLang } from '@/lib/i18n'
 import { useStore } from '@/lib/store'
+import { confirmAction } from './ConfirmDialog'
 
 export default function AccountChip({ rail = false }: { rail?: boolean }) {
   const { lang } = useLang()
@@ -23,8 +24,21 @@ export default function AccountChip({ rail = false }: { rail?: boolean }) {
   const planLabel = (id: string): string =>
     id === 'free' ? L(lang, 'مجاني', 'Free') : ({ starter: 'Starter', plus: 'Plus', pro: 'Pro' } as Record<string, string>)[id] ?? id
   const signOut = async () => {
+    const ok = await confirmAction({
+      title: L(lang, 'تسجيل الخروج', 'Sign out'),
+      message: L(lang, 'ستبقى محادثاتك ورصيدك على حسابك، ويمكنك تسجيل الدخول مجدداً في أي وقت وعلى أي جهاز.', 'Your chats and credits stay on your account, and you can sign in again anytime on any device.'),
+      confirmLabel: L(lang, 'تسجيل الخروج', 'Sign out'),
+      tone: 'coral'
+    })
+    if (!ok) return
     setSigningOut(true)
-    try { await window.nt.account.signOut() } catch { setSigningOut(false) }
+    try {
+      await window.nt.account.signOut()
+    } catch {
+      notify(L(lang, 'تعذّر تسجيل الخروج؛ حاول مجدداً.', 'Could not sign out; try again.'), 'error')
+    } finally {
+      setSigningOut(false)
+    }
   }
   useEffect(() => {
     const offWelcome = window.nt.on<{ credits: number }>('account:welcome-granted', (event) => {
@@ -34,44 +48,74 @@ export default function AccountChip({ rail = false }: { rail?: boolean }) {
   }, [lang, notify])
   useEffect(() => {
     let active = true
-    const load = async () => {
-      setLoading(true)
-      try {
-        const current = await window.nt.account.state()
-        if (!active) return
-        setAccount(current)
-        if (!current.authenticated) {
-          setWallet(null)
-          setWalletError(false)
-          return
-        }
+    let seq = 0
+    let loaded = false
+    let inFlight: Promise<void> | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const runLoad = (): Promise<void> => {
+      if (inFlight) return inFlight
+      const mine = ++seq
+      if (!loaded) setLoading(true)
+      let task!: Promise<void>
+      task = (async () => {
         try {
-          setWallet(await window.nt.account.wallet())
-          setWalletError(false)
+          const current = await window.nt.account.state()
+          if (!active || mine !== seq) return
+          setAccount(current)
+          if (!current.authenticated) {
+            setWallet(null)
+            setWalletError(false)
+            return
+          }
+          try {
+            const nextWallet = await window.nt.account.wallet()
+            if (!active || mine !== seq) return
+            setWallet(nextWallet)
+            setWalletError(false)
+          } catch {
+            if (!active || mine !== seq) return
+            setWallet(null)
+            setWalletError(true)
+          }
         } catch {
-          setWallet(null)
-          setWalletError(true)
-        }
-      } catch {
-        if (active) {
+          if (!active || mine !== seq) return
           setAccount(null)
           setWallet(null)
           setWalletError(true)
+        } finally {
+          if (active && mine === seq) {
+            loaded = true
+            setLoading(false)
+          }
         }
-      } finally {
-        if (active) setLoading(false)
-      }
+      })()
+      inFlight = task
+      void task.finally(() => { if (inFlight === task) inFlight = null })
+      return task
     }
-    void load()
-    const offAccount = window.nt.on<AccountState>('account:changed', () => { void load() })
+    const schedule = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => { timer = null; void runLoad() }, 300)
+    }
+    void runLoad()
+    const offAccount = window.nt.on<AccountState>('account:changed', () => { schedule() })
     const offWallet = window.nt.on<AccountWalletEvent>('account:wallet-changed', (event) => {
       if (!active) return
+      if (timer) { clearTimeout(timer); timer = null }
       setWallet(event.wallet)
       setWalletError(!!event.error)
+      loaded = true
       setLoading(false)
     })
-    window.addEventListener('focus', load)
-    return () => { active = false; offAccount(); offWallet(); window.removeEventListener('focus', load) }
+    window.addEventListener('focus', schedule)
+    return () => {
+      active = false
+      seq++
+      if (timer) clearTimeout(timer)
+      offAccount()
+      offWallet()
+      window.removeEventListener('focus', schedule)
+    }
   }, [])
   if (!account?.authenticated) return null
   const initial = (account.email ?? '?').charAt(0).toUpperCase()
@@ -108,13 +152,9 @@ export default function AccountChip({ rail = false }: { rail?: boolean }) {
             </span>
           </div>
           <div className="border-t border-hair pt-1.5">
-            <button type="button" role="menuitem" className="menu-item flex w-full items-center gap-2.5 r-2 px-2.5 py-2 text-start t-sm" onClick={() => { setOpen(false); void window.nt.account.openCheckout(null).catch(() => notify(lang === 'ar' ? 'تعذّر فتح صفحة الباقات' : 'Could not open the plans page', 'error')) }}>
-              <ExternalLink size={15} className="shrink-0 text-mute" />
-              {L(lang, 'عرض الباقات والرصيد', 'View plans & balance')}
-            </button>
             <button type="button" role="menuitem" className="menu-item flex w-full items-center gap-2.5 r-2 px-2.5 py-2 text-start t-sm" onClick={() => { setOpen(false); openSettingsTab('subscription') }}>
               <Settings size={15} className="shrink-0 text-mute" />
-              {L(lang, 'الإعدادات', 'Settings')}
+              {L(lang, 'عرض الباقات والرصيد', 'View plans & balance')}
             </button>
             <button type="button" role="menuitem" className="menu-item flex w-full items-center gap-2.5 r-2 px-2.5 py-2 text-start t-sm" disabled={signingOut} onClick={() => { setOpen(false); void signOut() }}>
               {signingOut ? <LoaderCircle size={15} className="spin shrink-0 text-mute" /> : <LogOut size={15} className="shrink-0 text-mute" />}

@@ -23,6 +23,7 @@ export default function LogPane() {
   const tab = useStore((s) => s.tab)
   const [filter, setFilter] = useState<LogFilter>('all')
   const ref = useRef<HTMLDivElement>(null)
+  const stickRef = useRef(true)
   const timeFmt = useMemo(
     () => new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }),
     [lang]
@@ -41,7 +42,7 @@ export default function LogPane() {
     errors: log.filter((l) => (l.kind === 'tool' && !l.ok) || l.level === 'error' || l.level === 'warn').length
   }), [log])
 
-  useEffect(() => { ref.current?.scrollTo({ top: ref.current.scrollHeight }) }, [filtered.length, tab])
+  useEffect(() => { if (stickRef.current) ref.current?.scrollTo({ top: ref.current.scrollHeight }) }, [filtered.length, tab])
 
   if (!log.length) return <Empty icon={ScrollText} text={lang === 'ar' ? 'سجل الأدوات والتنبيهات سيظهر هنا أثناء عمل الوكيل.' : 'Tool and notice logs will appear here while the agent works.'} />
 
@@ -68,6 +69,7 @@ export default function LogPane() {
       </div>
       <div
         ref={ref}
+        onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80 }}
         className="min-h-0 flex-1 overflow-auto p-3 [scrollbar-gutter:stable]"
       >
         {filtered.length === 0 ? (

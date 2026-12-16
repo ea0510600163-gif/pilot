@@ -11,21 +11,26 @@ const hud = window.nt.hud
 const LIMIT = 96
 
 function chime(question: boolean) {
-  const audio = new AudioContext()
-  const notes = question ? [622, 830] : [523, 659, 784]
-  notes.forEach((hz, i) => {
-    const osc = audio.createOscillator()
-    const gain = audio.createGain()
-    const at = audio.currentTime + i * 0.105
-    osc.frequency.value = hz
-    gain.gain.setValueAtTime(0.0001, at)
-    gain.gain.exponentialRampToValueAtTime(0.055, at + 0.012)
-    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22)
-    osc.connect(gain).connect(audio.destination)
-    osc.start(at)
-    osc.stop(at + 0.23)
-    if (i === notes.length - 1) osc.onended = () => { void audio.close() }
-  })
+  try {
+    const audio = new AudioContext()
+    if (audio.state === 'suspended') void audio.resume()
+    const notes = question ? [622, 830] : [523, 659, 784]
+    notes.forEach((hz, i) => {
+      const osc = audio.createOscillator()
+      const gain = audio.createGain()
+      const at = audio.currentTime + i * 0.105
+      osc.frequency.value = hz
+      gain.gain.setValueAtTime(0.0001, at)
+      gain.gain.exponentialRampToValueAtTime(0.055, at + 0.012)
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22)
+      osc.connect(gain).connect(audio.destination)
+      osc.start(at)
+      osc.stop(at + 0.23)
+      if (i === notes.length - 1) osc.onended = () => { void audio.close() }
+    })
+  } catch {
+    return
+  }
 }
 
 function Speech({ text, askId, lang }: { text: string; askId: string; lang: HudPayload['lang'] }) {
@@ -34,6 +39,8 @@ function Speech({ text, askId, lang }: { text: string; askId: string; lang: HudP
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [refused, setRefused] = useState(false)
+  const t = (ar: string, en: string) => L(lang, ar, en)
   const cursor = useRef(0)
   const previous = useRef('')
   const target = open ? text.length : Math.min(LIMIT, text.length)
@@ -42,6 +49,10 @@ function Speech({ text, askId, lang }: { text: string; askId: string; lang: HudP
     previous.current = text
     const advance = () => {
       cursor.current = Math.min(target, cursor.current + Math.max(3, Math.ceil((target - cursor.current) / 8)))
+      if (cursor.current > 0 && cursor.current < text.length && cursor.current < target) {
+        const code = text.charCodeAt(cursor.current - 1)
+        if (code >= 0xd800 && code <= 0xdbff) cursor.current--
+      }
       setRevealed(cursor.current)
     }
     advance()
@@ -55,17 +66,17 @@ function Speech({ text, askId, lang }: { text: string; askId: string; lang: HudP
 
   const answer = async (event: FormEvent) => {
     event.preventDefault()
-    if (sending || !draft.trim()) return
+    if (sending || refused || !draft.trim()) return
     setSending(true)
     setError('')
     try {
       await hud.answer(askId, draft.trim())
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+    } catch {
+      setRefused(true)
+      setError(t('تغيّر السؤال المعروض؛ لم يُرسَل جوابك. انتظر سؤالاً جديداً ثم أعد الكتابة.', 'The displayed question changed; your answer was not sent. Wait for a new question, then type again.'))
       setSending(false)
     }
   }
-  const t = (ar: string, en: string) => L(lang, ar, en)
   return <>
     <div className="pet-message">
       <p dir="auto" data-open={open}>{text.slice(0, revealed)}{!open && revealed === LIMIT && text.length > LIMIT ? '…' : ''}</p>
@@ -74,9 +85,9 @@ function Speech({ text, askId, lang }: { text: string; askId: string; lang: HudP
         onClick={() => setOpen(!open)}>{open ? <ChevronUp /> : <ChevronDown />}</button>}
     </div>
     {askId && <form className="pet-reply" onSubmit={answer}>
-      <input dir="auto" autoFocus value={draft} onChange={e => setDraft(e.target.value)}
+      <input dir="auto" autoFocus disabled={refused} value={draft} onChange={e => setDraft(e.target.value)}
         aria-label={t('إجابتك', 'Your answer')} placeholder={t('اكتب إجابتك…', 'Type your answer…')} />
-      <button className="pet-send" disabled={sending || !draft.trim()} aria-label={t('إرسال', 'Send')}><Send /></button>
+      <button className="pet-send" disabled={sending || refused || !draft.trim()} aria-label={t('إرسال', 'Send')}><Send /></button>
     </form>}
     {error && <p role="alert">{error}</p>}
   </>
@@ -95,25 +106,35 @@ function applyMotion(motion: HudMotion) {
 export default function HudOverlay() {
   const [payload, setPayload] = useState<HudPayload | null>(null)
   const [touch, setTouch] = useState<{ id: string; verified?: boolean } | null>(null)
+  const [armed, setArmed] = useState<'stop' | 'quit' | null>(null)
   const panel = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
-  const lastSignal = useRef('')
+  const dragFrame = useRef(0)
+  const dragPending = useRef<{ x: number; y: number } | null>(null)
+  const motionLive = useRef(false)
+  const lastSignal = useRef<string | null>(null)
   useEffect(() => {
     let live = true
     let received = false
     const apply = (value: HudPayload) => {
-      applyMotion(value)
+      if (!motionLive.current) applyMotion(value)
       document.documentElement.lang = value.lang
       document.documentElement.dir = value.lang === 'ar' ? 'rtl' : 'ltr'
       setPayload(value)
     }
     const applyTouchMotion = (value: HudMotion) => {
+      motionLive.current = true
       applyMotion(value)
       if (value.touchId) setTouch({ id: value.touchId, verified: value.touchVerified })
     }
     const off = window.nt.on<HudPayload>('computer:hud', value => { received = true; apply(value) })
     const offMotion = window.nt.on<HudMotion>('computer:hudMotion', applyTouchMotion)
-    void hud.payload().then(value => { if (live && !received && value) apply(value) })
+    void hud.payload().then(value => { if (live && !received && value) apply(value) }).catch(() => {
+      window.setTimeout(() => {
+        if (!live || received) return
+        void hud.payload().then(value => { if (live && !received && value) apply(value) }).catch(() => undefined)
+      }, 1000)
+    })
     return () => { live = false; off(); offMotion() }
   }, [])
   const ready = !!payload
@@ -152,6 +173,9 @@ export default function HudOverlay() {
     }
     const leave = () => { if (!dragging.current) hit(false) }
     const release = () => {
+      if (dragFrame.current) window.cancelAnimationFrame(dragFrame.current)
+      dragFrame.current = 0
+      dragPending.current = null
       if (dragging.current) { dragging.current = false; void hud.dragEnd() }
     }
     window.addEventListener('mousemove', move)
@@ -168,9 +192,15 @@ export default function HudOverlay() {
   }, [])
   const signal = payload?.askId || (payload?.status === 'done' ? 'done-' + payload.turn : '')
   useEffect(() => {
+    if (lastSignal.current === null) { lastSignal.current = signal; return }
     if (signal && lastSignal.current !== signal) chime(!!payload?.askId)
     lastSignal.current = signal
   }, [signal, payload?.askId])
+  useEffect(() => {
+    if (!armed) return
+    const timer = window.setTimeout(() => setArmed(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [armed])
   useEffect(() => {
     if (!touch) return
     const timer = window.setTimeout(() => setTouch(null), 550)
@@ -197,6 +227,12 @@ export default function HudOverlay() {
     { action: 'stop', icon: Square, label: t('إيقاف', 'Stop'), disabled: !payload.desktopActive }
   ] as const
   const release = () => {
+    if (dragFrame.current) window.cancelAnimationFrame(dragFrame.current)
+    dragFrame.current = 0
+    if (dragPending.current) {
+      void hud.dragMove(dragPending.current.x, dragPending.current.y)
+      dragPending.current = null
+    }
     if (!dragging.current) return
     dragging.current = false
     void hud.dragEnd()
@@ -204,11 +240,22 @@ export default function HudOverlay() {
   return <main className="desktop-pet" data-status={status} data-enter={payload.enter || undefined} data-pose={pose}>
     <div ref={panel} className="pet-panel">
       {expanded && <nav className="pet-glass pet-menu" aria-label={t('أدوات الروبوت', 'Robot controls')}>
-        {controls.map(({ action: command, icon: Icon, label, disabled }) =>
-          <button key={command} disabled={disabled} title={label} aria-label={label}
-            data-action={command} onClick={() => void hud.control(command)}><Icon /></button>)}
+        {controls.map(({ action: command, icon: Icon, label, disabled }) => {
+          const armedStop = command === 'stop' && armed === 'stop'
+          const btnLabel = armedStop ? t('اضغط مجدداً للإيقاف الفوري', 'Tap again to stop now') : label
+          return <button key={command} disabled={disabled} title={btnLabel} aria-label={btnLabel}
+            data-action={command} data-armed={armedStop || undefined} onClick={() => {
+              if (command === 'stop' && armed !== 'stop') { setArmed('stop'); return }
+              setArmed(null)
+              void hud.control(command)
+            }}><Icon /></button>
+        })}
         <button className="pet-hide" title={t('إخفاء لدقيقة', 'Hide for a minute')} aria-label={t('إخفاء لدقيقة', 'Hide for a minute')} onClick={() => void hud.hide()}><EyeOff /></button>
-        <button title={t('إنهاء التطبيق', 'Quit application')} aria-label={t('إنهاء التطبيق', 'Quit application')} onClick={() => void hud.quit()}><Power /></button>
+        <button title={armed === 'quit' ? t('اضغط مجدداً لإنهاء التطبيق', 'Tap again to quit the app') : t('إنهاء التطبيق', 'Quit application')} aria-label={armed === 'quit' ? t('اضغط مجدداً لإنهاء التطبيق', 'Tap again to quit the app') : t('إنهاء التطبيق', 'Quit application')} data-armed={armed === 'quit' || undefined} onClick={() => {
+          if (armed !== 'quit') { setArmed('quit'); return }
+          setArmed(null)
+          void hud.quit()
+        }}><Power /></button>
       </nav>}
       {(askId || payload.message || status !== 'idle') && <aside hidden={expanded} className="pet-glass pet-speech" aria-label={statusLabel}>
         <div className="pet-tech" aria-hidden="true">
@@ -233,7 +280,16 @@ export default function HudOverlay() {
           e.currentTarget.setPointerCapture(e.pointerId)
           void hud.dragStart(e.screenX, e.screenY)
         }}
-        onPointerMove={e => { if (dragging.current) void hud.dragMove(e.screenX, e.screenY) }}
+        onPointerMove={e => {
+          if (!dragging.current) return
+          dragPending.current = { x: e.screenX, y: e.screenY }
+          if (dragFrame.current) return
+          dragFrame.current = window.requestAnimationFrame(() => {
+            dragFrame.current = 0
+            if (dragPending.current && dragging.current) void hud.dragMove(dragPending.current.x, dragPending.current.y)
+            dragPending.current = null
+          })
+        }}
         onPointerUp={release} onLostPointerCapture={release} onPointerCancel={release}>
         <span className="pet-aura" />
         <span className="pet-reticle" />

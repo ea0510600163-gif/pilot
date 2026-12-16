@@ -300,10 +300,13 @@ class DesktopController {
   private frameCounter = 0
   private latestFrameByWindow = new Map<string, string>()
   private parkedUserPhys: { x: number; y: number } | null = null
+  private originPhysX = 0
+  private originPhysY = 0
   private actionChain: Promise<unknown> = Promise.resolve()
   private actionDepth = 0
   private lastBroadcastAt = 0
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null
+  private uiInspectError: string | null = null
 
   constructor() {
     floatingHud.setCommandHandler((action) => {
@@ -387,6 +390,7 @@ class DesktopController {
     this.stopTicker()
     this.releasePauseWaiters()
     void this.releaseHeldButtons()
+    this.parkedUserPhys = null
     const nextStatus: ComputerAgentStatus =
       reason === 'done'
         ? 'done'
@@ -439,6 +443,16 @@ class DesktopController {
     return { logical: { ...this.logical }, physical: this.screenSize() }
   }
 
+  private applyOriginPhys(x: number, y: number) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    const nx = Math.round(x)
+    const ny = Math.round(y)
+    if (nx === this.originPhysX && ny === this.originPhysY) return
+    this.originPhysX = nx
+    this.originPhysY = ny
+    floatingHud.setPrimaryOriginPhys(nx, ny)
+  }
+
   private applyScreenSize(sw: number, sh: number) {
     if (!(sw > 0 && sh > 0)) return
     const nextW = Math.round(sw)
@@ -455,6 +469,10 @@ class DesktopController {
       this.uiCacheEls = []
       this.uiScanEpoch++
       this.uiRefs.clear()
+      this.observations.clear()
+      this.snapshotCache.clear()
+      this.latestObservationKey = null
+      this.lastInspect = null
       this.frameFp = null
       this.prevFp = null
       const h = this.state.hand
@@ -479,9 +497,12 @@ class DesktopController {
   pointHandAtPhysical(physX: number, physY: number, pose: string, kind: string): string {
     const execId = uid('exec_')
     if (!Number.isFinite(physX) || !Number.isFinite(physY)) return execId
-    const log = this.toLogical(physX, physY)
+    this.syncScreenMetrics()
+    const virtX = physX + this.originPhysX
+    const virtY = physY + this.originPhysY
+    const log = this.toLogical(virtX, virtY)
     this.setHand(log.x, log.y, log.nx, log.ny, 'preview', false)
-    floatingHud.trackToPhysical(physX, physY, this.state.screenWidth, this.state.screenHeight, 260, pose, kind)
+    floatingHud.trackToPhysical(virtX, virtY, this.state.screenWidth, this.state.screenHeight, 260, pose, kind)
     this.broadcast()
     return execId
   }
@@ -499,7 +520,16 @@ class DesktopController {
     }
   }
 
+  private syncOriginPhys() {
+    try {
+      const disp = screen.getPrimaryDisplay()
+      const sf = disp.scaleFactor || 1
+      this.applyOriginPhys(disp.bounds.x * sf, disp.bounds.y * sf)
+    } catch {}
+  }
+
   private syncScreenMetrics() {
+    this.syncOriginPhys()
     try {
       const disp = screen.getPrimaryDisplay()
       const sf = disp.scaleFactor || 1
@@ -514,11 +544,12 @@ class DesktopController {
   }
 
   toPhysical(x: number, y: number): { physX: number; physY: number; nx: number; ny: number; clampedX: number; clampedY: number } {
-    return toPhysicalPoint(x, y, this.logical, this.screenSize())
+    const p = toPhysicalPoint(x, y, this.logical, this.screenSize())
+    return { physX: p.physX + this.originPhysX, physY: p.physY + this.originPhysY, nx: p.nx, ny: p.ny, clampedX: p.clampedX, clampedY: p.clampedY }
   }
 
   toLogical(physX: number, physY: number): { x: number; y: number; nx: number; ny: number } {
-    return toLogicalPoint(physX, physY, this.logical, this.screenSize())
+    return toLogicalPoint(physX - this.originPhysX, physY - this.originPhysY, this.logical, this.screenSize())
   }
 
   setStatus(status: ComputerAgentStatus, thought?: string) {
@@ -695,6 +726,7 @@ class DesktopController {
           floatingHud.cancelTracking()
           this.state.hand = { ...this.state.hand, usesSystemCursor: false }
           void this.releaseHeldButtons()
+          this.parkedUserPhys = null
           this.state = { ...this.state, status: 'paused', thought: 'متوقف مؤقتاً — بانتظار استئنافك.' }
           this.broadcast()
         }
@@ -706,16 +738,22 @@ class DesktopController {
           this.inputEpoch++
           floatingHud.cancelTracking()
           this.state.hand = { ...this.state.hand, usesSystemCursor: false }
-          win32Worker.restart()
-          uiWorker.restart()
-          this.leftButtonDown = false
-          void win32Worker.call('mouseButton', { button: 'left', down: false, x: -1, y: -1 }).catch(() => {})
+          const wasDown = this.leftButtonDown
           this.state = {
             ...this.state,
             status: 'takeover',
             thought: '✋ الجهاز بين يديك الآن — تحكّم بالماوس والكيبورد بحرية، ثم اضغط «أعد الإيجنت».'
           }
           this.broadcast()
+          if (wasDown) {
+            try {
+              await win32Worker.call('mouseButton', { button: 'left', down: false, x: -1, y: -1 }, 8000)
+            } catch {}
+          }
+          this.leftButtonDown = false
+          this.parkedUserPhys = null
+          win32Worker.restart()
+          uiWorker.restart()
         }
         break
 
@@ -734,6 +772,7 @@ class DesktopController {
         this.uiScanEpoch++
         this.uiRefs.clear()
         this.observations.clear()
+        this.snapshotCache.clear()
         this.latestObservationKey = null
         this.frames.clear()
         this.latestFrameByWindow.clear()
@@ -757,6 +796,7 @@ class DesktopController {
         this.prevFp = null
         this.uiScanEpoch++
         this.uiRefs.clear()
+        this.snapshotCache.clear()
         this.state = {
           ...this.state,
           status: 'thinking',
@@ -776,7 +816,15 @@ class DesktopController {
 
       case 'stop': {
         const target = sessionId ?? this.ownerSessionId
-        this.stopCallback?.(target ?? undefined)
+        if (!target) {
+          log.warn('تُجاهل أمر إيقاف: لا جلسة سطح مكتب تملك التحكم حالياً — لم يُوقف أي شيء')
+          break
+        }
+        try {
+          this.stopCallback?.(target)
+        } catch (e) {
+          log.warn('تعذّر إيقاف الجلسة عبر معالج الإيقاف', String(e))
+        }
         if (target === this.ownerSessionId) this.finishRun('stopped')
         break
       }
@@ -813,10 +861,12 @@ class DesktopController {
       types: ['screen'],
       thumbnailSize: { width: preLogical.w, height: preLogical.h }
     })
+    const sources = await sourcesPromise
     try {
       const cursorInfo = await cursorPromise
       if (cursorInfo && cursorInfo.screenW && cursorInfo.screenH) {
         this.applyScreenSize(cursorInfo.screenW, cursorInfo.screenH)
+        this.syncOriginPhys()
         const logPos = this.toLogical(cursorInfo.x ?? 0, cursorInfo.y ?? 0)
         this.state.cursor = logPos
         this.state.activeWindowTitle = String(cursorInfo.activeTitle ?? '')
@@ -829,7 +879,6 @@ class DesktopController {
     }
 
     const { w: LW, h: LH } = this.logical
-    const sources = await sourcesPromise
     const primaryId = (() => {
       try {
         return String(screen.getPrimaryDisplay().id)
@@ -911,7 +960,7 @@ class DesktopController {
     try {
       return await this.capturedShot(true, capture)
     } catch (e) {
-      if (this.lastShot) return this.lastShot
+      if (!capture && this.lastShot) return { ...this.lastShot, unchanged: true }
       throw e
     }
   }
@@ -928,6 +977,7 @@ class DesktopController {
         payload.regionY2 = b.physY
       }
       const res = await uiWorker.call<{ elements?: Win32UiElement[]; activeTitle?: string }>('inspectUi', payload)
+      this.uiInspectError = null
       if (res?.activeTitle) this.state.activeWindowTitle = String(res.activeTitle)
       const raw = Array.isArray(res?.elements) ? res.elements : []
       return raw.map((el) => {
@@ -944,7 +994,8 @@ class DesktopController {
           height: Math.max(1, br.y - tl.y)
         }
       })
-    } catch {
+    } catch (e) {
+      this.uiInspectError = (e as Error).message
       return []
     }
   }
@@ -1043,7 +1094,7 @@ class DesktopController {
       await sleep(300)
       let current: number | null = null
       try {
-        const res = await uiWorker.call<{ elements?: unknown[] }>('captureTree', { hwnd, maxItems: 50 }, 4000)
+        const res = await uiWorker.call<{ elements?: unknown[] }>('captureTree', { hwnd, maxItems: 50 }, 15000)
         current = Array.isArray(res?.elements) ? res.elements.length : null
       } catch {
         current = null
@@ -1110,10 +1161,7 @@ class DesktopController {
     }
     const requestedName = appRef.name?.trim() ?? ''
     if (requestedName) {
-      const lower = requestedName.toLowerCase()
-      const list = wins.filter(
-        (w) => w.process.toLowerCase().includes(lower) || w.title.toLowerCase().includes(lower)
-      )
+      const list = wins.filter((w) => windowMatchesQuery(w.title, w.process, requestedName))
       const pids = [...new Set(list.map((w) => w.pid))]
       if (pids.length > 1 && !appRef.bundle_id) {
         return {
@@ -1155,7 +1203,7 @@ class DesktopController {
           const fresh = await this.listWindows().catch(() => [] as Win32WindowInfo[])
           const lowerPath = found.app.target_path.replaceAll('/', '\\').split('\\').pop()?.replace(/\.exe$/i, '').toLowerCase() ?? ''
           const matches = fresh.filter(
-            (w) => w.process.toLowerCase() === lowerPath || w.process.toLowerCase().includes(lower)
+            (w) => w.process.toLowerCase() === lowerPath || windowMatchesQuery(w.title, w.process, requestedName)
           )
           const chosen = pick(matches)
           if (chosen) target = { hwnd: chosen.hwnd, pid: chosen.pid, title: chosen.title }
@@ -1194,7 +1242,7 @@ class DesktopController {
     const res = await uiWorker.call<{ elements?: Win32UiElement[]; activeTitle?: string }>(
       'captureTree',
       { hwnd, maxItems },
-      20000
+      15000
     )
     const raw = Array.isArray(res?.elements) ? res.elements : []
     interface FlexNode extends AxNode {
@@ -1208,7 +1256,6 @@ class DesktopController {
     for (const el of raw) {
       const tl = this.toLogical(el.x, el.y)
       const br = this.toLogical(el.x + el.width, el.y + el.height)
-      const center = this.toLogical(el.cx, el.cy)
       const node: FlexNode = {
         role: el.role || 'Control',
         title: el.name || '',
@@ -1226,7 +1273,6 @@ class DesktopController {
         nameRaw: el.name || '',
         roleRaw: el.role || 'Control'
       }
-      void center
       const depth = typeof el.depth === 'number' ? el.depth : 0
       while (stack.length > depth) stack.pop()
       if (stack.length === 0) roots.push(node)
@@ -1236,13 +1282,12 @@ class DesktopController {
     const normalized = normalizeAxTree(roots) as FlexNode[]
     const { elements: flat } = flattenAxTreeWithDepth(normalized)
     const physByNode = new Map<AxNode, { physCx: number; physCy: number; nameRaw: string; roleRaw: string }>()
-    const collect = (els: FlexNode[]) => {
-      for (const el of els) {
-        physByNode.set(el, { physCx: el.physCx, physCy: el.physCy, nameRaw: el.nameRaw, roleRaw: el.roleRaw })
-        if (el.children) collect(el.children as FlexNode[])
-      }
+    const collectStack: FlexNode[] = [...normalized]
+    while (collectStack.length > 0) {
+      const el = collectStack.pop() as FlexNode
+      physByNode.set(el, { physCx: el.physCx, physCy: el.physCy, nameRaw: el.nameRaw, roleRaw: el.roleRaw })
+      if (el.children) collectStack.push(...(el.children as FlexNode[]))
     }
-    collect(normalized)
     const ctx = await this.windowContext(hwnd)
     const boundsPhys: [number, number, number, number] = ctx
       ? [ctx.x, ctx.y, ctx.width, ctx.height]
@@ -1552,6 +1597,15 @@ class DesktopController {
   registerFrame(frame: Omit<FrameRecord, 'frameId'>): FrameRecord {
     const frameId = `f-${++this.frameCounter}`
     const record: FrameRecord = { ...frame, frameId }
+    while (this.frames.size >= 32) {
+      const oldest = this.frames.keys().next()
+      if (oldest.done) break
+      const evicted = this.frames.get(oldest.value)
+      this.frames.delete(oldest.value)
+      if (evicted && this.latestFrameByWindow.get(this.frameKey(evicted.pid, evicted.hwnd)) === oldest.value) {
+        this.latestFrameByWindow.delete(this.frameKey(evicted.pid, evicted.hwnd))
+      }
+    }
     this.frames.set(frameId, record)
     this.latestFrameByWindow.set(this.frameKey(frame.pid, frame.hwnd), frameId)
     return record
@@ -1570,8 +1624,8 @@ class DesktopController {
     const physX = frame.originPhysX + ((Number(x) + 0.5) / Math.max(1, frame.rasterW)) * frame.sizePhysW
     const physY = frame.originPhysY + ((Number(y) + 0.5) / Math.max(1, frame.rasterH)) * frame.sizePhysH
     return {
-      physX: Math.max(0, Math.min(this.state.screenWidth - 1, Math.round(physX))),
-      physY: Math.max(0, Math.min(this.state.screenHeight - 1, Math.round(physY)))
+      physX: Math.max(this.originPhysX, Math.min(this.originPhysX + this.state.screenWidth - 1, Math.round(physX))),
+      physY: Math.max(this.originPhysY, Math.min(this.originPhysY + this.state.screenHeight - 1, Math.round(physY)))
     }
   }
 
@@ -1598,12 +1652,12 @@ class DesktopController {
     method: string,
     dispatch: () => Promise<T>
   ): Promise<T> {
-    const wins = await this.listWindows().catch(() => [] as Win32WindowInfo[])
-    const previous = wins.find((w) => w.focused)?.hwnd ?? 0
     let activated = false
+    let previous = 0
     try {
-      const res = await win32Worker.call<{ result?: string | { focused?: boolean } }>('activateWindowHwnd', { hwnd })
-      const parsed = res?.result ? this.parseWorkerResult<{ focused?: boolean }>(res.result) : null
+      const res = await win32Worker.call<{ result?: string | { focused?: boolean; previousHwnd?: number } }>('activateWindowHwnd', { hwnd })
+      const parsed = res?.result ? this.parseWorkerResult<{ focused?: boolean; previousHwnd?: number }>(res.result) : null
+      previous = typeof parsed?.previousHwnd === 'number' ? parsed.previousHwnd : 0
       activated = parsed?.focused === true
       if (!activated) {
         const ctx = await this.windowContext(hwnd)
@@ -1615,7 +1669,7 @@ class DesktopController {
         )
       }
       const result = await dispatch()
-      await sleep(120)
+      await sleep(50)
       return result
     } finally {
       if (activated && previous && previous !== hwnd) {
@@ -1660,11 +1714,16 @@ class DesktopController {
     }
   }
 
-  async elementState(query: string, expected?: { physX: number; physY: number }): Promise<Win32ElementState> {
+  async elementState(query: string, expected?: { physX: number; physY: number }, budgetMs?: number): Promise<Win32ElementState> {
     const res = await uiWorker.call<{ state?: Win32ElementState | string }>(
       'elementState',
-      { query, expectedX: expected?.physX ?? -1, expectedY: expected?.physY ?? -1 },
-      8000
+      {
+        query,
+        expectedX: expected?.physX ?? -1,
+        expectedY: expected?.physY ?? -1,
+        ...(budgetMs !== undefined ? { timeoutMs: Math.max(0, Math.round(budgetMs)) } : {})
+      },
+      budgetMs === undefined ? 8000 : Math.max(4000, Math.min(8000, Math.round(budgetMs) + 1000))
     )
     const st = typeof res?.state === 'string' ? (JSON.parse(res.state) as Win32ElementState) : res?.state
     if (!st) return { found: false, status: 'timeout' }
@@ -1717,6 +1776,11 @@ class DesktopController {
       return { error: `تعذّر التحقق من النافذة النشطة لمطابقة المرجع «${ref}». لم يُنفَّذ شيء. نفّذ inspect_ui من جديد.` }
     if (active !== snap.windowTitle)
       return { error: `المرجع «${ref}» يخص نافذة «${snap.windowTitle}» بينما النافذة النشطة الآن «${active}». لم يُنفَّذ شيء على العنصر البديل. ركّز النافذة الأصلية أو نفّذ inspect_ui من جديد.` }
+    if (snap.hwnd && snap.hwnd > 0 && snap.pid && snap.pid > 0) {
+      const ctx = await this.windowContext(snap.hwnd)
+      if (!ctx || ctx.pid !== snap.pid)
+        return { error: `المرجع «${ref}» أصبح قديماً: النافذة الأصلية (pid ${snap.pid}) لم تعد موجودة بنفس الهوية. لم يُنفَّذ شيء. نفّذ inspect_ui من جديد.` }
+    }
     return { snap }
   }
 
@@ -1738,15 +1802,16 @@ class DesktopController {
     const parked = this.parkedUserPhys
     this.parkedUserPhys = null
     this.releasePromise = (async () => {
+      let upRes: { interfered?: boolean; restored?: boolean } | null = null
       try {
-        await win32Worker.call('mouseButton', { button: 'left', down: false, x: -1, y: -1 })
+        upRes = await win32Worker.call<{ interfered?: boolean; restored?: boolean }>('mouseButton', { button: 'left', down: false, x: -1, y: -1 })
       } catch (e) {
         log.warn('تعذّر إفلات زر الماوس الأيسر', String(e))
       } finally {
         this.leftButtonDown = false
         this.releasePromise = null
       }
-      if (parked) {
+      if (parked && upRes?.interfered !== true && upRes?.restored !== true) {
         try {
           await win32Worker.call('restoreCursor', { x: parked.x, y: parked.y })
         } catch (e) {
@@ -1765,6 +1830,17 @@ class DesktopController {
     return null
   }
 
+  private async workerType(text: string, clear: boolean): Promise<void> {
+    const verdict = validateSyntheticText(text, 'type')
+    if (!verdict.ok && !verdict.error?.includes('exceeds')) {
+      throw new Error(verdict.error ?? 'invalid synthetic text')
+    }
+    if (text.length > 16384) {
+      throw new Error('النص طويل جداً على الكتابة المباشرة (الحد 16384 حرفاً) — استخدم paste أو clipboard_write مع Ctrl+V للنصوص الضخمة حتى لا يحتل عامل الإدخال دقائق كاملة بلا مراقبة.')
+    }
+    await win32Worker.call('type', { text, delayMs: 0, clear }, Math.max(12000, text.length * 25 + 6000))
+  }
+
   async focusUiTarget(query: string): Promise<boolean> {
     try {
       const res = await uiWorker.call<any>('focusTarget', { query })
@@ -1780,7 +1856,10 @@ class DesktopController {
       throw new Error('zoom يتطلب region: [x1, y1, x2, y2] بإحداثيات اللقطة (الزاوية العليا اليسرى ثم السفلى اليمنى).')
     }
     const cur = await win32Worker.call<any>('cursor').catch(() => null)
-    if (cur?.screenW && cur?.screenH) this.applyScreenSize(cur.screenW, cur.screenH)
+    if (cur?.screenW && cur?.screenH) {
+      this.applyScreenSize(cur.screenW, cur.screenH)
+      this.syncOriginPhys()
+    }
     if (cur && typeof cur.x === 'number' && typeof cur.y === 'number') {
       this.state.cursor = this.toLogical(cur.x, cur.y)
       this.state.activeWindowTitle = String(cur.activeTitle ?? this.state.activeWindowTitle)
@@ -1867,7 +1946,7 @@ class DesktopController {
             ent = { n: 0, r: 0, g: 0, b: 0, cx: 0, cy: 0 }
             legend.set(key, ent)
           }
-          const lg = this.toLogical(px, py)
+          const lg = toLogicalPoint(px, py, this.logical, this.screenSize())
           ent.n++
           ent.r += c.r
           ent.g += c.g
@@ -1981,8 +2060,8 @@ class DesktopController {
     capture = true
   ): Promise<{ summary: string; shot: DesktopShot }> {
     const nested = this.actionDepth > 0
+    const epochAtEntry = this.inputEpoch
     const run = async (): Promise<{ summary: string; shot: DesktopShot }> => {
-      const epochAtEntry = this.inputEpoch
       await this.waitWhilePaused(signal)
       if (epochAtEntry !== this.inputEpoch) {
         throw new Error('تغيّر التحكم أثناء انتظار الاستئناف (أوقف المستخدم التنفيذ أو استلمه) — لم يُنفَّذ هذا الإجراء بإحداثيات قديمة. خذ screenshot جديدة ثم أعد التخطيط.')
@@ -2025,6 +2104,7 @@ class DesktopController {
     capture = true
   ): Promise<{ summary: string; shot: DesktopShot }> {
     if (signal?.aborted) throw abortError()
+    this.syncScreenMetrics()
     const actionEpoch = this.inputEpoch
 
     const actionStartMs = Date.now()
@@ -2059,50 +2139,68 @@ class DesktopController {
           }
           throw new Error('استلم المستخدم التحكم قبل بدء الدفعة — لم يُنفَّذ شيء. خذ screenshot جديدة.')
         }
-        const delayMs = Math.max(0, Math.min(60000, Number(sub.delay_ms ?? 0) || 0))
-        if (delayMs > 0) await sleep(delayMs, signal)
-        this.assertControl(batchEpoch, signal)
-        const repeats = Math.max(1, Math.min(20, Math.round(Number(sub.repeat ?? 1)) || 1))
-        const gapMs = Math.max(0, Math.min(5000, Number(sub.repeat_gap_ms ?? 0) || 0))
-        for (let iter = 0; iter < repeats; iter++) {
-          if (iter > 0 && gapMs > 0) await sleep(gapMs, signal)
+        try {
+          const delayMs = Math.max(0, Math.min(60000, Number(sub.delay_ms ?? 0) || 0))
+          if (delayMs > 0) await sleep(delayMs, signal)
           this.assertControl(batchEpoch, signal)
-          const isLastOverall = index === steps.length - 1 && iter === repeats - 1
-          const subKind = String(sub.action || '').trim().toLowerCase()
-          try {
-            if (subKind === 'open_app' || subKind === 'open_url') {
-              let summary: string
-              if (subKind === 'open_url') {
-                const url = String(sub.url ?? '').trim()
-                if (!url) throw new Error('حدّد url: الرابط المطلوب فتحه.')
-                const verdict = externalUrlVerdict(url)
-                if (!verdict.ok) throw new Error(`${verdict.reason}: ${url}`)
-                await shell.openExternal(verdict.url)
-                summary = `فتح الرابط في المتصفح: ${url}`
-              } else {
-                const appName = String(sub.app ?? '').trim()
-                if (!appName) throw new Error('حدّد اسم البرنامج أو مساره في حقل app.')
-                const appArgs = Array.isArray(sub.args) ? sub.args.map(String) : []
-                const launched = await launchApplication(appName, appArgs, true, () => this.minimizeStudio())
-                if (!launched.ok) throw new Error(launched.message)
-                summary = launched.message
+          const repeats = Math.max(1, Math.min(20, Math.round(Number(sub.repeat ?? 1)) || 1))
+          const gapMs = Math.max(0, Math.min(5000, Number(sub.repeat_gap_ms ?? 0) || 0))
+          for (let iter = 0; iter < repeats; iter++) {
+            if (iter > 0 && gapMs > 0) await sleep(gapMs, signal)
+            this.assertControl(batchEpoch, signal)
+            const isLastOverall = index === steps.length - 1 && iter === repeats - 1
+            const subKind = String(sub.action || '').trim().toLowerCase()
+            try {
+              if (subKind === 'open_app' || subKind === 'open_url') {
+                let summary: string
+                if (subKind === 'open_url') {
+                  const url = String(sub.url ?? '').trim()
+                  if (!url) throw new Error('حدّد url: الرابط المطلوب فتحه.')
+                  const verdict = externalUrlVerdict(url)
+                  if (!verdict.ok) throw new Error(`${verdict.reason}: ${url}`)
+                  await shell.openExternal(verdict.url)
+                  summary = `فتح الرابط في المتصفح: ${url}`
+                } else {
+                  const appName = String(sub.app ?? '').trim()
+                  if (!appName) throw new Error('حدّد اسم البرنامج أو مساره في حقل app.')
+                  const appArgs = Array.isArray(sub.args) ? sub.args.map(String) : []
+                  const launched = await launchApplication(appName, appArgs, true, () => this.minimizeStudio())
+                  if (!launched.ok) throw new Error(launched.message)
+                  summary = launched.message
+                }
+                lastRes = { summary, shot: await this.capturedShot(false, isLastOverall) }
+                continue
               }
-              lastRes = { summary, shot: await this.capturedShot(false, isLastOverall) }
-              continue
+              lastRes = await this.executeComputerAction(
+                { ...sub, pose: sub.pose ?? input.pose, steps: undefined, fast: sub.fast ?? input.fast },
+                signal,
+                isLastOverall
+              )
+              if (lastRes.summary.includes('actionSent=')) {
+                throw new Error(lastRes.summary)
+              }
+            } catch (e) {
+              if (signal?.aborted) throw abortError()
+              throw new Error(
+                `توقفت الدفعة عند الخطوة ${index + 1} من ${steps.length} (${String(sub.action || '')}) التكرار ${iter + 1}/${repeats}؛ اكتملت ${index} خطوة قبلها وقد تكون الخطوة المتوقفة نُفّذت جزئياً: ${(e as Error).message}`
+              )
             }
-            lastRes = await this.executeComputerAction(
-              { ...sub, pose: sub.pose ?? input.pose, steps: undefined, fast: sub.fast ?? input.fast },
-              signal,
-              isLastOverall
-            )
-          } catch (e) {
-            if (signal?.aborted) throw abortError()
-            throw new Error(
-              `توقفت الدفعة عند الخطوة ${index + 1} من ${steps.length} (${String(sub.action || '')}) التكرار ${iter + 1}/${repeats}؛ اكتملت ${index} خطوة قبلها وقد تكون الخطوة المتوقفة نُفّذت جزئياً: ${(e as Error).message}`
-            )
+          }
+          if (lastRes) stepSummaries.push(lastRes.summary.split(' | ')[0] || sub.action)
+        } catch (e) {
+          if (signal?.aborted) throw abortError()
+          let partialShot: DesktopShot | null = lastRes?.shot ?? null
+          try {
+            partialShot = await this.shotAfterAction(true)
+          } catch {
+            if (!partialShot) partialShot = this.lastShot
+          }
+          if (!partialShot) throw e
+          return {
+            summary: `توقفت الدفعة عند الخطوة ${index + 1} من ${steps.length} (${String(sub.action || '')})${truncatedNote}؛ اكتملت ${index} خطوة قبلها (${stepSummaries.join(' ← ') || 'لا شيء'}) وقد تكون الخطوة المتوقفة نُفّذت جزئياً: ${(e as Error).message} | لقطة الحالة الراهنة مرفقة — تحقق منها قبل أي متابعة بدل إعادة تشغيل الدفعة كاملة.`,
+            shot: partialShot
           }
         }
-        if (lastRes) stepSummaries.push(lastRes.summary.split(' | ')[0] || sub.action)
       }
       if (lastRes) {
         return {
@@ -2132,7 +2230,7 @@ class DesktopController {
 
     if (kind === 'clipboard_write') {
       const text = String(input.text ?? '')
-      clipboard.writeText(text)
+      await clipboard.writeText(text)
       const trace: ComputerActionTrace = {
         id: uid('act_'), execId, kind,
         x: this.state.hand.x, y: this.state.hand.y,
@@ -2168,7 +2266,7 @@ class DesktopController {
         ? apps.map((a) => `pid=${a.pid} name=${JSON.stringify(a.name)} active=${a.active} windows=${a.windows}`).join('\n')
         : '(لا تطبيقات ذات نوافذ مرئية حالياً)'
       return {
-        summary: `list_apps (${apps.length} تطبيق حي):\n${formatted}`,
+        summary: `list_apps (${apps.length} تطبيق حي):\n${formatted}${wins.length >= 40 ? '\n(window enumeration stops at the first 40 visible titled windows; a running app missing here may simply be beyond that cap)' : ''}`,
         shot
       }
     }
@@ -2209,41 +2307,57 @@ class DesktopController {
       )
       const includeShot = input.include_screenshot !== false
       let frameNote = ''
+      const ctxBefore = includeShot ? await this.windowContext(resolved.hwnd) : null
       let shot = await this.shotAfterAction(includeShot ? true : capture)
       if (includeShot) {
         try {
-          const ctx = await this.windowContext(resolved.hwnd)
-          if (ctx && ctx.width > 0 && ctx.height > 0) {
+          const ctx = ctxBefore
+          const ctxAfter = await this.windowContext(resolved.hwnd)
+          const geometryStable =
+            !!ctx &&
+            !!ctxAfter &&
+            ctx.pid === ctxAfter.pid &&
+            Math.abs(ctxAfter.x - ctx.x) <= 1 &&
+            Math.abs(ctxAfter.y - ctx.y) <= 1 &&
+            Math.abs(ctxAfter.width - ctx.width) <= 1 &&
+            Math.abs(ctxAfter.height - ctx.height) <= 1
+          if (geometryStable && ctx && ctx.width > 0 && ctx.height > 0) {
             const tl = this.toLogical(ctx.x, ctx.y)
             const br = this.toLogical(ctx.x + ctx.width, ctx.y + ctx.height)
-            const full = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'))
-            const cropW = Math.max(1, br.x - tl.x)
-            const cropH = Math.max(1, br.y - tl.y)
-            let cropped = full.crop({ x: Math.max(0, tl.x), y: Math.max(0, tl.y), width: cropW, height: cropH })
-            const cs = cropped.getSize()
-            const scale = Math.min(1, 1280 / Math.max(cs.width, cs.height))
-            if (scale < 1) cropped = cropped.resize({ width: Math.max(1, Math.round(cs.width * scale)), height: Math.max(1, Math.round(cs.height * scale)), quality: 'best' })
-            const csz = cropped.getSize()
-            const frame = this.registerFrame({
-              hwnd: resolved.hwnd,
-              pid: resolved.pid,
-              originPhysX: ctx.x,
-              originPhysY: ctx.y,
-              sizePhysW: ctx.width,
-              sizePhysH: ctx.height,
-              rasterW: csz.width,
-              rasterH: csz.height,
-              boundsPhys: [ctx.x, ctx.y, ctx.width, ctx.height]
-            })
-            frameNote = `\nframe_id=${frame.frameId} coordinate_contract=frame_pixel_projection_v1 raster=${csz.width}x${csz.height} window_phys=[${ctx.x},${ctx.y},${ctx.width},${ctx.height}] — coordinates for this app are pixels of this raster; element bounds are diagnostic global points, never coordinates.${shot.blank ? '\n[screenshot_blank] the captured raster was blank; the accessibility tree above is complete — act on element indices.' : ''}`
-            shot = {
-              ...shot,
-              mediaType: 'image/jpeg',
-              data: cropped.toJPEG(90).toString('base64'),
-              width: csz.width,
-              height: csz.height,
-              unchanged: false
+            if (tl.x < 0 || tl.y < 0 || br.x > shot.width || br.y > shot.height) {
+              frameNote = `\nframe_id unavailable: this window extends beyond the primary screenshot raster, so no frame was bound; act on element indices (physical coordinates remain valid).`
+            } else {
+              const full = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'))
+              const cropW = Math.max(1, br.x - tl.x)
+              const cropH = Math.max(1, br.y - tl.y)
+              let cropped = full.crop({ x: Math.max(0, tl.x), y: Math.max(0, tl.y), width: cropW, height: cropH })
+              const cs = cropped.getSize()
+              const scale = Math.min(1, 1280 / Math.max(cs.width, cs.height))
+              if (scale < 1) cropped = cropped.resize({ width: Math.max(1, Math.round(cs.width * scale)), height: Math.max(1, Math.round(cs.height * scale)), quality: 'best' })
+              const csz = cropped.getSize()
+              const frame = this.registerFrame({
+                hwnd: resolved.hwnd,
+                pid: resolved.pid,
+                originPhysX: ctx.x,
+                originPhysY: ctx.y,
+                sizePhysW: ctx.width,
+                sizePhysH: ctx.height,
+                rasterW: csz.width,
+                rasterH: csz.height,
+                boundsPhys: [ctx.x, ctx.y, ctx.width, ctx.height]
+              })
+              frameNote = `\nframe_id=${frame.frameId} coordinate_contract=frame_pixel_projection_v1 raster=${csz.width}x${csz.height} window_phys=[${ctx.x},${ctx.y},${ctx.width},${ctx.height}] — coordinates for this app are pixels of this raster; element bounds are diagnostic global points, never coordinates.${shot.blank ? '\n[screenshot_blank] the captured raster was blank; the accessibility tree above is complete — act on element indices.' : ''}`
+              shot = {
+                ...shot,
+                mediaType: 'image/jpeg',
+                data: cropped.toJPEG(90).toString('base64'),
+                width: csz.width,
+                height: csz.height,
+                unchanged: false
+              }
             }
+          } else if (ctxAfter) {
+            frameNote = `\nframe_id unavailable: window geometry changed during capture, so no frame was bound to a mismatched raster; act on element indices and re-run get_app_state for a fresh frame.`
           }
         } catch {}
       }
@@ -2285,8 +2399,9 @@ class DesktopController {
           shot
         }
       }
-      floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, 300, input.pose ?? 'pointer', kind)
-      if (!input.fast) await sleep(Math.max(120, virtualGlideMs(this.state.cursor.x, this.state.cursor.y, resolvedEl.logCx, resolvedEl.logCy)), signal)
+      const glide = virtualGlideMs(this.state.hand.x, this.state.hand.y, resolvedEl.logCx, resolvedEl.logCy)
+      floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, input.fast ? 80 : Math.max(150, glide), input.pose ?? 'pointer', kind)
+      if (!input.fast) await sleep(Math.max(150, glide), signal)
       this.assertControl(actionEpoch, signal)
       const ladderFor = (act: string): string[] => {
         if (act === 'AXPress') {
@@ -2308,7 +2423,7 @@ class DesktopController {
           const res = await uiWorker.call<{ result?: { result?: string } | string }>(
             'patternCall',
             { hwnd: resolvedEl.hwnd, role: resolvedEl.role, name: resolvedEl.name, cx: resolvedEl.physCx, cy: resolvedEl.physCy, rung },
-            10000
+            12000
           )
           callRes = res?.result ? this.parseWorkerResult<{ result?: string }>(res.result) : null
         } catch {
@@ -2321,6 +2436,7 @@ class DesktopController {
           reason: `${rung}:${outcome}`
         })
         if (outcome === 'invoked') break
+        if (outcome === 'timeout') break
         if (outcome === 'busy' || outcome === 'unavailable') {
           const shot = await this.shotAfterAction(capture)
           return {
@@ -2377,6 +2493,20 @@ class DesktopController {
       let range: [number, number]
       if (Array.isArray(input.text_range) && input.text_range.length === 2) {
         range = [Number(input.text_range[0]), Number(input.text_range[1])]
+        if (!Number.isInteger(range[0]) || !Number.isInteger(range[1]) || range[0] < 0 || range[1] < 0) {
+          const shot = await this.capturedShot(false, capture)
+          return {
+            summary: `element_select_text: text_range start/length must be non-negative integers; action_sent=false. ${cuaErrorLine('INVALID_APP', false)}`,
+            shot
+          }
+        }
+        if (typeof elementValue === 'string' && (range[0] > elementValue.length || range[1] > elementValue.length - range[0])) {
+          const shot = await this.capturedShot(false, capture)
+          return {
+            summary: `element_select_text: text_range [${range[0]}, ${range[1]}] exceeds the element value length ${elementValue.length}; action_sent=false. ${cuaErrorLine('NOT_SELECTABLE', false)}`,
+            shot
+          }
+        }
         if (typeof elementValue === 'string' && range[1] > 0) {
           if (textRangeSplitsUtf16SurrogatePair(elementValue, range)) {
             const shot = await this.capturedShot(false, capture)
@@ -2403,7 +2533,7 @@ class DesktopController {
       } else {
         range = [0, typeof elementValue === 'string' ? elementValue.length : 0]
       }
-      floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, 280, input.pose ?? 'pointer', kind)
+      floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, input.fast ? 80 : 160, input.pose ?? 'pointer', kind)
       if (!input.fast) await sleep(160, signal)
       this.assertControl(actionEpoch, signal)
       const res = await uiWorker.call<{ result?: { status?: string; matches?: number } | string }>(
@@ -2415,9 +2545,10 @@ class DesktopController {
       const status = parsed?.status ?? 'error'
       const shot = await this.shotAfterAction(capture)
       if (status !== 'selected') {
-        const code = status === 'unsupported' ? 'NOT_SELECTABLE' : status === 'notfound' ? 'ELEMENT_UNAVAILABLE' : status === 'ambiguous' ? 'NOT_SELECTABLE' : 'INTERNAL'
+        const code = status === 'unsupported' ? 'NOT_SELECTABLE' : status === 'notfound' ? 'ELEMENT_UNAVAILABLE' : status === 'ambiguous' ? 'NOT_SELECTABLE' : status === 'mismatch' ? 'VERIFY_MISMATCH' : 'INTERNAL'
+        const sent = status === 'mismatch'
         return {
-          summary: `element_select_text على «${resolvedEl.name}»: status=${status}${parsed?.matches ? ` matches=${parsed.matches}` : ''}. action_sent=false. ${cuaErrorLine(code, false)}`,
+          summary: `element_select_text على «${resolvedEl.name}»: status=${status}${parsed?.matches ? ` matches=${parsed.matches}` : ''}. action_sent=${sent}. ${cuaErrorLine(code, sent)}`,
           shot
         }
       }
@@ -2452,6 +2583,13 @@ class DesktopController {
           return { summary: resolved.error, shot }
         }
         precise = { hwnd: resolved.hwnd, pid: resolved.pid }
+        if ('fallback' in resolved && resolved.fallback) {
+          const shot = await this.capturedShot(false, capture)
+          return {
+            summary: `The requested window is gone; refusing to paste into a different window of the same app (window ${resolved.hwnd}). Call list_windows or get_app_state and retry with a fresh window_id. ${cuaErrorLine('STALE_STATE', false)}`,
+            shot
+          }
+        }
       }
       const strategy = normalizeStrategy(input.strategy)
       if (precise && strategy === 'event') {
@@ -2466,14 +2604,19 @@ class DesktopController {
       }
       let previous: string | null = null
       try {
-        previous = String(clipboard.readText() ?? '')
+        previous = await clipboard.readText()
       } catch {
         previous = null
       }
       try {
         if (format === 'html') await (clipboard.write as unknown as (data: Array<Record<string, unknown>>) => Promise<void>)([{ entries: [{ format: 'text/plain', text }, { format: 'text/html', html: text }] }])
-        else clipboard.writeText(text)
+        else await clipboard.writeText(text)
       } catch (e) {
+        if (previous !== null) {
+          try {
+            await clipboard.writeText(previous)
+          } catch {}
+        }
         const shot = await this.capturedShot(false, capture)
         return { summary: `paste could not take over the system clipboard, so nothing was sent: ${(e as Error).message} action_sent=false. ${cuaErrorLine('INTERNAL', false)}`, shot }
       }
@@ -2492,8 +2635,9 @@ class DesktopController {
         dispatchErr = (e as Error).message
       } finally {
         if (previous !== null) {
+          await sleep(120).catch(() => {})
           try {
-            clipboard.writeText(previous)
+            if ((await clipboard.readText()) === text) await clipboard.writeText(previous)
           } catch {}
         }
       }
@@ -2698,7 +2842,8 @@ class DesktopController {
           `🎯 الخريطة الهندسية للعناصر التفاعلية في «${shot.activeTitle || 'سطح المكتب'}» (${withRefs.length} عنصر — بإحداثيات الشاشة ${shot.width}×${shot.height}). ` +
           `مرجع العنصر (مثل e${this.uiScanEpoch}-3) صالح لهذا الفحص وهذه النافذة فقط. ⏱ فحص=${findMs}ms\n${formatted}` +
           diffNote +
-          (dupNote.length ? `\n⚠ أسماء مكررة (ميّزها بالمرجع أو الإحداثيات): ${dupNote.map((n) => `«${n}»`).join('، ')}` : ''),
+          (dupNote.length ? `\n⚠ أسماء مكررة (ميّزها بالمرجع أو الإحداثيات): ${dupNote.map((n) => `«${n}»`).join('، ')}` : '') +
+          (this.uiInspectError ? `\n⚠ تعذّر الاتصال بعامل عناصر الواجهة (${this.uiInspectError}) — قد تكون القائمة فارغة لعطل اتصال لا لغياب عناصر؛ جرّب screenshot أو inspect_ui لاحقاً.` : ''),
         shot
       }
     }
@@ -2850,7 +2995,10 @@ class DesktopController {
       try {
         const cur = await win32Worker.call<any>('cursor')
         if (cur && typeof cur.x === 'number' && typeof cur.y === 'number') {
-          if (cur.screenW && cur.screenH) this.applyScreenSize(cur.screenW, cur.screenH)
+          if (cur.screenW && cur.screenH) {
+            this.applyScreenSize(cur.screenW, cur.screenH)
+            this.syncOriginPhys()
+          }
           this.state.cursor = this.toLogical(cur.x, cur.y)
           target = this.toPhysical(this.state.cursor.x, this.state.cursor.y)
         }
@@ -2865,7 +3013,7 @@ class DesktopController {
       }
       glideMs = virtualGlideMs(this.state.hand.x, this.state.hand.y, target.clampedX, target.clampedY)
       if (kind !== 'left_click_drag' && kind !== 'drag') {
-        const trackDur = kind === 'left_mouse_down' || kind === 'left_mouse_up' ? 170 : Math.max(150, glideMs)
+        const trackDur = input.fast ? 80 : kind === 'left_mouse_down' || kind === 'left_mouse_up' ? 170 : Math.max(150, glideMs)
         glideSyncMs = trackDur
         floatingHud.trackToPhysical(target.physX, target.physY, this.state.screenWidth, this.state.screenHeight, trackDur, pendingPose ?? input.pose ?? (ROBOT_ACTION_POSE[kind] === 'keyboard' ? 'pointer' : ''), kind)
       }
@@ -2893,6 +3041,19 @@ class DesktopController {
         handTracked = true
         floatingHud.trackToPhysical(phys.physX, phys.physY, this.state.screenWidth, this.state.screenHeight, 320, input.pose ?? '', kind)
       }
+      if (!query && typeof input.element_index === 'number') {
+        const resolvedIdx = await this.resolveElementForInput(input)
+        if ('error' in resolvedIdx) {
+          const shot = await this.capturedShot(false, capture)
+          recordTrace(resolvedIdx.error, null, input.pose ?? 'search', { method: 'none', usesSystemCursor: false })
+          return { summary: resolvedIdx.error, shot }
+        }
+        query = resolvedIdx.name
+        expectedPhys = { physX: resolvedIdx.physCx, physY: resolvedIdx.physCy }
+        handPoint = { x: resolvedIdx.logCx, y: resolvedIdx.logCy, nx: resolvedIdx.logCx / Math.max(1, this.logical.w), ny: resolvedIdx.logCy / Math.max(1, this.logical.h) }
+        handTracked = true
+        floatingHud.trackToPhysical(resolvedIdx.physCx, resolvedIdx.physCy, this.state.screenWidth, this.state.screenHeight, 320, input.pose ?? '', kind)
+      }
       if (!query) {
         const shot = await this.capturedShot(false, capture)
         const msg = 'العملية المباشرة تتطلب target (اسم العنصر كما في inspect_ui) أو element_ref من أحدث فحص. لم يُنفَّذ شيء.'
@@ -2911,8 +3072,10 @@ class DesktopController {
           if (signal?.aborted) throw abortError()
           await this.waitWhilePaused(signal)
           if (signal?.aborted) throw abortError()
+          const remainingMs = timeoutMs - (Date.now() - waitStart)
+          if (remainingMs <= 0) break
           try {
-            lastState = await this.elementState(query, expectedPhys)
+            lastState = await this.elementState(query, expectedPhys, remainingMs)
           } catch (e) {
             workerErr = (e as Error).message
             break
@@ -3000,7 +3163,7 @@ class DesktopController {
           await win32Worker.call('key', { key: 'ctrl+a', holdMs: 25 })
           await sleep(75, signal)
           if (setText.length > 0) {
-            await win32Worker.call('type', { text: setText, delayMs: 0 }, Math.max(12000, setText.length * 25 + 6000))
+            await this.workerType(setText, false)
           } else {
             await win32Worker.call('key', { key: 'BackSpace', holdMs: 25 })
           }
@@ -3164,6 +3327,23 @@ class DesktopController {
     {
       const strategy = normalizeStrategy(input.strategy)
       const clickKinds = new Set(['left_click', 'click', 'double_click', 'triple_click', 'right_click', 'middle_click'])
+      if (
+        (clickKinds.has(kind) || kind === 'repeat_click' || kind === 'click_sequence' || kind === 'left_click_drag' || kind === 'drag') &&
+        input.modifiers !== undefined
+      ) {
+        const chords = normalizeModifiers(input.modifiers, kind)
+        if (!chords.ok) {
+          const shot = await this.capturedShot(false, capture)
+          return { summary: `${chords.error ?? 'invalid modifiers'} ${cuaErrorLine('PERMISSION_DENIED', false)}`, shot }
+        }
+        if (chords.chord) {
+          const shot = await this.capturedShot(false, capture)
+          return {
+            summary: `click/drag modifiers '${chords.chord}' require held-modifier delivery, which this build cannot perform (the worker click primitive carries no modifier chord); nothing was sent — a modifier-less click would be the wrong action. Use element activation (perform_action/invoke_element) or keyboard shortcuts (key/type) instead. ${cuaErrorLine('ACTION_UNAVAILABLE', false)}`,
+            shot
+          }
+        }
+      }
       let precise: { hwnd: number; pid: number } | null = null
       if (input.app_ref || typeof input.window_id === 'number') {
         const resolvedPrecise = await this.resolveWindowForAppRef(input.app_ref ?? { window_id: input.window_id }, false)
@@ -3172,8 +3352,22 @@ class DesktopController {
           return { summary: resolvedPrecise.error, shot }
         }
         precise = { hwnd: resolvedPrecise.hwnd, pid: resolvedPrecise.pid }
+        if ('fallback' in resolvedPrecise && resolvedPrecise.fallback) {
+          const shot = await this.capturedShot(false, capture)
+          return {
+            summary: `The requested window is gone; refusing to retarget this action to a different window of the same app (window ${resolvedPrecise.hwnd}). Call list_windows or get_app_state and retry with a fresh window_id. ${cuaErrorLine('STALE_STATE', false)}`,
+            shot
+          }
+        }
       }
       const frame = this.frameForInput(input, precise)
+      if (input.frame_id && !frame) {
+        const shot = await this.capturedShot(false, capture)
+        return {
+          summary: `frame ${input.frame_id} is stale or unknown (evicted or from a previous session); nothing was sent. Take a new screenshot or get_app_state and resubmit coordinates from the new raster. ${cuaErrorLine('STALE_STATE', false)}`,
+          shot
+        }
+      }
       if (frame) {
         const valid = await this.validateFrame(frame)
         if (!valid.ok) {
@@ -3209,7 +3403,7 @@ class DesktopController {
             const res = await uiWorker.call<{ result?: { result?: string } | string }>(
               'patternCall',
               { hwnd: el.hwnd, role: el.role, name: el.name, cx: el.physCx, cy: el.physCy, rung },
-              10000
+              12000
             )
             callRes = res?.result ? this.parseWorkerResult<{ result?: string }>(res.result) : null
           } catch {
@@ -3233,9 +3427,9 @@ class DesktopController {
         button: string,
         count: number,
         hwndForGate: number | null
-      ): Promise<{ delivery: DeliveryReceipt }> => {
+      ): Promise<{ delivery: DeliveryReceipt; placed: boolean; interfered: boolean }> => {
         const doClick = async () => {
-          const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+          const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
             button,
             x: physX,
             y: physY,
@@ -3245,11 +3439,12 @@ class DesktopController {
           syncCursorFrom(res)
           return res
         }
-        if (hwndForGate) await this.foregroundKeyed(hwndForGate, 'click', doClick)
-        else await doClick()
+        const clickRes = hwndForGate ? await this.foregroundKeyed(hwndForGate, 'click', doClick) : await doClick()
+        const placed = clickRes?.placed !== false
+        const interfered = clickRes?.interfered === true
         let delivery = appendAttempt(null, { path: 'foreground_send_input', dispatch_status: 'not_sent', reason: 'entry' })
-        delivery = appendAttempt(delivery, { path: 'foreground_send_input', dispatch_status: 'sent' })
-        return { delivery: finalizeDelivery(delivery) as DeliveryReceipt }
+        delivery = appendAttempt(delivery, { path: 'foreground_send_input', dispatch_status: placed ? 'sent' : 'not_sent', ...(placed ? {} : { reason: 'unplaced' }) })
+        return { delivery: finalizeDelivery(delivery) as DeliveryReceipt, placed, interfered }
       }
       const hasElementAddress =
         typeof input.element_index === 'number' || !!input.element_ref || (strategy === 'a11y' && !!input.target)
@@ -3282,11 +3477,49 @@ class DesktopController {
               }
             }
           }
-          const { delivery } = await foregroundClickAt(resolvedEl.physCx, resolvedEl.physCy, button, count, resolvedEl.hwnd || null)
+          let clickPhysX = resolvedEl.physCx
+          let clickPhysY = resolvedEl.physCy
+          if (resolvedEl.hwnd > 0 && resolvedEl.name) {
+            const probeResult: { refused: string | null } = { refused: null }
+            const probePlacement = async () => {
+              try {
+                const st = await this.elementState(resolvedEl.name, { physX: clickPhysX, physY: clickPhysY })
+                if (st.status === 'timeout') return
+                if (!st.found || (st.matches ?? 0) > 1) {
+                  probeResult.refused = st.found
+                    ? `click: element «${resolvedEl.name}» is ambiguous in its window right now; nothing was clicked. Re-observe with get_app_state or inspect_ui and act on an element index. ${cuaErrorLine('AMBIGUOUS_APP', false)}`
+                    : `click: element «${resolvedEl.name}» no longer exists in its window; nothing was clicked at the stale scanned position. Re-observe with get_app_state or inspect_ui. ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}`
+                  return
+                }
+                if (st.element && typeof st.element.cx === 'number' && typeof st.element.cy === 'number') {
+                  const onPrimary =
+                    resolvedEl.physCx >= this.originPhysX &&
+                    resolvedEl.physCx <= this.originPhysX + this.state.screenWidth - 1 &&
+                    resolvedEl.physCy >= this.originPhysY &&
+                    resolvedEl.physCy <= this.originPhysY + this.state.screenHeight - 1
+                  if (onPrimary) {
+                    const refreshed = this.toPhysical(st.element.cx, st.element.cy)
+                    clickPhysX = refreshed.physX
+                    clickPhysY = refreshed.physY
+                  }
+                }
+              } catch {}
+            }
+            await this.foregroundKeyed(resolvedEl.hwnd, 'click', probePlacement)
+            if (probeResult.refused) {
+              const shot = await this.capturedShot(false, capture)
+              return { summary: probeResult.refused, shot }
+            }
+          }
+          const fgClick = await foregroundClickAt(clickPhysX, clickPhysY, button, count, resolvedEl.hwnd || null)
+          const shot = await this.shotAfterAction(capture)
+          if (!fgClick.placed) {
+            recordTrace(`تعذّر وضع المؤشر عند العنصر «${resolvedEl.name}» — لم يُنفَّذ النقر`, null, input.pose ?? 'pointer', { verified: false })
+            return { summary: `click: could not place the system cursor at element «${resolvedEl.name}» (${resolvedEl.logCx}, ${resolvedEl.logCy}), so nothing was clicked — the user may be moving the mouse right now. delivery=${JSON.stringify(fgClick.delivery)} ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}`, shot }
+          }
           floatingHud.emitTouch(execId)
           recordTrace(`نقر فيزيائي عند عنصر «${resolvedEl.name}»`, null, input.pose ?? 'pointer')
-          const shot = await this.shotAfterAction(capture)
-          const base = `نُقر (${button} ×${count}) عند العنصر «${resolvedEl.name}» [${resolvedEl.role}] عند (${resolvedEl.logCx}, ${resolvedEl.logCy}) عبر foreground SendInput. delivery=${JSON.stringify(delivery)}`
+          const base = `نُقر (${button} ×${count}) عند العنصر «${resolvedEl.name}» [${resolvedEl.role}] عند (${resolvedEl.logCx}, ${resolvedEl.logCy}) عبر foreground SendInput.${fgClick.interfered ? ' ⚠ حرّك المستخدم الماوس أثناء النقر فقد يخطئ الموضع.' : ''} delivery=${JSON.stringify(fgClick.delivery)}`
           return { summary: await this.appendReturnState(base, input), shot }
         }
         const pressed = await pressElementLadder(resolvedEl, count, button)
@@ -3327,12 +3560,19 @@ class DesktopController {
           const plainSingle = (button === 'left' || button === 'middle') && count === 1
           const foregroundReturn = async (reason: string) => {
             delivery = appendAttempt(delivery, { path: 'foreground_send_input', dispatch_status: 'not_sent', reason })
-            await foregroundClickAt(physX, physY, button, count, precise?.hwnd ?? null)
-            delivery = appendAttempt(delivery, { path: 'foreground_send_input', dispatch_status: 'sent' })
+            const fgClick = await foregroundClickAt(physX, physY, button, count, precise?.hwnd ?? null)
             const shot = await this.shotAfterAction(capture)
+            if (!fgClick.placed) {
+              delivery = appendAttempt(delivery, { path: 'foreground_send_input', dispatch_status: 'not_sent', reason: 'unplaced' })
+              return {
+                summary: `click: could not place the system cursor at (${target?.clampedX}, ${target?.clampedY}), so nothing was clicked — the user may be moving the mouse right now. delivery=${JSON.stringify(finalizeDelivery(delivery))} ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}`,
+                shot
+              }
+            }
+            delivery = appendAttempt(delivery, { path: 'foreground_send_input', dispatch_status: 'sent' })
             floatingHud.emitTouch(execId)
             this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + count }
-            const base = `نُقر (${button} ×${count}) عند (${target?.clampedX}, ${target?.clampedY}) عبر foreground SendInput (نافذة pid ${precise?.pid}). delivery=${JSON.stringify(finalizeDelivery(delivery))}`
+            const base = `نُقر (${button} ×${count}) عند (${target?.clampedX}, ${target?.clampedY}) عبر foreground SendInput (نافذة pid ${precise?.pid}).${fgClick.interfered ? ' ⚠ حرّك المستخدم الماوس أثناء النقر فقد يخطئ الموضع.' : ''} delivery=${JSON.stringify(finalizeDelivery(delivery))}`
             return { summary: await this.appendReturnState(base, input), shot }
           }
           const host = classified.host
@@ -3521,8 +3761,8 @@ class DesktopController {
           const endPhys = { x: target.physX, y: target.physY }
           const startPhys = startTarget
             ? { x: startTarget.physX, y: startTarget.physY }
-            : Array.isArray(input.path) && input.path.length >= 2
-              ? (() => { const p = this.mapFramePoint(frame as FrameRecord, Number(input.path?.[0]?.[0]), Number(input.path?.[0]?.[1])); return { x: p.physX, y: p.physY } })()
+            : frame && Array.isArray(input.path) && input.path.length >= 2
+              ? (() => { const p = this.mapFramePoint(frame, Number(input.path?.[0]?.[0]), Number(input.path?.[0]?.[1])); return { x: p.physX, y: p.physY } })()
               : (() => { const hp = this.toPhysical(this.state.hand.x, this.state.hand.y); return { x: hp.physX, y: hp.physY } })()
           if (frame || startTarget || Array.isArray(input.path)) {
             const res = await win32Worker.call<{ result?: { ok?: boolean } | string }>(
@@ -3568,7 +3808,7 @@ class DesktopController {
           }
         }
         const validated = validateKeyChord(normalizedChord, kind)
-        if (!validated.ok && tokens.length > 1) {
+        if (!validated.ok) {
           const shot = await this.capturedShot(false, capture)
           return { summary: `${validated.error ?? 'invalid key chord'} ${cuaErrorLine('PERMISSION_DENIED', false)}`, shot }
         }
@@ -3585,7 +3825,7 @@ class DesktopController {
           const single = tokens.length === 1 && kind === 'key'
           if (single) {
             const tok = tokens[0]
-            let postedOk = false
+            let postedCount = 0
             let delivery: DeliveryReceipt | null = appendAttempt(null, { path: 'post_message', dispatch_status: 'not_sent', reason: 'entry' })
             try {
               for (let r = 0; r < repeats; r++) {
@@ -3596,17 +3836,15 @@ class DesktopController {
                 )
                 const parsed = res?.result ? this.parseWorkerResult<{ ok?: boolean; error?: string }>(res.result) : null
                 if (!parsed?.ok) break
-                postedOk = true
+                postedCount++
                 if (r + 1 < repeats) await sleep(Math.min(5000, Number(input.repeat_gap_ms ?? 120) || 120), signal)
               }
-            } catch {
-              postedOk = false
-            }
-            if (postedOk) {
+            } catch {}
+            if (postedCount > 0) {
               delivery = appendAttempt(delivery, { path: 'post_message', dispatch_status: 'sent' })
               const shot = await this.shotAfterAction(capture)
-              recordTrace(`مفتاح ${tok} ×${repeats} عبر PostMessage في الخلفية`, null, input.pose ?? 'keyboard')
-              const base = `ضُغط المفتاح «${tok}»${repeats > 1 ? ` ×${repeats}` : ''} عبر PostMessage إلى نافذة pid ${precise.pid} دون سرقة التركيز. delivery=${JSON.stringify(finalizeDelivery(delivery))}`
+              recordTrace(`مفتاح ${tok} ×${postedCount} عبر PostMessage في الخلفية`, null, input.pose ?? 'keyboard')
+              const base = `ضُغط المفتاح «${tok}»${postedCount > 1 ? ` ×${postedCount}` : ''}${postedCount < repeats ? ` (وصل ${postedCount} من ${repeats} — توقف الإرسال الخلفي قبل إكمال التكرارات)` : ''} عبر PostMessage إلى نافذة pid ${precise.pid} دون سرقة التركيز. delivery=${JSON.stringify(finalizeDelivery(delivery))}`
               return { summary: await this.appendReturnState(base, input), shot }
             }
             delivery = appendAttempt(delivery, { path: 'post_message', dispatch_status: 'not_sent', reason: 'post_key_failed' })
@@ -3623,7 +3861,7 @@ class DesktopController {
             }
             if (input.text && input.key && String(input.text).trim() && input.text !== rawChord) {
               await sleep(40, signal)
-              await win32Worker.call('type', { text: String(input.text), delayMs: 0, clear: !!input.clear }, Math.max(12000, String(input.text).length * 25 + 6000))
+              await this.workerType(String(input.text), !!input.clear)
               if (input.submit) await win32Worker.call('key', { key: 'Return', holdMs: 25 })
             } else if (input.submit && !/^(return|enter)$/i.test(tokens[tokens.length - 1] ?? '')) {
               await win32Worker.call('key', { key: 'Return', holdMs: 25 })
@@ -3659,8 +3897,8 @@ class DesktopController {
               beforeValue = typeof pv?.value === 'string' ? pv.value : null
             } catch {}
           }
-          floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, 240, input.pose ?? 'keyboard', kind)
-          await sleep(140, signal)
+          floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, input.fast ? 80 : 140, input.pose ?? 'keyboard', kind)
+          if (!input.fast) await sleep(140, signal)
           this.assertControl(actionEpoch, signal)
           const res = await win32Worker.call<{ result?: { ok?: boolean; error?: string } | string }>(
             'postChar',
@@ -3695,12 +3933,19 @@ class DesktopController {
             }
           }
         }
+        if (resolvedEl && !textVerdict.ok && !textVerdict.error?.includes('exceeds')) {
+          const shot = await this.shotAfterAction(capture)
+          return {
+            summary: `type: ${textVerdict.error ?? 'invalid synthetic text'} nothing was typed. ${cuaErrorLine('INVALID_APP', false)}`,
+            shot
+          }
+        }
         if (resolvedEl) {
           await this.foregroundKeyed(precise.hwnd, 'type', async () => {
             try {
               await uiWorker.call('focusBySignature', { hwnd: resolvedEl.hwnd, role: resolvedEl.role, name: resolvedEl.name, cx: resolvedEl.physCx, cy: resolvedEl.physCy }, 8000)
             } catch {}
-            await win32Worker.call('type', { text: txt, delayMs: 0, clear: !!input.clear }, Math.max(12000, txt.length * 25 + 6000))
+            await this.workerType(txt, !!input.clear)
             if (input.submit) await win32Worker.call('key', { key: 'Return', holdMs: 25 })
           })
           const shot = await this.shotAfterAction(capture)
@@ -3732,6 +3977,7 @@ class DesktopController {
     let summary = ''
     let lastHit: Win32HitResult | null = null
     let reuseLastShot = false
+    let interferedNote = ''
 
     switch (kind) {
       case 'screenshot': {
@@ -3762,6 +4008,7 @@ class DesktopController {
       case 'cursor_position': {
         const c = await win32Worker.call<any>('cursor')
         this.applyScreenSize(c.screenW || this.state.screenWidth, c.screenH || this.state.screenHeight)
+        this.syncOriginPhys()
         const logPos = this.toLogical(c.x, c.y)
         this.state.cursor = logPos
         this.state.activeWindowTitle = String(c.activeTitle || '')
@@ -3782,6 +4029,8 @@ class DesktopController {
         const dwell = Math.max(0, Math.min(5000, Number(input.repeat_gap_ms ?? input.delay_ms ?? 120) || 0))
         let lastT: ReturnType<DesktopController['toPhysical']> | null = null
         let seqHit: Win32HitResult | null = null
+        let seqDone = 0
+        let seqInterfered = false
         for (let i = 0; i < pts.length; i++) {
           this.assertControl(actionEpoch, signal)
           const t = this.toPhysical(Number(pts[i][0]), Number(pts[i][1]))
@@ -3789,7 +4038,7 @@ class DesktopController {
           floatingHud.trackToPhysical(t.physX, t.physY, this.state.screenWidth, this.state.screenHeight, Math.max(80, dur), input.pose ?? '', kind)
           this.setHand(t.clampedX, t.clampedY, t.nx, t.ny, this.leftButtonDown ? 'physical' : 'virtual', this.leftButtonDown)
           if (this.leftButtonDown) {
-            const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('move', {
+            const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean; aborted?: boolean }>('move', {
               x: t.physX,
               y: t.physY,
               durationMs: input.fast ? 60 : dur,
@@ -3797,10 +4046,24 @@ class DesktopController {
             })
             seqHit = res?.hit ?? seqHit
             syncCursorFrom(res)
+            lastT = t
+            if (res?.interfered === true || res?.aborted === true) {
+              seqInterfered = true
+              break
+            }
+            seqDone++
           } else if (i < pts.length - 1) {
             await sleep(input.fast ? dwell : Math.max(dwell, Math.round(dur * 0.6)), signal)
+            lastT = t
+            seqDone++
+          } else {
+            lastT = t
+            seqDone++
           }
-          lastT = t
+        }
+        if (seqInterfered) {
+          await this.releaseHeldButtons()
+          interferedNote = ` ⚠ حرّك المستخدم الماوس أثناء التسلسل فتوقف عند النقطة ${seqDone + 1} من ${pts.length} وحُرّر الزر؛ مؤشر النظام بقي حيث وضعه المستخدم.`
         }
         if (lastT) {
           floatingHud.emitTouch(execId)
@@ -3823,6 +4086,8 @@ class DesktopController {
         if (!pts.length) throw new Error('أمر click_sequence يتطلب path: [[x,y],...] بنقطة واحدة على الأقل.')
         const gap = Math.max(0, Math.min(5000, Number(input.repeat_gap_ms ?? input.delay_ms ?? 250) || 0))
         let lastT: ReturnType<DesktopController['toPhysical']> | null = null
+        let seqClicked = 0
+        let seqStopped = false
         for (let i = 0; i < pts.length; i++) {
           this.assertControl(actionEpoch, signal)
           const t = this.toPhysical(Number(pts[i][0]), Number(pts[i][1]))
@@ -3831,7 +4096,7 @@ class DesktopController {
           this.setHand(t.clampedX, t.clampedY, t.nx, t.ny, 'virtual', false)
           if (!input.fast) await sleep(dur, signal)
           this.assertControl(actionEpoch, signal)
-          const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+          const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
             button: 'left',
             x: t.physX,
             y: t.physY,
@@ -3841,6 +4106,17 @@ class DesktopController {
           if (i === 0) lastHit = res?.hit ?? null
           syncCursorFrom(res)
           lastT = t
+          if (res?.placed === false) {
+            interferedNote = ` ⚠ تعذّر وضع المؤشر عند النقطة ${i + 1} — توقف التسلسل بعد ${seqClicked} من ${pts.length} نقرات ولم تُنفَّذ البقية.`
+            seqStopped = true
+            break
+          }
+          seqClicked++
+          if (res?.interfered === true) {
+            interferedNote = ` ⚠ حرّك المستخدم الماوس أثناء التسلسل — توقف بعد ${seqClicked} من ${pts.length} نقرات وبقي المؤشر حيث وضعه المستخدم.`
+            seqStopped = true
+            break
+          }
           if (i + 1 < pts.length && gap > 0) await sleep(gap, signal)
         }
         if (lastT) {
@@ -3852,29 +4128,43 @@ class DesktopController {
             source: 'physical'
           })
         }
-        this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + pts.length }
-        summary = `نُقر بالزر الأيسر عند ${pts.length} نقاط متتابعة في طلب واحد بفاصل ${gap}ms: ${pts.map((p) => `[${Math.round(Number(p[0]))},${Math.round(Number(p[1]))}]`).join(' ← ')}`
+        this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + seqClicked }
+        summary = seqStopped
+          ? `بدأ النقر الأيسر المتتابع وتوقف بعد ${seqClicked} من ${pts.length} نقاط بفاصل ${gap}ms: ${pts.map((p) => `[${Math.round(Number(p[0]))},${Math.round(Number(p[1]))}]`).join(' ← ')}`
+          : `نُقر بالزر الأيسر عند ${pts.length} نقاط متتابعة في طلب واحد بفاصل ${gap}ms: ${pts.map((p) => `[${Math.round(Number(p[0]))},${Math.round(Number(p[1]))}]`).join(' ← ')}`
         break
       }
 
       case 'mouse_move': {
         if (!target) throw new Error('أمر mouse_move يتطلب إحداثيات (x, y) أو coordinate: [x, y] أو target.')
         if (this.leftButtonDown) {
-          const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('move', {
+          const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean; aborted?: boolean }>('move', {
             x: target.physX,
             y: target.physY,
             durationMs: glideMs, straight: true
           })
           lastHit = res?.hit ?? null
           syncCursorFrom(res)
-          floatingHud.emitTouch(execId)
-          recordTrace(`تحريك المؤشر أثناء السحب إلى (${target.clampedX}, ${target.clampedY})`, lastHit, undefined, {
-            method: 'physical',
-            usesSystemCursor: true,
-            point: { x: target.clampedX, y: target.clampedY, nx: target.nx, ny: target.ny },
-            source: 'physical'
-          })
-          summary = `تحرّك المؤشر الفيزيائي أثناء الضغط المستمر إلى (${target.clampedX}, ${target.clampedY})${targetMatchedInfo}`
+          if (res?.interfered === true || res?.aborted === true) {
+            await this.releaseHeldButtons()
+            recordTrace(`توقف تحريك المؤشر أثناء السحب — استلم المستخدم الماوس`, lastHit, undefined, {
+              method: 'physical',
+              usesSystemCursor: true,
+              verified: false,
+              point: { x: target.clampedX, y: target.clampedY, nx: target.nx, ny: target.ny },
+              source: 'physical'
+            })
+            summary = `توقف المؤشر أثناء السحب قبل الوصول إلى (${target.clampedX}, ${target.clampedY}) لأن المستخدم حرّك ماوسه — حُرّر الزر وبقي المؤشر حيث وضعه المستخدم${targetMatchedInfo}`
+          } else {
+            floatingHud.emitTouch(execId)
+            recordTrace(`تحريك المؤشر أثناء السحب إلى (${target.clampedX}, ${target.clampedY})`, lastHit, undefined, {
+              method: 'physical',
+              usesSystemCursor: true,
+              point: { x: target.clampedX, y: target.clampedY, nx: target.nx, ny: target.ny },
+              source: 'physical'
+            })
+            summary = `تحرّك المؤشر الفيزيائي أثناء الضغط المستمر إلى (${target.clampedX}, ${target.clampedY})${targetMatchedInfo}`
+          }
         } else {
           recordTrace(`تحريك يد الروبوت إلى (${target.clampedX}, ${target.clampedY})`, null, undefined, {
             method: 'none',
@@ -3892,7 +4182,7 @@ class DesktopController {
       case 'click': {
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
-        const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+        const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
           button: 'left',
           x: px,
           y: py,
@@ -3901,6 +4191,12 @@ class DesktopController {
         })
         lastHit = res?.hit ?? null
         syncCursorFrom(res)
+        if (res?.placed === false) {
+          recordTrace(`تعذّر وضع المؤشر عند (${target?.clampedX ?? ''},${target?.clampedY ?? ''}) — لم يُنفَّذ النقر ولا الكتابة التابعة`, lastHit, undefined, { verified: false })
+          summary = `تعذّر وضع مؤشر النظام عند (${target?.clampedX ?? this.state.cursor.x}, ${target?.clampedY ?? this.state.cursor.y}) — لم يُنفَّذ النقر (ربما يحرّك المستخدم الماوس الآن) ولم تُكتب أي كلمة تابعة.`
+          break
+        }
+        if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر فقد يخطئ الموضع — افحص اللقطة قبل الكتابة التابعة.'
         floatingHud.emitTouch(execId)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 1 }
         if (input.text != null && String(input.text).length > 0) {
@@ -3908,11 +4204,7 @@ class DesktopController {
           await sleep(35, signal)
           this.assertControl(actionEpoch, signal)
           await this.assertForegroundStable()
-          await win32Worker.call(
-            'type',
-            { text: txt, delayMs: 0, clear: !!input.clear },
-            Math.max(12000, txt.length * 25 + 6000)
-          )
+          await this.workerType(txt, !!input.clear)
           if (input.submit) {
             await sleep(25, signal)
             await win32Worker.call('key', { key: 'Return', holdMs: 25 })
@@ -3938,7 +4230,7 @@ class DesktopController {
       case 'double_click': {
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
-        const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+        const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
           button: 'left',
           x: px,
           y: py,
@@ -3947,6 +4239,12 @@ class DesktopController {
         })
         lastHit = res?.hit ?? null
         syncCursorFrom(res)
+        if (res?.placed === false) {
+          recordTrace(target ? `تعذّر وضع المؤشر عند (${target.clampedX}, ${target.clampedY}) — لم يُنفَّذ النقر المزدوج` : 'تعذّر النقر المزدوج', lastHit, undefined, { verified: false })
+          summary = `تعذّر وضع مؤشر النظام عند (${target?.clampedX ?? this.state.cursor.x}, ${target?.clampedY ?? this.state.cursor.y}) — لم يُنفَّذ النقر المزدوج (ربما يحرّك المستخدم الماوس الآن).`
+          break
+        }
+        if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر المزدوج فقد يخطئ الموضع.'
         floatingHud.emitTouch(execId)
         recordTrace(target ? `نقر مزدوج عند (${target.clampedX}, ${target.clampedY})` : 'نقر مزدوج', lastHit)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 2 }
@@ -3959,7 +4257,7 @@ class DesktopController {
       case 'triple_click': {
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
-        const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+        const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
           button: 'left',
           x: px,
           y: py,
@@ -3968,6 +4266,12 @@ class DesktopController {
         })
         lastHit = res?.hit ?? null
         syncCursorFrom(res)
+        if (res?.placed === false) {
+          recordTrace(target ? `تعذّر وضع المؤشر عند (${target.clampedX}, ${target.clampedY}) — لم يُنفَّذ النقر الثلاثي ولا الكتابة التابعة` : 'تعذّر النقر الثلاثي', lastHit, undefined, { verified: false })
+          summary = `تعذّر وضع مؤشر النظام عند (${target?.clampedX ?? this.state.cursor.x}, ${target?.clampedY ?? this.state.cursor.y}) — لم يُنفَّذ النقر الثلاثي (ربما يحرّك المستخدم الماوس الآن) ولم تُكتب أي كلمة تابعة.`
+          break
+        }
+        if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر الثلاثي فقد يخطئ الموضع — افحص اللقطة قبل الكتابة التابعة.'
         floatingHud.emitTouch(execId)
         recordTrace(target ? `نقر ثلاثي عند (${target.clampedX}, ${target.clampedY})` : 'نقر ثلاثي', lastHit)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 3 }
@@ -3976,7 +4280,7 @@ class DesktopController {
           await sleep(25, signal)
           this.assertControl(actionEpoch, signal)
           await this.assertForegroundStable()
-          await win32Worker.call('type', { text: txt, delayMs: 0 }, Math.max(12000, txt.length * 25 + 6000))
+          await this.workerType(txt, false)
           if (input.submit) {
             await sleep(25, signal)
             await win32Worker.call('key', { key: 'Return', holdMs: 25 })
@@ -3994,7 +4298,7 @@ class DesktopController {
       case 'right_click': {
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
-        const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+        const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
           button: 'right',
           x: px,
           y: py,
@@ -4003,6 +4307,12 @@ class DesktopController {
         })
         lastHit = res?.hit ?? null
         syncCursorFrom(res)
+        if (res?.placed === false) {
+          recordTrace(target ? `تعذّر وضع المؤشر عند (${target.clampedX}, ${target.clampedY}) — لم يُنفَّذ النقر الأيمن` : 'تعذّر النقر الأيمن', lastHit, undefined, { verified: false })
+          summary = `تعذّر وضع مؤشر النظام عند (${target?.clampedX ?? this.state.cursor.x}, ${target?.clampedY ?? this.state.cursor.y}) — لم يُنفَّذ النقر الأيمن (ربما يحرّك المستخدم الماوس الآن).`
+          break
+        }
+        if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر الأيمن فقد يخطئ الموضع.'
         floatingHud.emitTouch(execId)
         recordTrace(target ? `نقر أيمن عند (${target.clampedX}, ${target.clampedY})` : 'نقر أيمن', lastHit)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 1 }
@@ -4015,7 +4325,7 @@ class DesktopController {
       case 'middle_click': {
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
-        const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+        const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
           button: 'middle',
           x: px,
           y: py,
@@ -4024,6 +4334,12 @@ class DesktopController {
         })
         lastHit = res?.hit ?? null
         syncCursorFrom(res)
+        if (res?.placed === false) {
+          recordTrace(target ? `تعذّر وضع المؤشر عند (${target.clampedX}, ${target.clampedY}) — لم يُنفَّذ النقر الأوسط` : 'تعذّر النقر الأوسط', lastHit, undefined, { verified: false })
+          summary = `تعذّر وضع مؤشر النظام عند (${target?.clampedX ?? this.state.cursor.x}, ${target?.clampedY ?? this.state.cursor.y}) — لم يُنفَّذ النقر الأوسط (ربما يحرّك المستخدم الماوس الآن).`
+          break
+        }
+        if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر الأوسط فقد يخطئ الموضع.'
         floatingHud.emitTouch(execId)
         recordTrace(target ? `نقر أوسط عند (${target.clampedX}, ${target.clampedY})` : 'نقر أوسط', lastHit)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 1 }
@@ -4037,9 +4353,11 @@ class DesktopController {
         if (!target) throw new Error('أمر repeat_click يتطلب إحداثيات (x, y) أو coordinate: [x, y] أو target.')
         const n = Math.max(1, Math.min(20, Math.round(Number(input.repeat ?? input.amount ?? 3)) || 3))
         const iv = Math.max(0, Math.min(5000, Number(input.repeat_gap_ms ?? input.delay_ms ?? 300) || 0))
+        let repDone = 0
+        let repStopped = false
         for (let i = 0; i < n; i++) {
           this.assertControl(actionEpoch, signal)
-          const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+          const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
             button: 'left',
             x: target.physX,
             y: target.physY,
@@ -4048,12 +4366,25 @@ class DesktopController {
           })
           if (i === 0) lastHit = res?.hit ?? null
           syncCursorFrom(res)
+          if (res?.placed === false) {
+            interferedNote = ` ⚠ تعذّر وضع المؤشر عند المحاولة ${i + 1} — توقف النقر المتكرر بعد ${repDone} من ${n}.`
+            repStopped = true
+            break
+          }
+          repDone++
+          if (res?.interfered === true) {
+            interferedNote = ` ⚠ حرّك المستخدم الماوس أثناء النقر المتكرر — توقف بعد ${repDone} من ${n} وبقي المؤشر حيث وضعه المستخدم.`
+            repStopped = true
+            break
+          }
           if (i + 1 < n && iv > 0) await sleep(iv, signal)
         }
-        floatingHud.emitTouch(execId)
-        recordTrace(`نقر أيسر مكرر ${n} مرة عند (${target.clampedX}, ${target.clampedY}) بفاصل ${iv}ms`, lastHit)
-        this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + n }
-        summary = `نُقر بالزر الأيسر ${n} مرة عند (${target.clampedX}, ${target.clampedY})${targetMatchedInfo} بفاصل ${iv}ms بين النقرات`
+        if (repDone > 0) floatingHud.emitTouch(execId)
+        recordTrace(`نقر أيسر مكرر ${repDone} مرة عند (${target.clampedX}, ${target.clampedY}) بفاصل ${iv}ms`, lastHit, undefined, repStopped ? { verified: false } : undefined)
+        this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + repDone }
+        summary = repStopped
+          ? `بدأ النقر الأيسر المتكرر عند (${target.clampedX}, ${target.clampedY})${targetMatchedInfo} وتوقف بعد ${repDone} من ${n} نقرات بفاصل ${iv}ms`
+          : `نُقر بالزر الأيسر ${n} مرة عند (${target.clampedX}, ${target.clampedY})${targetMatchedInfo} بفاصل ${iv}ms بين النقرات`
         break
       }
 
@@ -4062,11 +4393,19 @@ class DesktopController {
         const py = target ? target.physY : -1
         if (px >= 0) this.parkedUserPhys = await this.currentSystemPhys()
         this.leftButtonDown = true
-        try {
-          await win32Worker.call('mouseButton', { button: 'left', down: true, x: px, y: py, moveMs: 0 })
-        } catch (e) {
+        const downRes = await win32Worker.call<{ placed?: boolean; interfered?: boolean }>('mouseButton', { button: 'left', down: true, x: px, y: py, moveMs: 0 })
+        if (downRes?.placed === false) {
           this.leftButtonDown = false
-          throw e
+          this.parkedUserPhys = null
+          recordTrace('تعذّر ضغط الزر — لم يُوضَع المؤشر عند الهدف', lastHit, undefined, { verified: false })
+          summary = `لم يُضغط زر الماوس الأيسر — تعذّر وضع المؤشر عند (${target?.clampedX ?? this.state.cursor.x}, ${target?.clampedY ?? this.state.cursor.y}) (ربما يحرّك المستخدم الماوس الآن).`
+          break
+        }
+        if (downRes?.interfered === true) {
+          await this.releaseHeldButtons()
+          recordTrace('ضُغط الزر ثم حُرّر فوراً لأن المستخدم حرّك ماوسه', lastHit, undefined, { verified: false })
+          summary = 'ضُغط زر الماوس الأيسر ثم حُرّر فوراً لأن المستخدم حرّك ماوسه أثناء الضغط — بقي المؤشر حيث وضعه المستخدم ولم يبدأ سحب.'
+          break
         }
         floatingHud.emitTouch(execId)
         recordTrace('ضغط زر الماوس الأيسر باستمرار')
@@ -4077,7 +4416,7 @@ class DesktopController {
       case 'left_mouse_up': {
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
-        await win32Worker.call('mouseButton', {
+        const upRes = await win32Worker.call<{ interfered?: boolean; restored?: boolean }>('mouseButton', {
           button: 'left',
           down: false,
           x: px,
@@ -4090,7 +4429,9 @@ class DesktopController {
         floatingHud.emitTouch(execId)
         this.leftButtonDown = false
         recordTrace('إفلات زر الماوس الأيسر')
-        summary = 'أُفلت زر الماوس الأيسر وأُعيد مؤشر نظام المستخدم إلى مكانه'
+        summary = upRes?.interfered === true
+          ? 'أُفلت زر الماوس الأيسر أثناء تحريك المستخدم ماوسه — بقي المؤشر حيث وضعه المستخدم ولم يُعَد إلى مكانه السابق'
+          : 'أُفلت زر الماوس الأيسر وأُعيد مؤشر نظام المستخدم إلى مكانه'
         break
       }
 
@@ -4121,7 +4462,7 @@ class DesktopController {
           const segDur = Math.max(60, Math.round(dragMsTotal / (pathPhys.length - 1)))
           floatingHud.trackPathToPhysical(
             pathPhys,
-            [Math.max(150, glideMs), ...Array.from({ length: pathPhys.length - 1 }, () => segDur)],
+            [input.fast ? 80 : Math.max(150, glideMs), ...Array.from({ length: pathPhys.length - 1 }, () => segDur)],
             this.state.screenWidth,
             this.state.screenHeight,
             pendingPose ?? input.pose ?? '',
@@ -4139,7 +4480,7 @@ class DesktopController {
               { x: startPhys.x, y: startPhys.y },
               { x: target.physX, y: target.physY }
             ],
-            [Math.max(150, glideMs), dragMsTotal],
+            [input.fast ? 80 : Math.max(150, glideMs), dragMsTotal],
             this.state.screenWidth,
             this.state.screenHeight,
             pendingPose ?? input.pose ?? '',
@@ -4162,8 +4503,10 @@ class DesktopController {
           parkedDrag = await this.currentSystemPhys()
           if (signal?.aborted || epoch !== this.inputEpoch || this.state.status === 'paused' || this.state.status === 'takeover') cancelled = true
         }
+        let dragRes: { placed?: boolean; interfered?: boolean; aborted?: boolean } | null = null
         if (!cancelled) {
           const parked = parkedDrag
+          this.parkedUserPhys = parked
           this.leftButtonDown = true
           try {
             const res =
@@ -4193,6 +4536,7 @@ class DesktopController {
                     dragMsTotal + 6000
                   )
             lastHit = res?.hit ?? null
+            dragRes = res
             syncCursorFrom(res)
           } catch (e) {
             if (signal?.aborted || epoch !== this.inputEpoch || this.state.status === 'paused' || this.state.status === 'takeover') cancelled = true
@@ -4209,9 +4553,15 @@ class DesktopController {
                 .catch(() => {})
               throw e
             }
-          } finally {
-            this.leftButtonDown = false
           }
+        }
+        this.leftButtonDown = false
+        this.parkedUserPhys = null
+        if (dragRes?.interfered === true || dragRes?.aborted === true) cancelled = true
+        if (!cancelled && dragRes?.placed === false) {
+          recordTrace(`تعذّر بدء السحب — لم يُوضَع المؤشر عند نقطة البداية`, lastHit, undefined, { verified: false })
+          summary = `لم يبدأ السحب — تعذّر وضع المؤشر عند نقطة البداية (${target.clampedX}, ${target.clampedY}) (ربما يحرّك المستخدم الماوس الآن).`
+          break
         }
         if (cancelled) {
           floatingHud.cancelTracking()
@@ -4240,7 +4590,7 @@ class DesktopController {
             recordTrace('توجّه إلى الحقل بتركيز مباشر قبل الكتابة', null, 'pointer', { usesSystemCursor: false, method: 'none' })
           } else {
             recordTrace(`توجه إلى الحقل قبل الكتابة`, null, 'pointer', { usesSystemCursor: true, method: 'physical' })
-            const res = await win32Worker.call<{ hit?: Win32HitResult | null }>('click', {
+            const res = await win32Worker.call<{ hit?: Win32HitResult | null; placed?: boolean; interfered?: boolean }>('click', {
               button: 'left',
               x: target.physX,
               y: target.physY,
@@ -4249,6 +4599,10 @@ class DesktopController {
             })
             lastHit = res?.hit ?? null
             syncCursorFrom(res)
+            if (res?.placed === false) {
+              throw new Error(`تعذّر التركيز بالنقر على الحقل عند (${target.clampedX}, ${target.clampedY}) — لم يُوضَع المؤشر هناك (ربما يحرّك المستخدم الماوس الآن)، لذلك لم يُكتب شيء حتى لا يذهب النص إلى مكان خاطئ.`)
+            }
+            if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر على الحقل.'
             floatingHud.emitTouch(execId)
             this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 1 }
             await sleep(35, signal)
@@ -4261,11 +4615,7 @@ class DesktopController {
         }
         this.assertControl(actionEpoch, signal)
         await this.assertForegroundStable()
-        await win32Worker.call(
-          'type',
-          { text: txt, delayMs: 0, clear: !!input.clear },
-          Math.max(12000, txt.length * 25 + 6000)
-        )
+        await this.workerType(txt, !!input.clear)
         if (input.submit) {
           await sleep(25, signal)
           await win32Worker.call('key', { key: 'Return', holdMs: 25 })
@@ -4293,7 +4643,7 @@ class DesktopController {
           await sleep(40, signal)
           this.assertControl(actionEpoch, signal)
           await this.assertForegroundStable()
-          await win32Worker.call('type', { text: txt, delayMs: 0, clear: !!input.clear }, Math.max(12000, txt.length * 25 + 6000))
+          await this.workerType(txt, !!input.clear)
           if (input.submit) {
             await sleep(25, signal)
             await win32Worker.call('key', { key: 'Return', holdMs: 25 })
@@ -4317,7 +4667,13 @@ class DesktopController {
         const amt = Math.max(1, Math.min(60, Number(input.amount) || 3))
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
-        await win32Worker.call('scroll', { direction: dir, amount: amt, x: px, y: py, moveMs: 0 })
+        const scrRes = await win32Worker.call<{ placed?: boolean; interfered?: boolean }>('scroll', { direction: dir, amount: amt, x: px, y: py, moveMs: 0 })
+        if (scrRes?.placed === false) {
+          recordTrace(`تعذّر التمرير — لم يُوضَع المؤشر عند (${target?.clampedX ?? ''},${target?.clampedY ?? ''})`, lastHit, undefined, { verified: false })
+          summary = `لم يُمرَّر — تعذّر وضع مؤشر النظام عند (${target?.clampedX ?? this.state.cursor.x}, ${target?.clampedY ?? this.state.cursor.y}) (ربما يحرّك المستخدم الماوس الآن).`
+          break
+        }
+        if (scrRes?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء التمرير فقد يكون التمرير وقع في موضع مختلف.'
         if (target) floatingHud.emitTouch(execId)
         recordTrace(`تمرير ${dir} (${amt})`)
         summary = `مُرّر بالاتجاه ${dir} بمقدار ${amt}`
@@ -4343,7 +4699,7 @@ class DesktopController {
     const settleMs = capture && !input.fast ? (kind === 'type' || kind === 'key' ? 75 : 60) : 0
     await sleep(settleMs, signal)
     const shotStartMs = Date.now()
-    const shot = reuseLastShot && this.lastShot ? this.lastShot : await this.shotAfterAction(capture)
+    const shot = reuseLastShot && !capture && this.lastShot ? this.lastShot : await this.shotAfterAction(capture)
     const shotMs = Date.now() - shotStartMs
     const totalMs = Date.now() - actionStartMs
 
@@ -4387,7 +4743,7 @@ class DesktopController {
         : ''
     const blankNote = shot.blank ? '\n[screenshot_blank] the captured raster was blank; the accessibility tree still works — act on element indices.' : ''
     const finalSummary = await this.appendReturnState(
-      `${summary}${hitNote}${changeNote} | مؤشر النظام: (${shot.cursorX}, ${shot.cursorY}) | يد الروبوت: (${shot.handX}, ${shot.handY}) | ` +
+      `${summary}${interferedNote}${hitNote}${changeNote} | لقطة: (${shot.width}×${shot.height}) | مؤشر النظام: (${shot.cursorX}, ${shot.cursorY}) | يد الروبوت: (${shot.handX}, ${shot.handY}) | ` +
         `النافذة النشطة: «${shot.activeTitle || 'سطح المكتب'}»${this.state.activeWindowProcess ? ` (${this.state.activeWindowProcess})` : ''} | ⏱ إيجاد=${findMs}ms تنفيذ=${execMs}ms انتظار=${settleMs}ms لقطة=${shotMs}ms إجمالي=${totalMs}ms${hint}${effectEvidence}${blankNote}`,
       input
     )

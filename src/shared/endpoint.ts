@@ -1,11 +1,18 @@
 import { MADAR_ENDPOINT } from './accountService'
+import type { ApiStyle } from './types'
 
-export type EndpointStyle = 'openai' | 'anthropic' | 'responses'
-export type EndpointOp = 'chat' | 'messages' | 'responses' | 'models'
+export type EndpointStyle = ApiStyle
+export type EndpointOp = 'chat' | 'messages' | 'responses' | 'models' | 'transcriptions'
 
-const OPERATION_SUFFIXES = ['/chat/completions', '/completions', '/messages', '/responses', '/models']
+const OPERATION_SUFFIXES = ['/chat/completions', '/completions', '/messages', '/responses', '/models', '/audio/transcriptions']
 const VERSION_SEGMENT = /\/v\d+(?:[a-z0-9.]*)?$/i
 const AZURE_API_VERSION = '2024-10-21'
+
+function stripUserinfo(s: string): string {
+  return s
+    .replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i, '$1')
+    .replace(/^[^/?#]*@/, '')
+}
 
 export function normalizeBase(baseUrl: string): string {
   const raw = String(baseUrl ?? '').trim()
@@ -15,7 +22,7 @@ export function normalizeBase(baseUrl: string): string {
   try {
     u = new URL(withScheme)
   } catch {
-    return raw.replace(/\/+$/, '')
+    return stripUserinfo(raw).replace(/\/+$/, '')
   }
   let path = u.pathname.replace(/\/+$/, '')
   const lower = path.toLowerCase()
@@ -45,6 +52,7 @@ export function isAzureOpenAi(baseUrl: string): boolean {
 }
 
 function operationSuffix(op: EndpointOp): string {
+  if (op === 'transcriptions') return '/audio/transcriptions'
   if (op === 'models') return '/models'
   if (op === 'responses') return '/responses'
   if (op === 'messages') return '/messages'
@@ -59,7 +67,7 @@ export function endpointUrl(baseUrl: string, style: EndpointStyle, op: EndpointO
   try {
     u = new URL(normalized)
   } catch {
-    return normalized
+    return stripUserinfo(normalized)
   }
   const path = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '')
   const suffix = operationSuffix(op)
@@ -83,7 +91,7 @@ export function resolveHeaderTemplates(headers: Record<string, string> | undefin
   for (const [name, value] of Object.entries(headers)) {
     const key = name.trim()
     if (!key || typeof value !== 'string') continue
-    out[key] = value.replace(/\{apiKey\}/g, apiKey)
+    out[key] = value.replace(/\{apiKey\}/g, () => apiKey)
   }
   return out
 }

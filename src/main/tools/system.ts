@@ -7,6 +7,8 @@ import { clip, exec } from '../util/index'
 import { Tool, fail, ok, schema } from './types'
 
 const MAX_ENV_ENTRIES = 250
+const ENV_SECRET_NAME_RE = /(KEY|TOKEN|SECRET|PASS|PWD|AUTH|COOKIE|CREDENTIAL|PRIVATE|CERT|DSN|CONNECTION)/i
+const ENV_SECRET_VALUE_RE = /:\/\/(?:[^/@\s]+)@/
 
 async function listening(): Promise<string> {
   if (process.platform === 'win32') {
@@ -45,9 +47,10 @@ export const systemTools: Tool[] = [
           const lines = all
             .slice(0, MAX_ENV_ENTRIES)
             .map(([k, v]) => {
-              if (k.toLowerCase() === 'path') return `PATH:\n  ${(v ?? '').split(process.platform === 'win32' ? ';' : ':').join('\n  ')}`
-              if (/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|COOKIE|CREDENTIAL|PRIVATE|CERT)/i.test(k)) return `${k}=••• (مخفي — يُقرأ مباشرة عند الحاجة عبر run_command)`
-              return `${k}=${(v ?? '').slice(0, 400)}`
+              const val = String(v ?? '')
+              if (k.toLowerCase() === 'path') return `PATH:\n  ${val.split(process.platform === 'win32' ? ';' : ':').join('\n  ')}`
+              if (ENV_SECRET_NAME_RE.test(k) || ENV_SECRET_VALUE_RE.test(val)) return `${k}=••• (مخفي — يُقرأ مباشرة عند الحاجة عبر run_command)`
+              return `${k}=${val.slice(0, 400)}`
             })
           const note = all.length > MAX_ENV_ENTRIES ? `\n[... عُرض ${MAX_ENV_ENTRIES} مدخلاً من ${all.length} ...]` : ''
           return ok(clip(lines.join('\n'), 40000) + note)
@@ -63,7 +66,13 @@ export const systemTools: Tool[] = [
     description: 'Probe and return a currently-free TCP port (skips ports reserved by Pilot). The port is not reserved — another process may take it before your server binds.',
     schema: schema({ start: { type: 'number', description: 'Starting port number (default 3000)' } }),
     async run(i) {
-      return ok(String(await findFreePort(Number(i.start) || 3000)))
+      const start = Number(i.start) || 3000
+      if (start < 1 || start > 65535) return fail(`منفذ بداية غير صالح: ${i.start} (المدى 1-65535).`)
+      try {
+        return ok(String(await findFreePort(start)))
+      } catch (e) {
+        return fail((e as Error).message)
+      }
     }
   }
 ]

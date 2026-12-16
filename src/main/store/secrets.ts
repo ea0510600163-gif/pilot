@@ -3,9 +3,14 @@ import { log, registerSecret } from '../logger'
 import { errMsg } from '../util/index'
 import { db } from './db'
 
+let unavailableLogged = false
+
 function available(): boolean {
   if (safeStorage.isEncryptionAvailable()) return true
-  log.error('التشفير غير متاح على هذا الجهاز؛ لن تُحفظ الأسرار')
+  if (!unavailableLogged) {
+    unavailableLogged = true
+    log.error('التشفير غير متاح على هذا الجهاز؛ لن تُحفظ الأسرار')
+  }
   return false
 }
 
@@ -18,7 +23,7 @@ export function saveSecret(key: string, value: string): void {
 
 export function readSecret(key: string): string | null {
   const rec = db().get<{ enc: string }>('secrets', key)
-  if (!rec || !safeStorage.isEncryptionAvailable()) return null
+  if (!rec || typeof rec.enc !== 'string' || !rec.enc || !safeStorage.isEncryptionAvailable()) return null
   try {
     const value = safeStorage.decryptString(Buffer.from(rec.enc, 'base64'))
     if (!value) return null

@@ -1,4 +1,5 @@
 import type { ApiStyle, ModelInfo } from './types'
+import { normalizeBase } from './endpoint'
 
 interface Catalog {
   name: string
@@ -16,11 +17,11 @@ const O = 'openai' as const
 const A = 'anthropic' as const
 const R = 'responses' as const
 
-const m = (
+export const makeModelInfo = (
   id: string,
   contextWindow: number,
   maxOutput: number,
-  opts: { tools?: boolean; vision?: boolean; apiStyle?: ApiStyle; cost?: ModelInfo['cost'] } = {}
+  opts: { tools?: boolean; vision?: boolean; apiStyle?: ApiStyle; cost?: ModelInfo['cost']; effort?: ModelInfo['effort'] } = {}
 ): ModelInfo => ({
   id,
   tools: opts.tools ?? true,
@@ -28,8 +29,11 @@ const m = (
   contextWindow,
   apiStyle: opts.apiStyle ?? O,
   maxOutput,
-  cost: opts.cost
+  cost: opts.cost,
+  ...(opts.effort ? { effort: opts.effort } : {})
 })
+
+const m = makeModelInfo
 
 export const OPENCODE_GO: Catalog = {
   name: 'OpenCode Go',
@@ -111,6 +115,7 @@ export const CODECRAFT: Catalog = {
 }
 
 export function catalogFor(baseUrl: string): Catalog | undefined {
-  const base = baseUrl.trim().replace(/\/+$/, '').toLowerCase()
-  return [OPENCODE_GO, CODECRAFT].find((c) => c.baseUrl.replace(/\/+$/, '').toLowerCase() === base)
+  const base = normalizeBase(String(baseUrl ?? '')).toLowerCase()
+  if (!base) return undefined
+  return [OPENCODE_GO, CODECRAFT].find((c) => normalizeBase(c.baseUrl).toLowerCase() === base)
 }

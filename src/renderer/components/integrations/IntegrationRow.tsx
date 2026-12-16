@@ -4,17 +4,23 @@ import { PLATFORMS, describeOperation, parseIntegrationTool } from '@shared/inte
 import type { ToolItem } from '@/lib/groups'
 import { L, useLang } from '@/lib/i18n'
 import { PlatformIcon, platformAccent } from '@/lib/platforms'
+import { maskSecrets } from '@/lib/redact'
 
 const MAX_ROWS = 20
 const MAX_COLUMNS = 6
 const MAX_CELL = 90
+const MAX_TEXT = 4000
+const MAX_JSON_PARSE = 200000
 
 const cell = (v: unknown): string => {
   if (v === null || v === undefined) return '—'
-  if (typeof v === 'string') return v.length > MAX_CELL ? `${v.slice(0, MAX_CELL)}…` : v
+  if (typeof v === 'string') {
+    const masked = maskSecrets(v)
+    return masked.length > MAX_CELL ? `${masked.slice(0, MAX_CELL)}…` : masked
+  }
   if (typeof v === 'number' || typeof v === 'boolean') return String(v)
-  if (Array.isArray(v)) return v.length ? v.map((x) => (typeof x === 'object' ? '…' : String(x))).join('، ').slice(0, MAX_CELL) : '—'
-  return JSON.stringify(v).slice(0, MAX_CELL)
+  if (Array.isArray(v)) return v.length ? maskSecrets(v.map((x) => (typeof x === 'object' ? '…' : String(x))).join('، ')).slice(0, MAX_CELL) : '—'
+  return maskSecrets(JSON.stringify(v) ?? '').slice(0, MAX_CELL)
 }
 
 function parseJson(text: string): unknown {
@@ -59,20 +65,28 @@ function ValueView({ value, depth }: { value: unknown; depth: number }) {
           <dd><ValueView value={v} depth={depth + 1} /></dd>
         </div>
       ))}
+      {entries.length > 24 && <p className="int-more">+{entries.length - 24}</p>}
     </dl>
   )
 }
 
 function ResultView({ output }: { output: string }) {
-  const data = useMemo(() => parseJson(output), [output])
-  if (data === undefined) return <p className="int-text" dir="auto">{output}</p>
+  const { lang } = useLang()
+  const data = useMemo(() => (output.length <= MAX_JSON_PARSE ? parseJson(output) : undefined), [output])
+  if (data === undefined) {
+    const masked = maskSecrets(output)
+    const truncated = masked.length > MAX_TEXT
+    return <p className="int-text" dir="auto">{truncated ? `${masked.slice(0, MAX_TEXT)}… ${L(lang, '(مقتطع)', '(truncated)')}` : masked}</p>
+  }
   return <div className="int-result"><ValueView value={data} depth={0} /></div>
 }
 
 export const IntegrationRow = memo(function IntegrationRow({ item, rowKey, open, onToggle }: { item: ToolItem; rowKey: string; open: boolean; onToggle: (key: string) => void }) {
   const { lang } = useLang()
   const parsed = parseIntegrationTool(item.name)
-  const operation = useMemo(() => (parsed ? describeOperation(parsed.platform, { name: parsed.tool }, item.input) : null), [parsed, item.input])
+  const platformId = parsed?.platform
+  const toolName = parsed?.tool
+  const operation = useMemo(() => (platformId && toolName ? describeOperation(platformId, { name: toolName }, item.input) : null), [platformId, toolName, item.input])
   if (!parsed || !operation) return null
   const platform = PLATFORMS[parsed.platform]
   const running = item.status === 'running'
@@ -91,7 +105,7 @@ export const IntegrationRow = memo(function IntegrationRow({ item, rowKey, open,
         aria-disabled={!expandable}
         data-status={item.status}
         data-open={open}
-        className={`ev-row ev-tool int-row group flex w-full items-center gap-2 r-2 px-2 py-1 text-start transition ${expandable ? 'cursor-pointer' : 'cursor-default'}`}
+        className={`ev-row ev-tool int-row group flex items-center gap-2 r-2 px-2 py-1 text-start transition ${expandable ? 'cursor-pointer' : 'cursor-default'}`}
       >
         <span className="int-row-icon" style={{ color: platformAccent(parsed.platform) }}>
           <PlatformIcon id={parsed.platform} size={15} />
@@ -99,12 +113,11 @@ export const IntegrationRow = memo(function IntegrationRow({ item, rowKey, open,
         <span className="int-row-platform shrink-0 t-2xs">{platform.name[lang]}</span>
         <span className={`shrink-0 t-xs font-medium ${running ? 'stage-wave' : 'ev-label'}`}>{operation.title[lang]}</span>
         {headline && (
-          <span className="ev-arg mono min-w-0 truncate t-2xs" dir="ltr">{headline.value}</span>
+          <span className="ev-arg mono min-w-0 truncate t-2xs" dir="ltr">{maskSecrets(headline.value)}</span>
         )}
-        {expandable && <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />}
-        <span className="flex-1" />
-        {running ? <LoaderCircle size={12} className="spin shrink-0 text-brass-hi" /> : failed ? <X size={12} strokeWidth={2.8} className="shrink-0 text-coral" /> : null}
         {item.ms != null && !running && <span className="ev-time num shrink-0 t-2xs">{item.ms < 1000 ? `${item.ms}ms` : `${(item.ms / 1000).toFixed(1)}s`}</span>}
+        {expandable && <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />}
+        {running ? <LoaderCircle size={12} className="spin shrink-0 text-brass-hi" /> : failed ? <X size={12} strokeWidth={2.8} className="shrink-0 text-coral" /> : null}
       </button>
       {open && (
         <div id={bodyId} role="region" aria-label={L(lang, 'تفاصيل العملية', 'Operation details')} className="ev-details int-details">
@@ -114,7 +127,7 @@ export const IntegrationRow = memo(function IntegrationRow({ item, rowKey, open,
               {operation.details.map((d, i) => (
                 <div key={`${d.label.en}-${i}`} className="int-kv-row">
                   <dt>{d.label[lang]}</dt>
-                  <dd dir="auto">{d.value}</dd>
+                  <dd dir="auto">{maskSecrets(d.value)}</dd>
                 </div>
               ))}
             </dl>

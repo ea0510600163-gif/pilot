@@ -1,43 +1,17 @@
-import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, LoaderCircle, RefreshCw, Sparkles, Wallet } from 'lucide-react'
 import { confirmAction } from '@/components/ConfirmDialog'
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatItem } from '@shared/types'
 import { Md } from '@/lib/md'
 import { flowOf, formatDuration, type Block } from '@/lib/groups'
 import { useStore } from '@/lib/store'
 import ExecutionFlow from '@/components/ExecutionFlow'
 import ThinkPill from '@/components/ThinkPill'
+import AskForm from '@/components/chat/AskForm'
 import { CATS, toolMeta } from '@/lib/toolMeta'
 import { L, useLang } from '@/lib/i18n'
 import { splitSkillBlock } from '@/lib/skillBlock'
-
-const ACTIVE_CHIP = 'active:scale-[0.98]'
-
-function AskCard({ item }: { item: Extract<ChatItem, { kind: 'ask' }> }) {
-  const { lang } = useLang()
-  const answer = useStore((s) => s.answer)
-  const [text, setText] = useState('')
-  const bead = item.answered == null ? 'running' : 'ok'
-  return (
-    <div className="relative rise r-5 border border-brass/50 bg-brass/5 p-3.5">
-      <span className="bead" data-s={bead} />
-      <p className="mb-2.5 whitespace-pre-wrap font-medium">{item.question}</p>
-      {item.answered != null ? (
-        <p className="text-mute">{L(lang, 'إجابتك: ', 'Your answer: ')}<span className="text-ink">{item.answered || '—'}</span></p>
-      ) : (
-        <div className="space-y-2">
-          <div className="flex flex-wrap gap-2">
-            {item.options?.map((o, idx) => <button key={`${o}-${idx}`} className={`chip ${ACTIVE_CHIP}`} onClick={() => void answer(item.id, o)}>{o}</button>)}
-          </div>
-          <div className="flex gap-2">
-            <input className="field" placeholder={L(lang, 'أو اكتب إجابتك…', 'Or type your answer…')} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && void answer(item.id, text.trim())} />
-            <button className="btn btn-brass" disabled={!text.trim()} onClick={() => void answer(item.id, text.trim())}>{L(lang, 'إرسال', 'Send')}</button>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
+import { copyText } from '@/lib/clipboard'
 
 export function PendingAgent() {
   const { lang } = useLang()
@@ -52,7 +26,7 @@ export function PendingAgent() {
 function SkillCard({ label, id, content }: { label: string; id: string; content: string }) {
   const { lang } = useLang()
   const [open, setOpen] = useState(false)
-  const bodyId = `skill-${id}`
+  const bodyId = `${id}-${useId()}`
   return (
     <div className="skill-card">
       <button type="button" className="skill-card-head" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((v) => !v)}>
@@ -98,6 +72,50 @@ function UserText({ text }: { text: string }) {
   )
 }
 
+function CreditExhausted({ item }: { item: Extract<ChatItem, { kind: 'credit_exhausted' }> }) {
+  const { lang } = useLang()
+  const resume = useStore((s) => s.resume)
+  const [available, setAvailable] = useState(item.available)
+  const [busy, setBusy] = useState(false)
+  const refresh = async () => {
+    setBusy(true)
+    try {
+      const wallet = await window.nt.account.wallet()
+      setAvailable(wallet.available)
+    } finally { setBusy(false) }
+  }
+  useEffect(() => {
+    const off = window.nt.on<{ wallet: { available: number } | null }>('account:wallet-changed', (event) => {
+      if (event.wallet) setAvailable(event.wallet.available)
+    })
+    void refresh()
+    return off
+  }, [])
+  const checkout = async (plan: 'starter' | 'plus' | 'pro') => {
+    setBusy(true)
+    try { await window.nt.account.openCheckout(plan) } finally { setBusy(false) }
+  }
+  const canResume = item.resumable && available > 0 && !busy
+  return (
+    <section className="rise rounded-xl border border-brass/40 bg-brass/8 p-3" aria-label={L(lang, 'إعادة شحن الرصيد', 'Recharge credits')}>
+      <div className="flex items-start gap-2">
+        <Wallet size={17} className="mt-0.5 shrink-0 text-brass-hi" />
+        <div className="min-w-0 flex-1">
+          <strong className="t-base text-ink">{L(lang, 'انتهى الرصيد المتاح', 'Available credits are exhausted')}</strong>
+          <p className="mt-1 t-xs text-mute">{L(lang, 'تم حفظ ما أُنجز. اشحن رصيدك، ثم استأنف من نفس النقطة دون إعادة تنفيذ الأدوات المكتملة.', 'Your progress was saved. Add credits, then resume from the same point without repeating completed tools.')}</p>
+          <p className="mt-2 t-xs text-mute">{L(lang, 'المتاح الآن:', 'Available now:')} <strong dir="ltr" className="text-ink">{Math.max(0, available).toLocaleString()}</strong></p>
+          {(item.charged !== undefined || item.unpaid !== undefined) && <p className="t-2xs text-faint">{item.charged !== undefined ? `${L(lang, 'المسوّى:', 'Charged:')} ${item.charged}` : ''}{item.unpaid ? ` · ${L(lang, 'غير مسوّى:', 'Unpaid:')} ${item.unpaid}` : ''}</p>}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {(['starter', 'plus', 'pro'] as const).map((plan) => <button key={plan} type="button" className="btn btn-brass" disabled={busy} onClick={() => void checkout(plan)}>{plan === 'starter' ? 'Starter · 1,000' : plan === 'plus' ? 'Plus · 2,500' : 'Pro · 5,500'}</button>)}
+            <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}><RefreshCw size={13} className={busy ? 'spin' : undefined} /> {L(lang, 'تحديث الرصيد', 'Refresh balance')}</button>
+            <button type="button" className="btn btn-brass" disabled={!canResume} onClick={() => void resume()}>{L(lang, 'استئناف العمل', 'Resume work')}</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
 export const MessageItem = memo(function MessageItem({ item, streaming, plain, regenerable }: { item: ChatItem; streaming: boolean; plain?: boolean; regenerable?: boolean }) {
   const { lang } = useLang()
   const [copied, setCopied] = useState(false)
@@ -105,11 +123,12 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
   const rewindTo = useStore((s) => s.rewindTo)
   const project = useStore((s) => s.project)
   const running = useStore((s) => s.running)
+  const mode = useStore((s) => s.mode)
   const rewind = async (msgIndex: number) => {
     const ok = await confirmAction({
       title: L(lang, 'التراجع إلى هذه الرسالة', 'Rewind to this message'),
       message: project
-        ? L(lang, 'ستُحذف كل الرسائل بعد هذه الرسالة، وتُستعاد ملفات المشروع إلى أقرب نقطة استرجاع قبلها (مع إنشاء نسخة أمان كاملة أولًا). لا يمكن التراجع عن الحذف.', 'All messages after this one are deleted, and project files are restored to the nearest checkpoint before it (a full safety branch is created first). This cannot be undone.')
+        ? L(lang, 'ستُحذف كل الرسائل بعد هذه الرسالة. وإن وُجدت نقطة استرجاع قبلها تُستعاد ملفات المشروع إليها (مع نسخة أمان كاملة أولًا)، وإلا بقيت الملفات كما هي. ستظهر النتيجة بعد التنفيذ. لا يمكن التراجع عن الحذف.', 'All messages after this one are deleted. If a checkpoint exists before it, project files are restored to it (a full safety branch is created first); otherwise files stay as they are. The outcome is shown after running. This cannot be undone.')
         : L(lang, 'ستُحذف كل الرسائل بعد هذه الرسالة. لا يمكن التراجع عن الحذف.', 'All messages after this one are deleted. This cannot be undone.'),
       confirmLabel: L(lang, 'تراجع', 'Rewind'),
       tone: 'coral'
@@ -118,8 +137,8 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
     await rewindTo(msgIndex, !!project).catch((e) => useStore.getState().notify(e instanceof Error ? e.message : String(e), 'error'))
   }
   const copy = async (text: string) => {
-    try { await navigator.clipboard.writeText(text); setCopied(true) }
-    catch { useStore.getState().notify(L(lang, 'تعذّر النسخ إلى الحافظة', 'Could not copy to clipboard'), 'error') }
+    if (await copyText(text)) setCopied(true)
+    else useStore.getState().notify(L(lang, 'تعذّر النسخ إلى الحافظة', 'Could not copy to clipboard'), 'error')
   }
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1600); return () => clearTimeout(timer) }, [copied])
   switch (item.kind) {
@@ -177,7 +196,7 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
               <button className="message-action" title={copied ? L(lang, 'تم النسخ', 'Copied') : L(lang, 'نسخ الرد', 'Copy reply')} aria-label={copied ? L(lang, 'تم النسخ', 'Copied') : L(lang, 'نسخ الرد', 'Copy reply')} disabled={!item.text} onClick={() => void copy(item.text)}>
                 {copied ? <Check size={12} /> : <Copy size={12} />}
               </button>
-              {regenerable && (
+              {regenerable && mode !== 'agent' && (
                 <button
                   className="message-action"
                   title={L(lang, 'إعادة توليد الرد', 'Regenerate reply')}
@@ -197,7 +216,7 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
     case 'tool':
       return null
     case 'ask':
-      return <AskCard item={item} />
+      return <AskForm item={item} />
     case 'thinking':
       return <ThinkPill item={item} />
     case 'notice': {
@@ -210,6 +229,8 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
         </div>
       )
     }
+    case 'credit_exhausted':
+      return <CreditExhausted item={item} />
   }
 })
 
@@ -262,11 +283,11 @@ export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId
           {block.live ? (
             <>
               <LoaderCircle size={16} className="spin shrink-0 text-brass-hi" />
-              <span className="t-base font-semibold text-brass-hi">{L(lang, 'سير التنفيذ النشط', 'Active execution flow')}</span>
+              <span className="t-base font-semibold text-brass-hi">{L(lang, 'يعمل الآن', 'Working now')}</span>
             </>
           ) : (
             <>
-              <span className="turn-tag mono t-3xl tracking-wide" dir="ltr">work</span>
+              <span className="turn-tag t-sm font-semibold text-ink">{errCount > 0 ? L(lang, 'تفاصيل العمل', 'Work details') : L(lang, 'أُنجز العمل', 'Work done')}</span>
               <span className="turn-tag t-xs"><span className="num">{tools}</span> {tools === 1 ? L(lang, 'أداة', 'tool') : L(lang, 'أدوات', 'tools')}</span>
               <span className="turn-tag turn-icons t-xs flex items-center gap-1">
                 {usedTools.map((m, i) => {

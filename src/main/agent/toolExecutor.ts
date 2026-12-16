@@ -31,6 +31,16 @@ function validate(tool: Tool, input: unknown): string | null {
 }
 
 async function approve(tool: Tool, args: unknown, ctx: ToolContext): Promise<string | null> {
+  let targetAgentName: string | undefined
+  if (tool.name === 'send_message') {
+    try {
+      const to = args && typeof args === 'object' ? (args as Record<string, unknown>).to : undefined
+      const { getAgentEntry } = await import('../tools/subagent')
+      targetAgentName = getAgentEntry(String(to ?? ''))?.agentName
+    } catch {
+      targetAgentName = undefined
+    }
+  }
   return await gateTool({
     permissionMode: ctx.permissionMode ? ctx.permissionMode() : ctx.settings().permissionMode,
     autoApproveHighRisk: ctx.settings().autoApproveHighRisk === true,
@@ -39,6 +49,7 @@ async function approve(tool: Tool, args: unknown, ctx: ToolContext): Promise<str
     sessionId: ctx.sessionId,
     toolName: tool.name,
     args,
+    ...(tool.name === 'send_message' ? { targetAgentName } : {}),
     cwd: ctx.cwd(),
     signal: ctx.signal,
     setPhase: (p) => ctx.setPhase(p, p === 'waiting' ? 'بانتظار موافقتك' : undefined)
@@ -58,7 +69,7 @@ async function runTool(tool: Tool, args: unknown, ctx: ToolContext, timeout: num
   try {
     return await abortable(tool.run(args, { ...ctx, signal: ctl.signal }), ctl.signal)
   } catch (e) {
-    if (timedOut) return { content: `انتهت مهلة الأداة (${timeout / 1000}ث).`, isError: true }
+    if (timedOut) return { content: `انتهت مهلة الأداة (${timeout / 1000}ث). الحالة الفعلية غير مؤكدة: قد يكون التأثير نُفّذ جزئياً أو كلياً قبل المهلة، وإعادة النداء نفسه قد تكرّر أثراً غير قابل للتراجع. الخطوة التالية: قراءة حالة جديدة (screenshot / inspect_ui / read_file حسب الأداة) قبل أي إعادة. [code=TOOL_TIMEOUT actionSent=unknown retry=observe_first]`, isError: true }
     throw e
   } finally {
     clearTimeout(timer)
@@ -78,7 +89,7 @@ export async function executeTool(tool: Tool, input: unknown, ctx: ToolContext, 
     const timeout = toolTimeoutMs(tool.name, args as Record<string, unknown>, tool)
     return await runTool(tool, args, { ...ctx, callId }, timeout)
   } catch (e) {
-    if (isAbort(e)) return { content: 'أوقف المستخدم العملية.', isError: true }
+    if (isAbort(e) && ctx.signal.aborted) return { content: 'أوقف المستخدم العملية.', isError: true }
     log.error(`فشل الأداة ${tool.name}`, errMsg(e))
     return { content: `خطأ داخلي في الأداة: ${errMsg(e)}`, isError: true }
   }

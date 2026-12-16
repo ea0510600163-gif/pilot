@@ -1,16 +1,18 @@
 import AccountGate from './components/AccountGate'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { RotateCcw, TriangleAlert } from 'lucide-react'
-import type { ApprovalRequest } from '@shared/types'
+import { RotateCcw, TriangleAlert, X } from 'lucide-react'
+import type { ApprovalRequest, Lang } from '@shared/types'
 import Chat from './components/Chat'
 import CommandPalette from './components/CommandPalette'
-import { ConfirmDialogHost, confirmAction } from './components/ConfirmDialog'
+import { ConfirmDialogHost, confirmApproval } from './components/ConfirmDialog'
 import IntegrationsHub from './components/integrations/IntegrationsHub'
 import { IntegrationApprovalHost, requestIntegrationApproval } from './components/integrations/IntegrationApproval'
 import ProjectsDrawer from './components/overlays/ProjectsDrawer'
 import SettingsModal from './components/overlays/SettingsModal'
 import ProviderForm from './components/ProviderForm'
 import Stage from './components/Stage'
+import { MontageExportHost } from './components/stage/MontagePane'
+import { GameStockPreviewHost } from './components/stage/GamePane'
 import TopBar from './components/TopBar'
 import WorkspaceRail, { type WorkspaceLayout } from './components/WorkspaceRail'
 import { ThemeProvider } from './lib/theme'
@@ -26,6 +28,14 @@ const W_STEP = 16
 const clampW = (v: number) => Math.min(W_MAX, Math.max(W_MIN, v))
 const BOOT_GRACE = 8000
 
+const storedChatW = (): number => {
+  try { return Number(localStorage.getItem('nt.chatW')) } catch { return 0 }
+}
+
+const persistChatW = (value: number): void => {
+  try { localStorage.setItem('nt.chatW', String(value)) } catch {}
+}
+
 function BootGate() {
   const ready = useStore((s) => s.ready)
   const { lang } = useLang()
@@ -36,10 +46,11 @@ function BootGate() {
     if (ready) return
     setWaiting(true)
     const t = setTimeout(() => setWaiting(false), BOOT_GRACE)
+    void useStore.getState().bootstrap().catch(() => setWaiting(false))
     return () => clearTimeout(t)
   }, [ready, attempt])
 
-  if (waiting) return <div className="grid h-full place-items-center t-md text-mute">{L(lang, 'جارٍ التحميل…', 'Loading…')}</div>
+  if (waiting) return <div role="status" className="grid h-full place-items-center t-md text-mute">{L(lang, 'جارٍ التحميل…', 'Loading…')}</div>
 
   return (
     <div className="grid h-full place-items-center p-6">
@@ -51,7 +62,7 @@ function BootGate() {
         <p className="mt-2 text-center t-sm text-mute">{L(lang, 'لم تصل بيانات المشروع والجلسات في الوقت المتوقّع. أعد المحاولة، وإن تكرّر فراجع سجلّ التطبيق (app.log داخل مجلد logs في بيانات المستخدم) لمزيد من التفصيل.', 'Project and session data did not arrive in time. Retry, and if it persists check the app log (app.log inside the logs folder in user data) for details.')}</p>
         <button
           className="btn btn-brass mx-auto mt-5"
-          onClick={() => { setAttempt((a) => a + 1); void useStore.getState().bootstrap().catch(() => {}) }}
+          onClick={() => setAttempt((a) => a + 1)}
         >
           <RotateCcw size={15} /> {L(lang, 'إعادة المحاولة', 'Retry')}
         </button>
@@ -85,7 +96,9 @@ function AppContent() {
   const overlay = useStore((s) => s.overlay)
   const toast = useStore((s) => s.toast)
   const chatW = useStore((s) => s.chatW)
+  const stageRev = useStore((s) => s.stageRev)
   const mode = useStore((s) => s.mode)
+  const running = useStore((s) => s.running)
   const { lang } = useLang()
   const [palette, setPalette] = useState(false)
   const [layout, setLayout] = useState<WorkspaceLayout>('split')
@@ -102,19 +115,26 @@ function AppContent() {
     () =>
       window.nt.on<ApprovalRequest>('permission:request', (req) => {
         void (async () => {
-          const freshEn = isEnglish()
-          const command = req.tool === 'run_command' ? req.target : ''
-          const ok = req.integration
-            ? await requestIntegrationApproval(req)
-            : await confirmAction({
-                title: `${freshEn ? 'Approval required' : 'موافقة مطلوبة'}: ${toolMeta(req.tool, {}, freshEn ? 'en' : 'ar').label}`,
-                message: `${req.reason}${!command && req.target ? `\n${freshEn ? 'Target' : 'الهدف'}: ${req.target}` : ''}`,
-                code: command || undefined,
-                codeLabel: freshEn ? 'Command' : 'الأمر',
-                confirmLabel: freshEn ? 'Execute' : 'تنفيذ',
-                tone: req.danger ? 'coral' : 'brass'
-              })
-          await window.nt.permission.answer(req.requestId, ok)
+          let answer = { ok: false } as { ok: boolean; scope?: 'session'; feedback?: string }
+          try {
+            const freshLang: Lang = useStore.getState().settings?.language ?? (isEnglish() ? 'en' : 'ar')
+            const command = req.tool === 'run_command' ? req.target : ''
+            answer = req.integration
+              ? { ok: await requestIntegrationApproval(req) }
+              : await confirmApproval({
+                  title: `${L(freshLang, 'موافقة مطلوبة', 'Approval required')}: ${toolMeta(req.tool, {}, freshLang).label}`,
+                  message: `${req.reason}${!command && req.target ? `\n${L(freshLang, 'الهدف', 'Target')}: ${req.target}` : ''}`,
+                  code: command || undefined,
+                  codeLabel: L(freshLang, 'الأمر', 'Command'),
+                  confirmLabel: L(freshLang, 'تنفيذ', 'Execute'),
+                  tone: req.danger ? 'coral' : 'brass',
+                  scopeLabel: req.canScope ? L(freshLang, 'موافقة لهذه الجلسة', 'Allow for this session') : undefined,
+                  feedbackLabel: L(freshLang, 'سبب الرفض اختياري — يصل إلى النموذج…', 'Optional reason for refusal — sent to the model…')
+                })
+          } catch {
+            answer = { ok: false }
+          }
+          try { await window.nt.permission.answer(req.requestId, answer) } catch {}
         })()
       }),
     []
@@ -128,10 +148,19 @@ function AppContent() {
   }, [])
 
   useEffect(() => {
-    const v = Number(localStorage.getItem('nt.chatW'))
+    const v = storedChatW()
     if (v) useStore.getState().setChatWidth(clampW(v))
   }, [])
   useEffect(() => { wRef.current = chatW }, [chatW])
+
+  useEffect(() => {
+    if (mode === 'agent' && layout === 'chat') setLayout('split')
+  }, [mode, layout])
+
+  useEffect(() => {
+    if (!stageRev) return
+    setLayout((prev) => (prev === 'chat' ? 'split' : prev))
+  }, [stageRev])
 
   const moveDrag = useCallback((clientX: number) => {
     if (!drag.current) return
@@ -148,7 +177,7 @@ function AppContent() {
     if (!drag.current) return
     drag.current = false
     document.body.style.cursor = ''
-    localStorage.setItem('nt.chatW', String(wRef.current))
+    persistChatW(wRef.current)
     void window.nt.preview.setSuppressed(false)
   }, [])
 
@@ -180,6 +209,7 @@ function AppContent() {
       const editable = !!el?.closest('input, textarea, select, [contenteditable="true"]')
       if (e.key === 'Escape') { setPalette(false); return }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.key === 'p' || e.key === 'P')) {
+        if (!useStore.getState().ready) return
         e.preventDefault()
         setPalette(true)
         return
@@ -193,24 +223,30 @@ function AppContent() {
   const setWidth = (v: number) => {
     const w = clampW(v)
     useStore.getState().setChatWidth(w)
-    localStorage.setItem('nt.chatW', String(w))
+    persistChatW(w)
   }
 
   if (!ready) return <BootGate />
+  const stageHidden = layout === 'chat' || (compact && layout === 'split')
   const switchMode = (m: typeof mode) => {
-    if (m === 'agent' && layout === 'chat') setLayout('split')
-    void useStore.getState().setMode(m).catch(() => {})
+    void useStore.getState().setMode(m).then(() => {
+      if (m === 'agent' && layout === 'chat' && useStore.getState().mode === 'agent') setLayout('split')
+    }).catch(() => {})
+  }
+  const switchLayout = (l: WorkspaceLayout) => {
+    if (l === 'chat' && useStore.getState().mode === 'agent') { setLayout('split'); return }
+    setLayout(l)
   }
   return (
     <div className="studio-app">
-      <TopBar layout={layout} onLayout={setLayout} mode={mode} onMode={switchMode} />
+      <TopBar layout={layout} onLayout={switchLayout} mode={mode} onMode={switchMode} agentRunning={mode === 'agent' && running} />
       {providers.length === 0 ? (
         <FirstRun onSaved={() => useStore.getState().openSettingsTab('providers')} />
       ) : (
         <main className="studio-main">
           {railOpen && <WorkspaceRail onLayout={setLayout} />}
-          <div ref={workspace} className="workspace-panels" data-layout={layout}>
-            <div style={{ width: chatW }} className="chat-column" hidden={layout === 'stage'}><Chat railOpen={railOpen} onRail={() => setRailOpen((v) => !v)} layout={layout} /></div>
+          <div ref={workspace} className="workspace-panels" data-mode={mode} data-layout={layout}>
+            <div style={{ width: chatW }} className="chat-column" hidden={layout === 'stage'}><Chat railOpen={railOpen} onRail={() => setRailOpen((v) => !v)} layout={layout} onLayout={setLayout} /></div>
             <div
               hidden={layout !== 'split' || compact}
               role="separator"
@@ -235,7 +271,7 @@ function AppContent() {
               }}
               className="workspace-divider"
             />
-            <div className="stage-column" hidden={layout === 'chat' || (compact && layout === 'split')}><Stage active={layout !== 'chat' && !(compact && layout === 'split')} /></div>
+            <div className="stage-column" hidden={stageHidden}><Stage active={!stageHidden} /></div>
           </div>
         </main>
       )}
@@ -243,11 +279,14 @@ function AppContent() {
       {overlay === 'settings' && <SettingsModal />}
       {overlay === 'integrations' && <IntegrationsHub />}
       <ConfirmDialogHost />
+      <MontageExportHost />
+      <GameStockPreviewHost />
       <IntegrationApprovalHost />
       {toast && (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[60] flex justify-center px-4">
-          <div role={toast.level === 'error' ? 'alert' : 'status'} data-level={toast.level} className="toast rise pointer-events-auto">
-            {toast.text}
+          <div role={toast.level === 'error' ? 'alert' : 'status'} data-level={toast.level} className="toast rise pointer-events-auto flex items-center gap-2">
+            <span>{toast.text}</span>
+            <button type="button" className="icon-btn shrink-0" aria-label={L(lang, 'تجاهل التنبيه', 'Dismiss notification')} title={L(lang, 'تجاهل التنبيه', 'Dismiss notification')} onClick={() => useStore.setState({ toast: null })}><X size={13} /></button>
           </div>
         </div>
       )}

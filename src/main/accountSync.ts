@@ -5,6 +5,10 @@ import { log } from './logger'
 const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const PUSH_DEBOUNCE_MS = 800
 const PULL_LIMIT = 200
+const PULL_MAX_PAGES = 50
+const DELETE_CHUNK = 100
+const PULL_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000
+const UPLOAD_TOLERANCE_MS = 1000
 
 export interface CloudChatRow {
   chat_id: string
@@ -37,6 +41,14 @@ async function loadDb() {
   return m.db()
 }
 
+let syncChain: Promise<void> = Promise.resolve()
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const result = syncChain.then(task)
+  syncChain = result.then(() => undefined, () => undefined)
+  return result
+}
+
 async function rest(path: string, init: RequestInit): Promise<Response> {
   const token = await accountAccessToken()
   if (!token) throw new Error('account_required')
@@ -47,13 +59,17 @@ async function rest(path: string, init: RequestInit): Promise<Response> {
   })
 }
 
-export async function pushChat(chatId: string): Promise<boolean> {
+export function pushChat(chatId: string): Promise<boolean> {
+  return enqueue(() => pushChatCore(chatId))
+}
+
+async function pushChatCore(chatId: string): Promise<boolean> {
   if (!CHAT_ID_RE.test(chatId)) return false
   const uid = await accountUserId()
   if (!uid) return false
   const db = await loadDb()
   const meta = db.get<CloudChatRow['data']['meta']>('sessions', chatId)
-  if (!meta) return false
+  if (!meta || meta.id !== chatId || !Number.isFinite(meta.updatedAt)) return false
   const owner = (meta as { userId?: unknown }).userId
   if (typeof owner === 'string' && owner && owner !== uid) return false
   const messages = db.msgs(chatId)
@@ -89,32 +105,57 @@ export function scheduleChatPush(chatId: string): void {
   pushTimers.set(chatId, timer)
 }
 
-export async function pullAccountChats(): Promise<{ applied: number; uploaded: number }> {
+export function pullAccountChats(): Promise<{ applied: number; uploaded: number }> {
+  return enqueue(() => pullAccountChatsCore())
+}
+
+async function pullAccountChatsCore(): Promise<{ applied: number; uploaded: number }> {
   const uid = await accountUserId()
   if (!uid) return { applied: 0, uploaded: 0 }
   const db = await loadDb()
-  const res = await rest(`user_chats?user_id=eq.${uid}&select=chat_id,title,updated_at,data&order=updated_at.desc&limit=${PULL_LIMIT}`, { method: 'GET' })
-  if (!res.ok) throw new Error(`account_chats_pull_${res.status}`)
-  const rows = (await res.json()) as unknown[]
   let applied = 0
-  const cloudIds = new Set<string>()
-  for (const raw of rows) {
-    const row = parseCloudRow(raw)
-    if (!row) continue
-    cloudIds.add(row.chat_id)
-    const local = db.get<{ updatedAt?: number }>('sessions', row.chat_id)
-    const localMs = local && typeof local.updatedAt === 'number' ? local.updatedAt : null
-    if (shouldApplyCloud(localMs, Date.parse(row.updated_at))) {
-      db.put('sessions', row.chat_id, { ...row.data.meta, userId: uid })
-      db.msgReplace(row.chat_id, row.data.messages)
-      applied++
+  let skewed = 0
+  const cloudMsById = new Map<string, number>()
+  let complete = false
+  for (let page = 0; page < PULL_MAX_PAGES; page++) {
+    const res = await rest(`user_chats?user_id=eq.${encodeURIComponent(uid)}&select=chat_id,title,updated_at,data&order=chat_id.asc&limit=${PULL_LIMIT}&offset=${page * PULL_LIMIT}`, { method: 'GET' })
+    if (!res.ok) throw new Error(`account_chats_pull_${res.status}`)
+    const parsed = (await res.json().catch(() => null)) as unknown
+    if (!Array.isArray(parsed)) throw new Error('account_chats_pull_invalid')
+    const rows = parsed
+    for (const raw of rows) {
+      const row = parseCloudRow(raw)
+      if (!row) continue
+      const cloudMs = Date.parse(row.updated_at)
+      cloudMsById.set(row.chat_id, cloudMs)
+      const local = db.get<{ updatedAt?: number }>('sessions', row.chat_id)
+      const localMs = local && typeof local.updatedAt === 'number' ? local.updatedAt : null
+      if (localMs !== null && cloudMs > Date.now() + PULL_FUTURE_SKEW_MS && shouldApplyCloud(localMs, cloudMs)) {
+        skewed++
+        continue
+      }
+      if (shouldApplyCloud(localMs, cloudMs)) {
+        db.put('sessions', row.chat_id, { ...row.data.meta, userId: uid })
+        db.msgReplace(row.chat_id, row.data.messages)
+        applied++
+      }
+    }
+    if (rows.length < PULL_LIMIT) {
+      complete = true
+      break
     }
   }
+  if (skewed > 0) log.warn(`مزامنة الحساب: تجُاوزت ${skewed} محادثة سحابية بتاريخ مستقبلي بعيد عن ساعة هذا الجهاز — لم تُطبّق هذه المرة`)
   let uploaded = 0
-  for (const meta of db.all<{ id: string; userId?: unknown }>('sessions')) {
-    if (cloudIds.has(meta.id)) continue
+  if (!complete) log.warn('مزامنة الحساب: تجاوزت قائمة المحادثات السحابية حد الصفحات — أُبقي الرفع معلّقاً هذه المرة حتى لا تُرفع نسخ محلية فوق الأحدث سحابياً')
+  for (const meta of complete ? db.all<{ id: string; updatedAt?: unknown; userId?: unknown }>('sessions') : []) {
+    const cloudMs = cloudMsById.get(meta.id)
+    if (cloudMs !== undefined) {
+      const localMs = typeof meta.updatedAt === 'number' ? meta.updatedAt : null
+      if (localMs === null || localMs <= cloudMs + UPLOAD_TOLERANCE_MS) continue
+    }
     if (typeof meta.userId === 'string' && meta.userId && meta.userId !== uid) continue
-    if (await pushChat(meta.id).catch(() => false)) uploaded++
+    if (await pushChatCore(meta.id).catch(() => false)) uploaded++
   }
   log.info(`مزامنة الحساب: طُبّقت ${applied} محادثة سحابية ورُفعت ${uploaded} محلية`)
   return { applied, uploaded }
@@ -128,11 +169,28 @@ export function scheduleAccountChatPull(): void {
   void pullAccountChats().catch((e) => log.warn('تعذّرت مزامنة محادثات الحساب عند بدء التشغيل', e instanceof Error ? e.message : String(e)))
 }
 
-export async function deleteAccountChats(chatIds: string[]): Promise<void> {
-  const ids = chatIds.filter((id) => CHAT_ID_RE.test(id))
+export function deleteAccountChats(chatIds: string[]): Promise<void> {
+  return enqueue(() => deleteAccountChatsCore(chatIds))
+}
+
+async function deleteAccountChatsCore(chatIds: string[]): Promise<void> {
+  const ids = [...new Set(chatIds.filter((id) => CHAT_ID_RE.test(id)))]
   if (!ids.length) return
   const uid = await accountUserId()
   if (!uid) return
-  const res = await rest(`user_chats?user_id=eq.${uid}&chat_id=in.(${ids.join(',')})`, { method: 'DELETE' })
-  if (!res.ok) log.warn(`تعذّر حذف محادثات سحابية (HTTP ${res.status})`)
+  for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
+    const chunk = ids.slice(i, i + DELETE_CHUNK)
+    try {
+      const res = await rest(`user_chats?user_id=eq.${encodeURIComponent(uid)}&chat_id=in.(${chunk.join(',')})`, { method: 'DELETE' })
+      if (!res.ok) log.warn(`تعذّر حذف محادثات سحابية (HTTP ${res.status})`)
+    } catch (e) {
+      log.warn('تعذّر حذف محادثات سحابية', e instanceof Error ? e.message : String(e))
+    }
+  }
+}
+
+export async function deleteAllAccountCloudChats(): Promise<void> {
+  const db = await loadDb()
+  const ids = db.all<{ id: string }>('sessions').map((meta) => meta.id)
+  await deleteAccountChats(ids)
 }

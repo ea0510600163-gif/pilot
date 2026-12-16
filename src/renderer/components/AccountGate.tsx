@@ -10,16 +10,22 @@ export default function AccountGate({ children }: { children: React.ReactNode })
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
+    let alive = true
     let changed = false
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
     const off = window.nt.on<AccountState>('account:changed', (value) => { changed = true; setAccount(value) })
-    void window.nt.account.state().then((value) => { if (!changed) setAccount(value) }).catch(() => {
-      if (changed) return
-      setTimeout(() => {
-        if (changed) return
-        void window.nt.account.state().then((value) => { if (!changed) setAccount(value) }).catch(() => { if (!changed) setFailed(true) })
+    void window.nt.account.state().then((value) => { if (alive && !changed) setAccount(value) }).catch(() => {
+      if (!alive || changed) return
+      retryTimer = setTimeout(() => {
+        if (!alive || changed) return
+        void window.nt.account.state().then((value) => { if (alive && !changed) setAccount(value) }).catch(() => { if (alive && !changed) setFailed(true) })
       }, 900)
     })
-    return off
+    return () => {
+      alive = false
+      if (retryTimer) clearTimeout(retryTimer)
+      off()
+    }
   }, [])
 
   if (account?.authenticated) return children
@@ -46,6 +52,7 @@ export default function AccountGate({ children }: { children: React.ReactNode })
       : account?.error === 'account_sign_in_failed'
         ? L(lang, 'لم يكتمل تسجيل الدخول. أعد فتح نافذة الدخول وأكمله في المتصفح.', 'Sign-in did not complete. Reopen the sign-in window and finish it in your browser.')
         : L(lang, 'تعذّر الاتصال بالحساب. تحقق من اتصال الإنترنت وأعد المحاولة.', 'Could not connect to your account. Check your connection and try again.')
+  const closeLabel = L(lang, 'إغلاق إلى روبوت سطح المكتب', 'Close to desktop robot')
   return (
     <div className="gate-screen flex h-full flex-col">
       <header className="drag flex h-[46px] shrink-0 items-center justify-between px-2">
@@ -54,7 +61,7 @@ export default function AccountGate({ children }: { children: React.ReactNode })
         </button>
         <div className="no-drag flex h-full items-stretch">
           <button className="win-btn" aria-label={L(lang, 'تصغير', 'Minimize')} onClick={() => void window.nt.window.minimize()}><Minus size={15} /></button>
-          <button className="win-btn" data-act="close" aria-label={L(lang, 'إغلاق', 'Close')} onClick={() => void window.nt.window.close()}><X size={15} /></button>
+          <button className="win-btn" data-act="close" title={closeLabel} aria-label={closeLabel} onClick={() => void window.nt.window.close()}><X size={15} /></button>
         </div>
       </header>
 
@@ -62,10 +69,10 @@ export default function AccountGate({ children }: { children: React.ReactNode })
         <img src="./favicon.png" width={96} height={96} alt="" draggable={false} className="gate-mark select-none" />
         <h1 className="mt-6 font-display t-5xl font-bold tracking-tight">Pilot</h1>
         <p className="mt-2 max-w-[44ch] text-center t-sm text-mute">
-          {L(lang, 'سجّل الدخول عبر المتصفح لربط حسابك واشتراكك بهذا الجهاز.', 'Sign in through your browser to connect your account and subscription to this device.')}
+          {L(lang, 'أنشئ حسابًا مجانيًا أو سجّل الدخول عبر المتصفح.', 'Create a free account or sign in through your browser.')}
         </p>
         <p className="mt-3 max-w-[46ch] text-center t-sm text-mute">
-          {L(lang, 'اشتركت من المتصفح قبل تثبيت Pilot؟ سجّل بنفس البريد وسيظهر رصيدك ومحادثاتك فوراً.', 'Subscribed in the browser before installing Pilot? Sign in with the same email and your credits and chats appear right away.')}
+          {L(lang, 'إذا اشتركت مسبقًا، استخدم بريد الشراء لمزامنة رصيدك. عند الدخول بالبريد افتح الرابط في المتصفح نفسه.', 'Already subscribed? Use your purchase email to sync credits. Open the sign-in link in the same browser that requested it.')}
         </p>
         {!account && !failed && <p role="status" className="mt-5 flex items-center gap-2 t-sm text-mute"><LoaderCircle size={15} className="spin" />{L(lang, 'جارٍ التحقق من حالة الحساب…', 'Checking account status…')}</p>}
       </main>

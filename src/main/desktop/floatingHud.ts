@@ -24,7 +24,10 @@ class FloatingHudManager {
   private animStart = 0
   private animDur = 0
   private animPath: HudPoint[] | null = null
-  private animSegDurs: number[] = []
+  private animPathCum: number[] = []
+  private animPathTotal = 0
+  private originPhysX = 0
+  private originPhysY = 0
   private trackGen = 0
   private hover = false
   private expanded = false
@@ -44,9 +47,22 @@ class FloatingHudManager {
   private handler?: (action: ComputerControlAction) => void
   private previous = ''
 
+  setPrimaryOriginPhys(x: number, y: number) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    const nx = Math.round(x)
+    const ny = Math.round(y)
+    if (nx === this.originPhysX && ny === this.originPhysY) return
+    this.originPhysX = nx
+    this.originPhysY = ny
+  }
+
   setCommandHandler(handler: (action: ComputerControlAction) => void) { this.handler = handler }
   command(action: ComputerControlAction) { this.handler?.(action) }
-  owns(contents: Electron.WebContents) { return this.win?.webContents === contents }
+  owns(contents: Electron.WebContents) { return this.liveWin()?.webContents === contents }
+
+  private liveWin(): BrowserWindow | null {
+    return this.win && !this.win.isDestroyed() ? this.win : null
+  }
   isCurrentAsk(id: string) { return !!id && this.chat.ask?.[0] === id }
 
   setLanguage(lang: Lang) {
@@ -58,7 +74,7 @@ class FloatingHudManager {
     this.chat.clear()
     if (this.readable) {
       this.readable = false
-      this.win?.setFocusable(false)
+      this.liveWin()?.setFocusable(false)
     }
     this.applyHitTest()
     this.push()
@@ -73,7 +89,7 @@ class FloatingHudManager {
     this.chat.select(id)
     if (this.readable) {
       this.readable = false
-      this.win?.setFocusable(false)
+      this.liveWin()?.setFocusable(false)
     }
     this.applyHitTest()
     this.push()
@@ -84,7 +100,7 @@ class FloatingHudManager {
     const readable = !!this.chat.ask
     if (this.readable !== readable) {
       this.readable = readable
-      this.win?.setFocusable(readable)
+      this.liveWin()?.setFocusable(readable)
       this.applyHitTest()
     }
     this.push()
@@ -129,6 +145,7 @@ class FloatingHudManager {
       screen.off('display-metrics-changed', fit)
       screen.off('display-removed', fit)
       screen.off('display-added', fit)
+      if (this.win !== win) return
       this.win = null
       this.ready = false
       this.frame = null
@@ -141,12 +158,14 @@ class FloatingHudManager {
       this.stopMotion()
     })
     win.webContents.on('render-process-gone', () => {
+      if (this.win !== win) return
       this.drag = null
       this.ready = false
       this.stopMotion()
       this.applyHitTest()
     })
     win.webContents.on('did-finish-load', () => {
+      if (this.win !== win) return
       this.ready = true
       this.syncVisibility()
     })
@@ -162,7 +181,7 @@ class FloatingHudManager {
     if (state.ownerSessionId && state.ownerSessionId !== this.chat.sessionId) {
       this.chat.select(state.ownerSessionId)
       this.readable = false
-      this.win?.setFocusable(false)
+      this.liveWin()?.setFocusable(false)
       this.applyHitTest()
     }
     const leavingStudio = this.foreground && !studioInForeground
@@ -170,12 +189,12 @@ class FloatingHudManager {
     this.state = state
     this.visible = hudShouldShow(studioInForeground, agentActive)
     if (this.visible) this.ensureWindow()
-    if (leavingStudio && this.win?.isVisible() && this.animKind !== 'track' && !this.expanded && !this.readable && !this.drag) this.beginEntry()
+    if (leavingStudio && this.liveWin()?.isVisible() && this.animKind !== 'track' && !this.expanded && !this.readable && !this.drag) this.beginEntry()
     this.syncVisibility()
   }
 
   private syncVisibility() {
-    const win = this.win
+    const win = this.liveWin()
     if (!win || !this.ready) return
     if (!this.visible || this.hiddenTimer) {
       if (win.isVisible()) win.hide()
@@ -211,9 +230,11 @@ class FloatingHudManager {
 
   private tipPoint(physX: number, physY: number, physW: number, physH: number): HudPoint {
     const bounds = screen.getPrimaryDisplay().bounds
+    const fx = clamp((physX - this.originPhysX) / Math.max(1, physW), 0, 1)
+    const fy = clamp((physY - this.originPhysY) / Math.max(1, physH), 0, 1)
     return {
-      x: bounds.x + (clamp(physX, 0, physW) / physW) * bounds.width,
-      y: bounds.y + (clamp(physY, 0, physH) / physH) * bounds.height
+      x: bounds.x + fx * bounds.width,
+      y: bounds.y + fy * bounds.height
     }
   }
 
@@ -232,6 +253,8 @@ class FloatingHudManager {
     this.entryAt = 0
     this.animKind = 'track'
     this.animPath = null
+    this.animPathCum = []
+    this.animPathTotal = 0
     this.animFrom = from
     const resolved = this.resolveTip(physX, physY, physW, physH, pose, kind, from)
     this.contactFlipped = resolved.flipped
@@ -280,12 +303,19 @@ class FloatingHudManager {
       return { x: tip.x - off.x, y: tip.y - off.y }
     })
     this.animPath = [from, ...centers]
-    this.animSegDurs = dursMs.map((d) => (reduced ? 1 : Math.max(60, Math.min(1500, d || 200))))
-    while (this.animSegDurs.length < centers.length) this.animSegDurs.push(200)
+    const segDurs = dursMs.map((d) => (reduced ? 1 : Math.max(60, Math.min(1500, d || 200))))
+    while (segDurs.length < centers.length) segDurs.push(200)
+    this.animPathCum = [0]
+    for (let i = 1; i < this.animPath.length; i++) {
+      const a = this.animPath[i - 1]
+      const b = this.animPath[i]
+      this.animPathCum.push(this.animPathCum[i - 1] + Math.hypot(b.x - a.x, b.y - a.y))
+    }
+    this.animPathTotal = this.animPathCum[this.animPathCum.length - 1] || 0
     this.animFrom = from
     this.animTo = centers[centers.length - 1]
     this.animStart = performance.now()
-    this.animDur = this.animSegDurs.reduce((a, b) => a + b, 0)
+    this.animDur = segDurs.reduce((a, b) => a + b, 0)
     this.applyHitTest()
     this.startMotion()
     this.tick()
@@ -295,6 +325,8 @@ class FloatingHudManager {
     this.trackGen++
     this.animKind = null
     this.animPath = null
+    this.animPathCum = []
+    this.animPathTotal = 0
     this.pendingTouch = null
     this.contactFlipped = false
     this.motion = { ...this.motion, face: 1 }
@@ -333,20 +365,17 @@ class FloatingHudManager {
       const elapsed = performance.now() - this.animStart
       let point = this.animTo
       let done = elapsed >= this.animDur
-      if (this.animPath && this.animPath.length > 1) {
-        let rest = elapsed
-        point = this.animPath[this.animPath.length - 1]
-        for (let i = 0; i < this.animSegDurs.length; i++) {
-          const segDur = this.animSegDurs[i]
-          const a = this.animPath[i]
-          const b = this.animPath[i + 1]
-          if (!a || !b) break
-          const local = clamp(rest / Math.max(1, segDur), 0, 1)
-          const e = local * local * local * (local * (local * 6 - 15) + 10)
-          point = { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e }
-          if (rest < segDur) break
-          rest -= segDur
-        }
+      if (this.animPath && this.animPath.length > 1 && this.animPathCum.length === this.animPath.length && this.animPathTotal > 0) {
+        const gt = clamp(elapsed / Math.max(1, this.animDur), 0, 1)
+        const ge = gt * gt * gt * (gt * (gt * 6 - 15) + 10)
+        const dist = ge * this.animPathTotal
+        let k = 0
+        while (k < this.animPath.length - 2 && this.animPathCum[k + 1] < dist) k++
+        const a = this.animPath[k]
+        const b = this.animPath[k + 1]
+        const segSpan = Math.max(1, this.animPathCum[k + 1] - this.animPathCum[k])
+        const frac = clamp((dist - this.animPathCum[k]) / segSpan, 0, 1)
+        point = a && b ? { x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac } : this.animPath[this.animPath.length - 1]
       } else {
         const t = clamp(elapsed / this.animDur, 0, 1)
         const e = t * t * t * (t * (t * 6 - 15) + 10)
@@ -526,14 +555,18 @@ class FloatingHudManager {
     const key = JSON.stringify(payload)
     if (key === this.previous) return
     this.previous = key
-    this.win?.webContents.send('computer:hud', payload)
+    const win = this.liveWin()
+    if (win) win.webContents.send('computer:hud', payload)
   }
 
   destroy() {
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
     this.hiddenTimer = null
     this.stopMotion()
-    this.win?.destroy()
+    const win = this.win
+    this.win = null
+    this.ready = false
+    win?.destroy()
   }
 }
 

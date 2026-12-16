@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Activity, Bot, CheckCircle2, Circle, Crosshair, Hand, ListChecks, LoaderCircle, Minimize2, Pause, Play, ShieldAlert, Square } from 'lucide-react'
 import { ROBOT_POSE_IMAGES, robotPose } from '@/lib/robotPoses'
 import { useLang } from '@/lib/i18n'
@@ -26,10 +27,12 @@ export default function AgentConsole() {
   const tone = (st.tone === 'brass' || st.tone === 'jade' || st.tone === 'coral' || st.tone === 'sky') ? st.tone : 'mute' as Tone
   const dotColor = tone === 'jade' ? 'var(--color-jade)' : tone === 'coral' ? 'var(--color-coral)' : tone === 'brass' ? 'var(--color-brass)' : tone === 'sky' ? 'var(--color-sky)' : 'var(--color-faint)'
   const pose = robotPose({ status: computer.status, actionKind: computer.lastAction?.kind, actionPose: computer.lastAction?.pose })
-  const nx = Math.max(0.03, Math.min(0.97, (computer.hand?.nx ?? computer.cursor.nx) || 0.5))
-  const ny = Math.max(0.05, Math.min(0.95, (computer.hand?.ny ?? computer.cursor.ny) || 0.5))
-  const cnx = Math.max(0.03, Math.min(0.97, computer.cursor.nx || 0.5))
-  const cny = Math.max(0.05, Math.min(0.95, computer.cursor.ny || 0.5))
+  const [pending, setPending] = useState<string | null>(null)
+  const finiteOrCenter = (v: number | undefined) => (typeof v === 'number' && Number.isFinite(v) ? v : 0.5)
+  const nx = Math.max(0.03, Math.min(0.97, finiteOrCenter(computer.hand?.nx ?? computer.cursor.nx)))
+  const ny = Math.max(0.05, Math.min(0.95, finiteOrCenter(computer.hand?.ny ?? computer.cursor.ny)))
+  const cnx = Math.max(0.03, Math.min(0.97, finiteOrCenter(computer.cursor.nx)))
+  const cny = Math.max(0.05, Math.min(0.95, finiteOrCenter(computer.cursor.ny)))
   const metrics: [string, string][] = [
     [L('النقرات', 'Clicks'), String(computer.stats.clicks)],
     [L('الأحرف', 'Chars'), String(computer.stats.chars)],
@@ -47,7 +50,15 @@ export default function AgentConsole() {
       tone: 'coral'
     })
     if (!ok) return
-    await computerControl('stop')
+    if (pending) return
+    setPending('stop')
+    try { await computerControl('stop') } finally { setPending(null) }
+  }
+
+  const runControl = (action: 'pause' | 'resume' | 'takeover' | 'return' | 'minimize_studio') => {
+    if (pending) return
+    setPending(action)
+    void computerControl(action).finally(() => setPending(null))
   }
 
   return (
@@ -85,18 +96,18 @@ export default function AgentConsole() {
             <div className="border-t border-hair/70 px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
                 {paused ? (
-                  <button className="btn t-xs" disabled={ownedElsewhere} onClick={() => void computerControl('resume')}><Play size={13} /><span>{L('استئناف', 'Resume')}</span></button>
+                  <button className="btn t-xs" disabled={!active || pending !== null || ownedElsewhere} onClick={() => runControl('resume')}><Play size={13} /><span>{L('استئناف', 'Resume')}</span></button>
                 ) : (
-                  <button className="btn t-xs" disabled={!active || takeover || ownedElsewhere} onClick={() => void computerControl('pause')}><Pause size={13} /><span>{L('إيقاف مؤقت', 'Pause')}</span></button>
+                  <button className="btn t-xs" disabled={!active || takeover || pending !== null || ownedElsewhere} onClick={() => runControl('pause')}><Pause size={13} /><span>{L('إيقاف مؤقت', 'Pause')}</span></button>
                 )}
                 {takeover ? (
-                  <button className="btn t-xs" disabled={ownedElsewhere} onClick={() => void computerControl('return')}><Bot size={14} /><span>{L('أعد الإيجنت', 'Return agent')}</span></button>
+                  <button className="btn t-xs" disabled={!active || pending !== null || ownedElsewhere} onClick={() => runControl('return')}><Bot size={14} /><span>{L('أعد الإيجنت', 'Return agent')}</span></button>
                 ) : (
-                  <button className="btn t-xs" disabled={ownedElsewhere} onClick={() => void computerControl('takeover')}><Hand size={13} /><span>{L('استلم أنا', 'Take over')}</span></button>
+                  <button className="btn t-xs" disabled={!active || pending !== null || ownedElsewhere} onClick={() => runControl('takeover')}><Hand size={13} /><span>{L('استلم أنا', 'Take over')}</span></button>
                 )}
-                <button className="btn t-xs" disabled={ownedElsewhere} onClick={() => void computerControl('minimize_studio')}><Minimize2 size={13} /><span>{L('تصغير', 'Minimize')}</span></button>
+                <button className="btn t-xs" disabled={!active || pending !== null || ownedElsewhere} onClick={() => runControl('minimize_studio')}><Minimize2 size={13} /><span>{L('تصغير', 'Minimize')}</span></button>
                 <span className="flex-1" />
-                <button className="btn btn-danger t-xs font-bold" disabled={!active || ownedElsewhere} onClick={() => void handleStop()}><Square size={12} /><span>{L('إيقاف', 'Stop')}</span></button>
+                <button className="btn btn-danger t-xs font-bold" disabled={!active || pending !== null || ownedElsewhere} onClick={() => void handleStop()}><Square size={12} /><span>{L('إيقاف', 'Stop')}</span></button>
               </div>
             </div>
           )}
@@ -147,7 +158,7 @@ export default function AgentConsole() {
             {computer.stuck && (
               <section className="flex items-start gap-2.5 rounded-xl border border-coral/35 bg-coral/10 px-3.5 py-2.5 t-xs font-semibold leading-relaxed text-coral">
                 <ShieldAlert size={16} className="mt-0.5 shrink-0" />
-                <p>{ar ? `${computer.stuck.kind} تكرّرت ${computer.stuck.repeats} مرات بلا تغيير في الشاشة.` : `${computer.stuck.kind} repeated ${computer.stuck.repeats} times with no screen change.`}</p>
+                <p>{ar ? `${computer.stuck.kind} بلا تغيير في الشاشة (×${computer.stuck.repeats}).` : `${computer.stuck.kind} with no screen change (×${computer.stuck.repeats}).`}</p>
               </section>
             )}
 

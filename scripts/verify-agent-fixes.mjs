@@ -6,10 +6,22 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const quick = process.argv.includes('--quick')
 
 const testFiles = [
-  'tests/desktopGuard.test.mjs',
-  'tests/shellSafe.test.mjs',
+  'tests/core/desktopGuard.test.mjs',
+  'tests/core/shellSafe.test.mjs',
   'tests/agentState.test.mjs',
-  'tests/agentAccuracy.test.mjs'
+  'tests/agentAccuracy.test.mjs',
+  'tests/core/permission.test.mjs',
+  'tests/accountSync.test.mjs',
+  'tests/accountSyncSkew.test.mjs',
+  'tests/batch6PermissionSymlink.test.mjs',
+  'tests/toolExecutorLazy.test.mjs',
+  'tests/trustedLocal.test.mjs',
+  'tests/workerScriptGuard.test.mjs',
+  'tests/hubDiscovery.test.mjs',
+  'tests/montageFrames.test.mjs',
+  'tests/dictationContract.test.mjs',
+  'tests/scriptsSafety.test.mjs',
+  'tests/configs.test.mjs'
 ]
 const env = { ...process.env, ...(quick ? { NT_VERIFY_QUICK: '1' } : {}) }
 

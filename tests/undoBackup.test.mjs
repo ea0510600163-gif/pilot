@@ -20,7 +20,7 @@ registerHooks({
   }
 })
 
-const { undoLast } = await import(ROOT + '/src/main/workspace/projects.ts')
+const { undoLast, checkpoint } = await import(ROOT + '/src/main/workspace/projects.ts')
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' })
 const commit = (cwd, msg) => git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', msg)
@@ -64,6 +64,29 @@ test('undoLast على شجرة نظيفة يرجع إلى الـ commit السا
     assert.equal(r.code, 0, r.text)
     assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one')
     assert.match(r.text, /nt-backup-/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('checkpoint يرفض إنشاء نقطة استرجاع عند وجود ملفات حساسة معدّلة', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nt-cp-'))
+  try {
+    git(dir, 'init', '-q')
+    writeFileSync(join(dir, '.env'), 'API_KEY=one\n')
+    writeFileSync(join(dir, 'a.txt'), 'one')
+    git(dir, 'add', '-A')
+    commit(dir, 'base')
+    writeFileSync(join(dir, '.env'), 'API_KEY=two\n')
+    writeFileSync(join(dir, 'a.txt'), 'two')
+    const refused = await checkpoint(dir, 'test')
+    assert.equal(refused.code, 1, refused.text)
+    assert.match(refused.text, /\.env/)
+    assert.equal(git(dir, 'log', '--oneline').trim().split('\n').length, 1, 'لا commit جديد للأسرار')
+    writeFileSync(join(dir, '.env'), 'API_KEY=one\n')
+    const ok = await checkpoint(dir, 'إنجاز عادي')
+    assert.equal(ok.code, 0, ok.text)
+    assert.equal(git(dir, 'log', '--oneline').trim().split('\n').length, 2)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

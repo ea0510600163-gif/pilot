@@ -1,5 +1,3 @@
-document.documentElement.classList.add('js')
-
 const revealIO = new IntersectionObserver((entries) => {
   for (const entry of entries) {
     if (entry.isIntersecting) {
@@ -8,6 +6,8 @@ const revealIO = new IntersectionObserver((entries) => {
     }
   }
 }, { threshold: 0.12, rootMargin: '0px 0px -8% 0px' })
+
+document.documentElement.classList.add('js')
 
 function watchReveals(root) {
   const scope = root && root.querySelectorAll ? root : document

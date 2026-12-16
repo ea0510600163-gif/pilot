@@ -27,7 +27,7 @@ NT Studio بيئة عمل مكتبية عامة على Windows، تمنح نمو
 | السبب الجذري | لا ترقيع، ولا `try/catch` صامت يخفي الخطأ، ولا قيمة افتراضية تخفي عطلاً. |
 | أقل كود | الحل الأقوى بأصغر حجم. لا طبقات تجريد ولا تبعيات جديدة بلا ضرورة. |
 | الـ prompt وصفي | دليل النظام يصف البيئة والأدوات والنتائج، بلا «افعل كذا» أو أرقام جهاز مصلّبة. رسائل الأخطاء والتكرار التشغيلية تشرح الفشل والبدائل ولا تمنع التنفيذ. |
-| لا حجب للأدوات | كل الأدوات متاحة في وضعي `studio` و`agent`. الوضع يغيّر الدليل والواجهة، لا صلاحيات الأدوات. |
+| لا حجب للأدوات | كل الأدوات متاحة في أوضاع `studio` و`agent`. الوضع يغيّر الدليل والواجهة، لا صلاحيات الأدوات. |
 | بوابة واحدة | كل فحص الخطر والموافقة في `tools/permission.ts` فقط، وفي وضع `full` تُتخطى كلياً بلا أسئلة. |
 | لا مهلة للموافقة | حوار الموافقة ينتظر المستخدم بلا حد، ويُرفض تلقائياً فقط عند إيقاف الجلسة. |
 | الرفض نتيجة أداة | رفض المستخدم يعود للنموذج كنص نتيجة، فيبدّل خطته بنفسه ولا يُكسر تسلسل `tool_use` / `tool_result`. |
@@ -41,29 +41,38 @@ NT Studio بيئة عمل مكتبية عامة على Windows، تمنح نمو
 ## 3. البنية
 
 ```
-src/shared/              عقود مشتركة بين العمليتين
-  types.ts                 Settings، AgentEvent، ChatItem، ComputerState …
-  ipc.ts                   EVENT_CHANNELS وواجهة NtApi
+src/shared/              عقود مشتركة بين العمليتين (19 ملفاً)
+  types.ts                 Settings، SessionMode (studio/agent)، PermissionMode (5)، ChatItem، ComputerState …
+  ipc.ts                   EVENT_CHANNELS وواجهة NtApi (منها sessions.setPermissionMode وdictation وmontage/game/site/appConfig)
   endpoint.ts              بناء عنوان كل مزوّد وترويسة مصادقته من نوع الواجهة
-  models.ts                القدرات الافتراضية والإعدادات الجاهزة
-  modelMeta.ts             استخراج القدرات من بيانات المزوّدين
+  models.ts modelMeta.ts   القدرات الافتراضية والإعدادات الجاهزة واستخراج القدرات من بيانات المزوّدين
   catalogs.ts              كتالوجات OpenCode Go وCodeCraft
+  connectors.ts integrations.ts  كتالوج الـ34 موصّلاً وسجل المنصات وتصنيف أدواتها
+  accountService.ts        ثوابت خدمة الحساب ونقطة Madar
   images.ts diff.ts        تحقق المرفقات وحساب الفروق
   trusted.ts               تمييز الصفحات المحلية (file/loopback/LAN) عن الويب العام
+  ask.ts                   حمولة إجابات ask_user وصياغتها وقائمة الأسئلة
+  montage.ts montageMusic.ts  عقود المونتاج والموسيقى المولّدة برمجياً
+  appTargets.ts            أدلة اكتشاف المنصات ومعرّفات التطبيقات المشتركة
+  gameScene.ts             عقد مشهد اللعبة: تحقق وتطبيع وتحليل نصي
+  robotPoseMap.ts robotContact.ts  وضعيات الروبوت ونقطة تماسه البصرية
 
-src/preload/index.ts     جسر contextBridge يُعرض للصفحات المحلية فقط (الاستوديو والمعاينة)
+src/preload/index.ts     جسر contextBridge لصفحات التطبيق فقط (renderer/index.html وrenderer/hud.html أو عنوان محلي غير file)؛ صفحات المعاينة لا preload لها أصلاً
 
 src/main/
   index.ts                 الإقلاع والنافذة ودورة الخروج
-  ipc.ts                   معالجات IPC مع تحقق المرسِل
+  ipc.ts                   معالجات IPC مع تحقق المرسِل وسقوف الحمولة
   bus.ts                   ناقل الأحداث وتجميع الدلتا
   config.ts                الافتراضيات والحدود
   logger.ts ports.ts       السجل الدوّار والمنافذ
+  account.ts accountSync.ts  الحساب والمحفظة وتفعيل الترخيص ومزامنة المحادثات السحابية
+  transcribe.ts            تفريغ الصوت للإملاء عبر مزوّد المستخدم
   agent/
     loop.ts                الحلقة: نداء النموذج ← الأدوات ← النتائج
     toolExecutor.ts        تحقق ثم موافقة ثم تشغيل مع مهلة
     prompt.ts              دليل Studio وبناء قسم ENVIRONMENT
     agentPrompt.ts         دليل تحكم الكمبيوتر
+    persona.ts             شخصية المشغّل وقواعد سلوكه، تُحقن في كل وضع وكل وكيل فرعي
     context.ts             تقدير التوكن والتقليص والتلخيص
     session.ts             الجلسات والحفظ والاستئناف والإيقاف الشجري
     loopGuard.ts           كشف التكرار (تنبيه لا منع)
@@ -76,53 +85,76 @@ src/main/
     types.ts               Tool وToolContext وschema() والتحقق
     registry.ts            ALL_TOOLS وgetTool وtoSchemas
     permission.ts          تصنيف الخطر وبوابة الموافقة (المصدر الوحيد)
-    files.ts shell.ts psScript.ts processes.ts system.ts
+    files.ts shell.ts psScript.ts processes.ts shellAdvice.ts system.ts
     browser.ts web.ts computer.ts upload.ts verify.ts imageMeta.ts
-    project.ts memory.ts skills.ts subagent.ts worktree.ts publish.ts
+    project.ts memory.ts skills.ts subagent.ts worktree.ts publish.ts planMode.ts workflow.ts
+    toolGroups.ts          مجموعات الأدوات المؤجلة وأداة load_tools (الأساسية تُرسل دائماً والمتخصصة عند الحاجة)
+    montage.ts game.ts site.ts app.ts  أدوات ورش الإنشاء الأربع (فيديو ولعبة وموقع وتطبيق)
   desktop/
     controller.ts          منسّق التحكم بسطح المكتب
     win32Worker.ts         عامل PowerShell/C# مستمر
     workerScript.ts        سكربت Win32/UIA المضمّن
+    axSnapshot.ts          تسطيح شجرة UIA وحساب فرقها (full/delta/no_change)
+    cuaKeys.ts             أوتار المفاتيح والنص الاصطناعي ومرجع التطبيق
+    hudRules.ts hudConversation.ts  قواعد ظهور HUD ومحادثته (تخطيط ووضعيات وكلام)
     geometry.ts visualDiff.ts floatingHud.ts appLaunch.ts appAliases.ts
   providers/               OpenAI / Anthropic / Responses + SSE والمحاولات
+  integrations/            تكاملات MCP: hub (اتصال ودورة حياة وخوادم مخصصة واستيراد) وmcp وtools وtoolIndex وauth وgenericAuth وgumroadServer
   store/                   SQLite (مع بديل JSON) والمزوّدون والإعدادات والذاكرة العامة
   workspace/projects.ts    المشاريع وGit ونقاط الاسترجاع وخريطة المشروع
-  preview/index.ts         المعاينة الحيّة (WebContentsView)
+  preview/index.ts         المعاينة الحيّة (WebContentsView بلا preload)
   preview/bounds.ts        احتواء الحدود ومنع القفزات
   preview/logins.ts        تثبيت جلسات الدخول
-  publish/                 النشر على GitHub Pages
-  env/                     بصمة الجهاز والتطبيقات المثبتة
+  publish/github.ts pages.ts  النشر على GitHub Pages واستبعاد الملفات الحساسة من الحزمة
+  env/                     fingerprint.ts وinstalledApps.ts وlocalAgents.ts وkiloToolLink.ts وdeepaiLink.ts: بصمة الجهاز والمثبتة والوكلاء المحليون وروابط Kilo وDeepAI
   util/index.ts            أدوات مشتركة: تنفيذ، مسارات، إلغاء، اقتطاع
-  util/                    سياسات الروابط وتطبيع عناوين الويب
+  util/                    sensitive.ts وwebUrl.ts وexternalUrl.ts وopenExternal.ts: حساسية المسارات وسياسات الروابط
 
 src/renderer/
-  App.tsx                  التركيب العام والتخطيط
+  main.tsx index.html      دخول التطبيق الرئيسي
+  hud.html hud.tsx         دخول نافذة HUD المنفصلة (HudOverlay)
+  env.d.ts                 تعريف window.nt من NtApi
+  App.tsx                  التركيب العام والتخطيط (AccountGate يغلّف المحتوى وبوابة الإقلاع)
   styles.css               نظام التصميم كاملاً
-  lib/store.ts             Zustand: الحالة ومعالجة أحداث الوكيل
+  lib/store.ts             Zustand: الحالة ومعالجة أحداث الوكيل (Tab وSettingsTab)
   lib/groups.ts            تجميع المحادثة في أدوار ومجموعات
   lib/toolMeta.tsx         اسم وأيقونة وتصنيف كل أداة
-  lib/i18n.tsx lang.ts     اللغة
+  lib/i18n.tsx lang.ts theme.tsx  اللغة والسمة
+  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses وskillBlock وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
   components/
+    AccountGate.tsx AccountChip.tsx  بوابة تسجيل الدخول وشريحة الحساب
     Chat.tsx               هيكل المحادثة
     chat/items.tsx         عرض الرسائل والأدوات والأدوار
-    chat/Composer.tsx      صندوق الكتابة والمرفقات والأوامر السريعة
-    Stage.tsx              هيكل المعاينة والكود والطرفية والسجل
+    chat/Composer.tsx      صندوق الكتابة والمرفقات والأوامر السريعة والإملاء
+    chat/StartComposer.tsx صندوق شاشة البداية وبطاقات الورش الأربع
+    Stage.tsx              هيكل المعاينة والورشة والكود والطرفية والسجل
     stage/PreviewPane.tsx  المعاينة وأدواتها
+    stage/WorkshopControls.tsx + lib/workshopDraft.ts  أدوات التراجع والإعادة وحفظ مسودات المونتاج والألعاب والتطبيقات
+    stage/WorkbenchPane.tsx  ورش الإنشاء: GamePane وSitePane وAppPane وMontagePane
+    stage/WorkshopStart.tsx  شاشة بداية كل ورشة: أفكار جاهزة بنقرة وفكرتي الخاصة
     stage/CodePane.tsx     شجرة الملفات وعارض الكود
     stage/TerminalPane.tsx طرفية العمليات
-    stage/LogPane.tsx      سجل الأدوات والتنبيهات
+    stage/LogPane.tsx Empty.tsx  سجل الأدوات والتنبيهات والحالة الفارغة
     overlays/Modal.tsx     حوار عام
     overlays/ProjectsDrawer.tsx  المشاريع
-    overlays/SettingsModal.tsx   الإعدادات
+    overlays/SettingsModal.tsx + overlays/settings/  الإعدادات بخمسة تبويبات مفصولة (Providers وPrompts وSkills وSubscription وSystem)
+    integrations/          IntegrationsHub وIntegrationRow وIntegrationApproval
     computer/AgentConsole.tsx    لوحة تحكم الكمبيوتر
+    computer/HudOverlay.tsx      واجهة نافذة HUD المنفصلة
     …                      TopBar، WorkspaceRail، CommandPalette،
                            ModelPicker، PermissionPicker، ProviderForm،
                            ConfirmDialog، DiffView، ThinkPill، PlanCard،
                            ProjectPicker، ExecutionFlow، settingsShared
 
-tests/                   اختبارات node:test على الكود الحقيقي
-scripts/                 verify-agent-fixes.mjs
+billing/                 موقع الفوترة والاشتراك الثابت
+scripts/build-pages.mjs  تجهيز نسخة Cloudflare Pages للمعاينة في مجلد مستقل داخل dist
+supabase/                خلفية الحساب والفوترة (26 ملفاً: 9 هجرات و7 دوال Edge و_shared)
+tests/                   register-hooks.mjs وhelpers/ (منها electronHooks.mjs: بديل electron للاختبارات) + حزمة الاختبار الكاملة (مونتاج ولعبة وموقع وتطبيق وفحوص حيّة)
+  core/                  الحزمة السريعة: البوابة والأمان والجلسات والمزوّدون والحماية البصرية (بلا نوافذ ولا شبكة)
+scripts/                 verify-agent-fixes.mjs وcheck-billing-parse.mjs وpreview-server.mjs وmake-ico.mjs وdownload-game-stock.mjs (Gobkit) وdownload-polypizza-stock.mjs (Poly Pizza) وbuild-stock-index.mjs (وصف ووسوم بحث لكل مجسم)
 ```
+
+هذه الشجرة وصفية لحظة كتابتها — تحقق منها بـ glob قبل أي تعديل معماري، وحدّثها مع كل ملف جديد.
 
 ---
 
@@ -143,7 +175,8 @@ scripts/                 verify-agent-fixes.mjs
 npm install          # تثبيت الاعتماديات
 npm run dev          # تشغيل التطوير
 npm run typecheck    # فحص الأنواع للعمليتين
-npm test             # كل الاختبارات
+npm test             # الحزمة السريعة (tests/core) — بلا نوافذ ولا شبكة
+npm run test:all     # كل الاختبارات بما فيها الفحوص الحيّة وورش الإنشاء
 npm run verify:agent-fixes  # حزمة تحقق مختارة
 npm run build        # بناء electron-vite
 npm run dist         # مثبّت .exe في release/
@@ -162,14 +195,14 @@ npm run dist         # مثبّت .exe في release/
 3. `parallel: true` للقراءات فقط.
 4. سجّلها في `ALL_TOOLS` داخل `tools/registry.ts`.
 5. أضف صفها في `renderer/lib/toolMeta.tsx` (اسم عربي وإنجليزي وأيقونة وتصنيف).
-6. إن كانت تُحدث أثراً خطراً، صنّفها في `tools/permission.ts`.
+6. صنّفها في `tools/permission.ts` دائماً (مجموعة قراءة أو تعديل أو خطر افتراضي مقصود) — التصنيف الصامت يغيّر نتائج الأوضاع الخمسة.
 7. اختبار في `tests/` يستدعي الأداة فعلياً.
 
 ### إعداد جديد
 
 1. حقل في `Settings` داخل `shared/types.ts` وقيمة افتراضية في `main/config.ts`.
 2. إن أثّر على النموذج: أضفه إلى قسم ENVIRONMENT في `agent/prompt.ts`.
-3. حقل في التبويب المناسب داخل `components/overlays/SettingsModal.tsx`.
+3. حقل في التبويب المناسب ضمن `components/overlays/settings/` (التبويبات الخمسة ملفات مفصولة).
 4. زر «استعادة الافتراضي» إن كان نصاً حراً.
 
 ### قناة IPC جديدة
@@ -186,9 +219,10 @@ npm run dist         # مثبّت .exe في release/
 
 ## 7. الصلاحيات
 
-- خمسة أوضاع بنمط العينة حرفياً، والقرار كله في `gateTool` بفروع `checkPlanMode`/`checkEditMode`/`checkBuildMode` نفسها: `plan` يسمح بالقراءة فقط، ويسأل عن عمليات المنصات غير المدمّرة، ويرفض الباقي بنص رفض يشرح وضع الخطة؛ `ask` (الافتراضي، build) يسمح بالقراءة والأوامر الآمنة للقراءة المكتشفة ديناميكياً وحالات الجلسة منخفضة الخطر، ويسأل قبل كل تغيير ملف أو أمر آخر وبكل خطورة عالية أو حرجة؛ `edit` يسمح بتعديلات ملفات مساحة العمل تلقائياً (ما عدا الحسّاس الحرِج فيسأل) والباقي كـ`ask`؛ `guarded` (Autonomous) يتجاوز الأسئلة كلها إلا الأوامر الخطرة الموسومة من تحليل خطر الأمر نفسه، فيسأل عنها مرة لكل تنفيذ؛ `full` (yolo/Full access) يتجاوز الأسئلة كلياً بلا استثناء، ويُعرض تحذير مرة واحدة عند أول تفعيل.
+- خمسة أوضاع بنمط العينة حرفياً، والقرار كله في `gateTool` بفروع `checkPlanMode`/`checkEditMode`/`checkBuildMode` نفسها: `plan` يسمح بالقراءة فقط، ويسأل عن عمليات المنصات غير المدمّرة، ويرفض الباقي بنص رفض يشرح وضع الخطة؛ `ask` (الافتراضي، build) يسمح بالقراءة والأوامر الآمنة للقراءة المكتشفة ديناميكياً وحالات الجلسة منخفضة الخطر، ويسأل قبل كل تغيير ملف أو أمر آخر وبكل خطورة عالية أو حرجة؛ `edit` يسمح بتعديلات ملفات مساحة العمل تلقائياً (ما عدا الحسّاس الحرِج فيسأل) والباقي كـ`ask`؛ `guarded` (Autonomous) يتجاوز الأسئلة كلها إلا الأوامر الخطرة الموسومة من تحليل خطر الأمر نفسه، فيسأل عنها مرة لكل تنفيذ؛ `full` (yolo/Full access) يتجاوز الأسئلة كلياً بلا أي سؤال (عدا رفض `exit_plan_mode` خارج وضع الخطة، وهو رفض نصي لا سؤال)، ويُعرض تحذير مرة واحدة عند أول تفعيل.
 - `autoApproveHighRisk`: بسقوط فرع الخطر العالي في `build` فقط؛ لا يتجاوز فرع `needsApproval`/الأثر الجانبي بعده — كما في العينة.
 - التصنيف كله في `assess` و`capabilityOf` داخل `tools/permission.ts` (تحليل الخطر الديناميكي لكل أداة وأمر هو ما يقابل capability metadata في العينة). لا حارس مسار أو أمر أو نوع ملف في أي أداة أخرى.
+- تجاوز لكل جلسة: `sessions.setPermissionMode` يكتب `permissionModeOverride` الجلسة (`null` تعني العام) ويحفظه معها ويبث حدث `permission_mode`؛ تغيير العام من الإعدادات يمسح التجاوزات الحية. الحلقة تقرأ الوضع الفعلي من التجاوز ثم العام، والبوابة واحدة في الحالتين.
 - التطبيق يعمل بصلاحيات المستخدم (`asInvoker`) ولا يطلب رفعاً عند الإقلاع.
 
 ---
@@ -213,6 +247,8 @@ npm run dist         # مثبّت .exe في release/
 | القرار | السبب |
 |---|---|
 | `contextIsolation` و`sandbox` مع `nodeIntegration: false` | الواجهة لا تصل إلى Node إلا عبر الجسر. |
+| صفحات المعاينة بلا جسر `nt` | عرض المعاينة `WebContentsView` بلا `preload` إطلاقاً، والجسر يُعرض لصفحات التطبيق فقط — أي صفحة مُعاينة لا تصل إلى IPC التطبيق. |
+| كتابات الورش صريحة النتيجة | `montage:writeTimeline/writeFrames` و`game:writeScene` تعيد `{ok, …}` صادقاً، والإطارات المرفوضة تُحسب في `skipped` بدل نجاح صامت. |
 | `force-ui-direction=ltr` عند الإقلاع | على ويندوز العربي تنعكس إحداثيات النوافذ الابنة فتنقلب المعاينة. |
 | إطار مرسوم (`frame: false`) | هوية بصرية واحدة بلا أزرار ويندوز. |
 | تجميع الدلتا كل 40ms | بثّ الرموز مفرداً يُغرق الواجهة، والتجميع يحفظ الترتيب. |
@@ -222,6 +258,7 @@ npm run dist         # مثبّت .exe في release/
 | خمسة أوضاع صلاحيات | بنمط العينة من الخطة إلى الوصول الكامل غير المسؤول؛ الافتراضي متوازن والكامل لمن يريد حرية النموذج كاملة. |
 | الرفض يُعاد نص نتيجة | النموذج يبدّل خطته دون كسر تسلسل الأدوات. |
 | الذيل الثابت (`# USER BRIEFING` أخيراً) | بقاء بادئة الـ prompt ثابتة يحافظ على التخزين المؤقت. |
+| مجموعات أدوات مؤجلة (`toolGroups.ts`) | مخطط كل الأدوات كان ~24K توكن في كل طلب؛ الأساسية تُرسل دائماً والمتخصصة تنضم بالمهارة أو الاستخدام أو `load_tools`، وأي أداة تبقى قابلة للتشغيل باسمها (لا حجب). |
 | `batch` في سطح المكتب يلتقط لقطة نهائية | كل خطوة بلقطة تضاعف الزمن بلا فائدة للنموذج. |
 
 ---
@@ -229,7 +266,7 @@ npm run dist         # مثبّت .exe في release/
 ## 10. تعريف «تم»
 
 - [ ] `npm run typecheck` بلا أخطاء.
-- [ ] `npm test` كلها خضراء.
+- [ ] `npm test` كلها خضراء، و`npm run test:all` قبل التسليم.
 - [ ] `npm run build` ينجح.
 - [ ] لا تعليق في `src/`، ولا ملف أو كود أو استيراد أو تصدير ميت.
 - [ ] لا بيانات جهاز أو مستخدم أو مفاتيح في الكود أو الوثائق.

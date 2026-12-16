@@ -43,12 +43,18 @@ export function normalizeMemory(raw: unknown, now = Date.now()): AgentMemory | n
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Partial<AgentMemory>
   const m = createAgentMemory(String(r.goal ?? ''), now)
-  if (Array.isArray(r.files)) m.files = r.files.filter((f) => f && typeof f.path === 'string').slice(-MEMORY_FILES_CAP)
+  if (Array.isArray(r.files)) {
+    const actions: AgentFileMemo['action'][] = ['write', 'edit', 'move', 'delete']
+    m.files = r.files
+      .filter((f) => f && typeof f.path === 'string' && f.path.trim())
+      .slice(-MEMORY_FILES_CAP)
+      .map((f) => ({ path: f.path.trim().slice(0, 300), action: actions.includes(f.action) ? f.action : 'edit', step: Number(f.step) || 0 }))
+  }
   if (Array.isArray(r.previousGoals)) m.previousGoals = r.previousGoals.map((g) => clip(g, 300)).filter(Boolean).slice(-PREVIOUS_GOALS_CAP)
   if (Array.isArray(r.actions)) {
     m.actions = r.actions
       .filter((a) => a && typeof a.label === 'string')
-      .map((a) => ({ step: Number(a.step) || 0, label: clip(a.label, 120), result: clip(a.result, 140), ok: a.ok !== false }))
+      .map((a) => ({ step: Number(a.step) || 0, label: clip(a.label, 120), result: clip(a.result, 300), ok: a.ok !== false }))
       .slice(-ACTIONS_CAP)
   }
   m.updatedAt = Number(r.updatedAt) || now
@@ -66,7 +72,7 @@ export function setAgentGoal(mem: AgentMemory, goal: string, now = Date.now()): 
 }
 
 export function recordAgentFile(mem: AgentMemory, path: string, action: 'write' | 'edit' | 'move' | 'delete', step: number, now = Date.now()): void {
-  const p = String(path ?? '').trim()
+  const p = String(path ?? '').trim().slice(0, 300)
   if (!p) return
   const idx = mem.files.findIndex((f) => f.path.toLowerCase() === p.toLowerCase())
   if (idx >= 0) {
@@ -98,7 +104,7 @@ export function agentMemorySection(mem: AgentMemory): string {
 export function recordAction(mem: AgentMemory, step: number, label: string, result: string, ok = true, now = Date.now()): void {
   const l = clip(label, 120)
   if (!l) return
-  mem.actions.push({ step, label: l, result: clip(result, 140), ok })
+  mem.actions.push({ step, label: l, result: clip(result, 300), ok })
   if (mem.actions.length > ACTIONS_CAP) mem.actions.splice(0, mem.actions.length - ACTIONS_CAP)
   mem.updatedAt = now
 }
@@ -162,7 +168,7 @@ export function normalizeStore(raw: unknown): LongTermStore {
       .slice(-JOURNAL_CAP)
   }
   if (r.apps && typeof r.apps === 'object') {
-    for (const [k, v] of Object.entries(r.apps)) if (k && typeof v === 'string' && v) s.apps[k] = v
+    for (const [k, v] of Object.entries(r.apps).slice(-APPS_CAP)) if (k && typeof v === 'string' && v) s.apps[k] = v.slice(0, 500)
   }
   return s
 }
@@ -232,8 +238,9 @@ export function forgetNotes(store: LongTermStore, query: string): number {
   }
   const k = noteKey(q)
   if (k.length < 2) return 0
-  const hit = store.notes.filter((n) => noteKey(n.text).includes(k))
-  if (!hit.length) return 0
+  const exact = store.notes.filter((n) => noteKey(n.text) === k)
+  const hit = exact.length ? exact : store.notes.filter((n) => noteKey(n.text).includes(k))
+  if (!hit.length || (!exact.length && hit.length > 5)) return 0
   const gone = new Set(hit.map((n) => n.id))
   store.notes = store.notes.filter((n) => !gone.has(n.id))
   return hit.length
@@ -264,7 +271,7 @@ export function addJournal(store: LongTermStore, goal: string, result: string, f
 
 export function setApp(store: LongTermStore, name: string, target: string): void {
   const k = String(name ?? '').trim().toLowerCase()
-  const t = String(target ?? '').trim()
+  const t = String(target ?? '').trim().slice(0, 500)
   if (!k || !t || k.length > 60) return
   if (k in store.apps) delete store.apps[k]
   store.apps[k] = t

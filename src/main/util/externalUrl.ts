@@ -10,6 +10,7 @@ export function externalUrlVerdict(raw: string): ExternalUrlVerdict {
     return { ok: false, reason: 'رابط غير صالح' }
   }
   const { protocol } = parsed
+  if (parsed.username || parsed.password) return { ok: false, reason: 'روابط ببيانات اعتماد مضمّنة مرفوضة' }
   if (protocol === 'https:' || protocol === 'http:' || MS_PROTOCOL.test(protocol)) return { ok: true, url: parsed.href }
   return { ok: false, reason: `بروتوكول غير مسموح (${protocol})` }
 }

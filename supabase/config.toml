@@ -4,19 +4,19 @@ project_id = "nt-studio"
 verify_jwt = false
 
 [functions.billing-wallet]
-verify_jwt = false
+verify_jwt = true
 
 [functions.gumroad-webhook]
 verify_jwt = false
 
 [functions.license-activate]
-verify_jwt = false
+verify_jwt = true
 
 [functions.nt-chat]
-verify_jwt = false
+verify_jwt = true
 
 [functions.account-bridge]
 verify_jwt = false
 
 [functions.account-delete]
-verify_jwt = false
+verify_jwt = true

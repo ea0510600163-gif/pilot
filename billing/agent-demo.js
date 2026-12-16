@@ -12,9 +12,9 @@ const STEPS = {
     { kind: 'think', glyph: '◇', text: 'أقرأ الطلب وأفحص بنية المشروع', meta: 'thinking' },
     { kind: 'file', glyph: '▤', text: 'src/renderer/app.tsx', meta: 'read' },
     { kind: 'cmd', glyph: '$', text: 'npm test', meta: 'run', typed: true },
-    { kind: 'ok', glyph: '✓', text: '118 اختبارًا نجحت', meta: 'done' },
+    { kind: 'ok', glyph: '✓', text: 'نجحت كل الاختبارات', meta: 'done' },
     { kind: 'cmd', glyph: '$', text: 'npm run build', meta: 'run', typed: true },
-    { kind: 'ok', glyph: '✓', text: 'البناء اكتمل في 12.4s', meta: 'done' },
+    { kind: 'ok', glyph: '✓', text: 'اكتمل البناء', meta: 'done' },
     { kind: 'file', glyph: '✎', text: 'billing/styles.css', meta: 'edit' },
     { kind: 'ok', glyph: '✓', text: 'حُفظ الملف وفُتحت المعاينة', meta: 'preview' }
   ],
@@ -22,17 +22,17 @@ const STEPS = {
     { kind: 'think', glyph: '◇', text: 'Reading the request and scanning the project', meta: 'thinking' },
     { kind: 'file', glyph: '▤', text: 'src/renderer/app.tsx', meta: 'read' },
     { kind: 'cmd', glyph: '$', text: 'npm test', meta: 'run', typed: true },
-    { kind: 'ok', glyph: '✓', text: '118 tests passed', meta: 'done' },
+    { kind: 'ok', glyph: '✓', text: 'All tests passed', meta: 'done' },
     { kind: 'cmd', glyph: '$', text: 'npm run build', meta: 'run', typed: true },
-    { kind: 'ok', glyph: '✓', text: 'Build finished in 12.4s', meta: 'done' },
+    { kind: 'ok', glyph: '✓', text: 'Build complete', meta: 'done' },
     { kind: 'file', glyph: '✎', text: 'billing/styles.css', meta: 'edit' },
     { kind: 'ok', glyph: '✓', text: 'File saved, preview opened', meta: 'preview' }
   ]
 }
 
 const LABELS = {
-  ar: { ready: 'جاهز', working: 'يعمل الآن…', done: 'اكتملت المهمة', live: 'live' },
-  en: { ready: 'Ready', working: 'Working…', done: 'Task complete', live: 'live' }
+  ar: { ready: 'جاهز', working: 'يعمل الآن…', done: 'اكتملت المهمة' },
+  en: { ready: 'Ready', working: 'Working…', done: 'Task complete' }
 }
 
 let run = 0

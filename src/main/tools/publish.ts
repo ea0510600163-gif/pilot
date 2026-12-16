@@ -1,6 +1,6 @@
 import { resolve } from 'path'
 import { pollToken, publishSite, requestDeviceCode, saveToken, savedToken } from '../publish/github'
-import { listSiteFiles } from '../publish/pages'
+import { listSiteFiles, validateRepoName } from '../publish/pages'
 import { Tool, fail, ok, schema } from './types'
 
 export const publishTools: Tool[] = [
@@ -17,18 +17,26 @@ export const publishTools: Tool[] = [
     ),
     async run(i, ctx) {
       try {
+        try {
+          validateRepoName(String(i.repo))
+        } catch (e) {
+          return fail((e as Error).message)
+        }
         const files = listSiteFiles(resolve(ctx.project()?.dir ?? ctx.cwd(), String(i.dir)))
         let token = savedToken()
         if (!token) {
           const dev = await requestDeviceCode()
-          await ctx.ask(`افتح ${dev.verification_uri} وأدخل الرمز ${dev.user_code} ثم اكتب "تم".`)
+          await ctx.ask({ questions: [{ id: 'q1', question: `افتح ${dev.verification_uri} وأدخل الرمز ${dev.user_code} ثم اكتب "تم".` }] })
           token = await pollToken(dev, ctx.signal)
           saveToken(token)
         }
-        const url = await publishSite(token, files, String(i.repo))
+        const url = await publishSite(token, files, String(i.repo), ctx.signal)
         return ok(`تم النشر: ${url}\nالرابط دائم ويعمل بلا سيرفر محلي.\nقد يحتاج الموقع بضع دقائق ليظهر بعد بناء GitHub Pages.`)
       } catch (e) {
-        return fail(`تعذر النشر: ${(e as Error).message}`)
+        const msg = (e as Error).message
+        if (ctx.signal.aborted && (e as Error).name === 'AbortError')
+          return fail('أُلغي النشر أثناء الرفع إلى GitHub — تحقق من المستودع قبل إعادة النشر، فقد تكون ملفات رُفعت جزئياً.')
+        return fail(`تعذر النشر: ${msg}`)
       }
     }
   }

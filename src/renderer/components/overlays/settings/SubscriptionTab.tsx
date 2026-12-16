@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
-import { ChevronDown, ExternalLink, KeyRound, LoaderCircle, RefreshCw, Wallet } from 'lucide-react'
-import type { AccountState, AccountWallet, AccountWalletEvent } from '@shared/ipc'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChevronDown, ExternalLink, History, KeyRound, LoaderCircle, RefreshCw, Wallet } from 'lucide-react'
+import type { AccountActivityEntry, AccountState, AccountWallet, AccountWalletEvent } from '@shared/ipc'
 import { useLang, L } from '@/lib/i18n'
 import { SectionCard } from '@/components/settingsShared'
 import { confirmAction } from '@/components/ConfirmDialog'
@@ -15,6 +15,20 @@ export default function SubscriptionTab() {
   const [licenseBusy, setLicenseBusy] = useState(false)
   const [licenseNotice, setLicenseNotice] = useState('')
   const [licenseFailure, setLicenseFailure] = useState(false)
+  const [activity, setActivity] = useState<AccountActivityEntry[] | null>(null)
+  const [activityFailed, setActivityFailed] = useState(false)
+  const activityGen = useRef(0)
+  const loadActivity = useCallback(async () => {
+    const mine = ++activityGen.current
+    try {
+      const rows = await window.nt.account.activity()
+      if (mine !== activityGen.current) return
+      setActivity(rows)
+      setActivityFailed(false)
+    } catch {
+      if (mine === activityGen.current) setActivityFailed(true)
+    }
+  }, [])
   const planLabel = (id: string): string =>
     id === 'free' ? L(lang, 'مجاني', 'Free') : ({ starter: 'Starter', plus: 'Plus', pro: 'Pro' } as Record<string, string>)[id] ?? id
   const statusLabels: Record<string, string> = {
@@ -26,33 +40,76 @@ export default function SubscriptionTab() {
     refunded: L(lang, 'مسترد', 'Refunded'),
     disputed: L(lang, 'قيد النزاع', 'Disputed')
   }
-  const refresh = async () => {
-    setBusy(true)
-    setError(false)
-    try {
-      const current = await window.nt.account.state()
-      setAccount(current)
-      setWallet(current.authenticated ? await window.nt.account.wallet() : null)
-      if (current.error) setError(true)
-    } catch {
-      setWallet(null)
-      setError(true)
-    } finally { setBusy(false) }
-  }
+  const inflightRef = useRef<Promise<void> | null>(null)
+  const genRef = useRef(0)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refresh = useCallback((force = false): Promise<void> => {
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
+    if (inflightRef.current && !force) return inflightRef.current
+    const myGen = ++genRef.current
+    let run!: Promise<void>
+    run = (async () => {
+      setBusy(true)
+      setError(false)
+      try {
+        const current = await window.nt.account.state()
+        if (myGen !== genRef.current) return
+        setAccount(current)
+        setWallet(current.authenticated ? await window.nt.account.wallet() : null)
+        if (myGen !== genRef.current) return
+        if (current.authenticated) void loadActivity()
+        else setActivity(null)
+        if (current.error) setError(true)
+      } catch {
+        if (myGen === genRef.current) {
+          setWallet(null)
+          setError(true)
+        }
+      } finally {
+        if (inflightRef.current === run) inflightRef.current = null
+        if (myGen === genRef.current) setBusy(false)
+      }
+    })()
+    inflightRef.current = run
+    return run
+  }, [loadActivity])
+  const schedule = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => { timerRef.current = null; void refresh() }, 300)
+  }, [refresh])
   useEffect(() => {
     void refresh()
-    const offAccount = window.nt.on<AccountState>('account:changed', () => { void refresh() })
+    const offAccount = window.nt.on<AccountState>('account:changed', () => { schedule() })
     const offWallet = window.nt.on<AccountWalletEvent>('account:wallet-changed', (event) => {
+      if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
+      genRef.current++
+      inflightRef.current = null
       setWallet(event.wallet)
       setError(!!event.error)
       setBusy(false)
+      if (event.wallet) void loadActivity()
     })
-    window.addEventListener('focus', refresh)
-    return () => { offAccount(); offWallet(); window.removeEventListener('focus', refresh) }
-  }, [])
+    const onVis = () => { if (document.visibilityState === 'visible') schedule() }
+    window.addEventListener('focus', schedule)
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      genRef.current++
+      if (timerRef.current) clearTimeout(timerRef.current)
+      offAccount()
+      offWallet()
+      window.removeEventListener('focus', schedule)
+      document.removeEventListener('visibilitychange', onVis)
+    }
+  }, [refresh, schedule, loadActivity])
   const signOut = async () => {
     setBusy(true)
-    try { await window.nt.account.signOut() } catch { setError(true) } finally { setBusy(false) }
+    try {
+      await window.nt.account.signOut()
+      setWallet(null)
+      setLicenseKey('')
+      setLicenseNotice('')
+      await refresh(true)
+    } catch { setError(true) } finally { setBusy(false) }
   }
   const eraseAccount = async () => {
     const ok = await confirmAction({
@@ -63,7 +120,13 @@ export default function SubscriptionTab() {
     })
     if (!ok) return
     setBusy(true)
-    try { await window.nt.account.deleteAccount() } catch { setError(true) } finally { setBusy(false) }
+    try {
+      await window.nt.account.deleteAccount()
+      setWallet(null)
+      setLicenseKey('')
+      setLicenseNotice('')
+      await refresh(true)
+    } catch { setError(true) } finally { setBusy(false) }
   }
   const activateLicense = async () => {
     const key = licenseKey.trim()
@@ -77,7 +140,7 @@ export default function SubscriptionTab() {
       setLicenseNotice(result.status === 'stale'
         ? L(lang, 'تم التحقق؛ الدفعة كانت مسجلة مسبقًا.', 'Verified; this payment was already recorded.')
         : L(lang, `تم تفعيل الدفعة وإضافة ${result.delta ?? 0} كريدت.`, `Payment activated; ${result.delta ?? 0} credits added.`))
-      await refresh()
+      await refresh(true)
     } catch (e) {
       const code = e instanceof Error ? e.message : ''
       const message = code.includes('license_not_matched')
@@ -91,6 +154,15 @@ export default function SubscriptionTab() {
       setLicenseNotice(message)
     } finally { setLicenseBusy(false) }
   }
+  const planName = (id: string | null) => (id ? planLabel(id) : '')
+  const activityLabel = (entry: AccountActivityEntry): string => {
+    if (entry.reason === 'usage') return entry.model ? L(lang, `استخدام · ${entry.model}`, `Usage · ${entry.model}`) : L(lang, 'استخدام', 'Usage')
+    if (entry.reason === 'gumroad_payment') return entry.delta >= 0 ? L(lang, `دفعة اشتراك ${planName(entry.plan)}`, `${planName(entry.plan)} subscription payment`).trim() : L(lang, `استرداد ${planName(entry.plan)}`, `${planName(entry.plan)} refund`).trim()
+    if (entry.reason === 'signup_bonus') return L(lang, 'رصيد الترحيب', 'Welcome credits')
+    return L(lang, 'تعديل على الرصيد', 'Balance adjustment')
+  }
+  const when = new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { dateStyle: 'medium', timeStyle: 'short' })
+  const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toLocaleString()}`
   return (
     <div className="set-stack">
       <SectionCard icon={Wallet} title={L(lang, 'الحساب والاشتراك', 'Account and subscription')} desc={account?.email ?? L(lang, 'تعذّر قراءة الحساب', 'Account unavailable')}>
@@ -132,7 +204,7 @@ export default function SubscriptionTab() {
           </div>
         </details>}
         <div className="flex flex-wrap gap-2 mt-4">
-          <button className="btn btn-brass" disabled={busy} onClick={() => void refresh()}><RefreshCw size={14} className={busy ? 'spin' : undefined} /> {L(lang, 'تحديث', 'Refresh')}</button>
+          <button className="btn btn-brass" disabled={busy} onClick={() => void refresh(true)}><RefreshCw size={14} className={busy ? 'spin' : undefined} /> {L(lang, 'تحديث', 'Refresh')}</button>
           <button className="btn" disabled={busy} onClick={() => { setBusy(true); void window.nt.account.openCheckout(null).catch(() => setError(true)).finally(() => setBusy(false)) }}><ExternalLink size={14} /> {L(lang, 'عرض الباقات', 'View plans')}</button>
           <button className="btn" disabled={busy} onClick={() => void signOut()}>{L(lang, 'تسجيل الخروج', 'Sign out')}</button>
         </div>
@@ -141,6 +213,25 @@ export default function SubscriptionTab() {
           <button className="btn btn-danger mt-2" disabled={busy} onClick={() => void eraseAccount()}>{L(lang, 'حذف الحساب نهائياً', 'Delete account permanently')}</button>
         </div>}
       </SectionCard>
+      {account?.authenticated && !wallet?.lifetime_access && <SectionCard icon={History} title={L(lang, 'سجل الكريدت', 'Credit activity')} desc={L(lang, 'آخر الإضافات والاستهلاك على حسابك، مع الرصيد بعد كل حركة.', 'Recent additions and usage on your account, with the balance after each entry.')}>
+        {activity === null && !activityFailed && <p role="status" className="set-hint flex items-center gap-2"><LoaderCircle size={14} className="spin" />{L(lang, 'جارٍ تحميل السجل…', 'Loading activity…')}</p>}
+        {activityFailed && <p role="alert" className="set-hint text-coral">{L(lang, 'تعذّر تحميل سجل الكريدت؛ اضغط «تحديث» للمحاولة مجددًا.', 'Could not load credit activity; press Refresh to try again.')}</p>}
+        {activity?.length === 0 && <p className="set-hint">{L(lang, 'لا توجد حركات بعد. ستظهر هنا الدفعات ورصيد الترحيب واستهلاك كل طلب.', 'No activity yet. Payments, welcome credits and per-request usage will appear here.')}</p>}
+        {!!activity?.length && <ul className="sub-activity">
+          {activity.map((entry) => (
+            <li key={entry.id} className="sub-activity-row">
+              <span className="min-w-0">
+                <span className="sub-activity-label" dir="auto">{activityLabel(entry)}</span>
+                <span className="sub-activity-meta">{when.format(new Date(entry.at))}</span>
+              </span>
+              <span className="sub-activity-amounts">
+                <strong dir="ltr" data-tone={entry.delta > 0 ? 'gain' : 'spend'}>{signed(entry.delta)}</strong>
+                <span className="sub-activity-meta" dir="ltr">{L(lang, 'الرصيد', 'Balance')} {entry.balance.toLocaleString()}</span>
+              </span>
+            </li>
+          ))}
+        </ul>}
+      </SectionCard>}
     </div>
   )
 }

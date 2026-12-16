@@ -6,8 +6,8 @@ import type { ApiStyle, ModelInfo } from '../../shared/types'
 import { anthropicBlocks, newAnthropicState, reduceAnthropic } from './anthropicParse'
 import { devPatches } from './modelDev'
 import { opencodeHeaders } from './opencode/headers'
-import { responses } from './responses'
-import { parseArgs, postSse } from './transport'
+import { assignHeadersLast, CREDENTIAL_HEADERS, responses, stripHeaders } from './responses'
+import { parseArgs, postSse, readSome } from './transport'
 import { truncationVerdict } from './truncation'
 import {
   type Block,
@@ -17,7 +17,8 @@ import {
   type LlmRequest,
   type LlmResult,
   type LlmUsage,
-  type Msg
+  type Msg,
+  opaqueReasoning
 } from './types'
 import { encodeMessagesXml, parseXmlCalls, xmlToolsPrompt } from './xmlTools'
 
@@ -100,8 +101,6 @@ function xmlStreamFilter(out: (s: string) => void) {
   const TAG = '<tool_call>'
   let buf = ''
   let seenCall = false
-  let callIdx = -1
-  let emitted = 0
   return {
     push(d: string) {
       buf += d
@@ -109,11 +108,8 @@ function xmlStreamFilter(out: (s: string) => void) {
       const i = buf.indexOf('<tool_call')
       if (i >= 0) {
         seenCall = true
-        callIdx = i
-        if (i > emitted) {
-          out(buf.slice(emitted, i))
-          emitted = i
-        }
+        if (i > 0) out(buf.slice(0, i))
+        buf = buf.slice(i)
         return
       }
       let hold = 0
@@ -123,15 +119,17 @@ function xmlStreamFilter(out: (s: string) => void) {
           break
         }
       }
-      const emit = buf.slice(emitted, buf.length - hold)
-      if (emit) out(emit)
-      emitted = buf.length - hold
+      const emitEnd = buf.length - hold
+      if (emitEnd > 0) {
+        out(buf.slice(0, emitEnd))
+        buf = buf.slice(emitEnd)
+      }
     },
     end() {
       if (!seenCall) {
-        if (emitted < buf.length) out(buf.slice(emitted))
+        if (buf) out(buf)
       } else {
-        const trailing = parseXmlCalls(buf.slice(callIdx)).text
+        const trailing = parseXmlCalls(buf).text
         if (trailing) out(trailing)
       }
       buf = ''
@@ -143,12 +141,16 @@ function imagePart(im: ImageData) {
   return { type: 'image_url', image_url: { url: `data:${im.mediaType};base64,${im.data}` } }
 }
 
+function validImage(im: ImageData): boolean {
+  return typeof im?.data === 'string' && im.data.length > 0 && typeof im?.mediaType === 'string' && /^image\/[\w.+-]+$/i.test(im.mediaType)
+}
+
 export function toOpenAi(system: string, msgs: Msg[], vision: boolean): any[] {
   const out: any[] = [{ role: 'system', content: system }]
   for (const m of msgs) {
     if (m.role === 'assistant') {
       const text = m.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
-      const reasoning = m.content.map((b) => (b.type === 'thinking' ? b.text : '')).join('')
+      const reasoning = m.content.map((b) => (b.type === 'thinking' ? b.text || b.opaque || '' : '')).join('')
       const calls = m.content.filter((b): b is Extract<Block, { type: 'tool_use' }> => b.type === 'tool_use')
       if (!text && !calls.length) continue
       const msg: any = { role: 'assistant', content: text || (calls.length ? null : '') }
@@ -161,13 +163,21 @@ export function toOpenAi(system: string, msgs: Msg[], vision: boolean): any[] {
     }
     const parts: any[] = []
     const imgs: any[] = []
+    let droppedImage = false
     for (const b of m.content) {
       if (b.type === 'tool_result') {
         out.push({ role: 'tool', tool_call_id: b.tool_use_id, content: b.content || '(لا مخرجات)' })
-        if (vision) for (const im of b.images ?? []) imgs.push(imagePart(im))
+        for (const im of b.images ?? []) {
+          if (vision && validImage(im)) imgs.push(imagePart(im))
+          else droppedImage = true
+        }
       } else if (b.type === 'text') parts.push({ type: 'text', text: b.text })
-      else if (b.type === 'image' && vision) imgs.push(imagePart(b))
+      else if (b.type === 'image') {
+        if (vision && validImage(b)) imgs.push(imagePart(b))
+        else droppedImage = true
+      }
     }
+    if (droppedImage) parts.push({ type: 'text', text: '(صورة مرفقة لا يمكن إرسالها لهذا النموذج)' })
     if (imgs.length && !parts.length) parts.push({ type: 'text', text: '(صورة مرفقة من نتيجة الأداة)' })
     const all = [...parts, ...imgs]
     if (all.length) out.push({ role: 'user', content: all.length === 1 && all[0].type === 'text' ? all[0].text : all })
@@ -181,15 +191,16 @@ async function openai(req: LlmRequest, onText: (s: string) => void, onThinking: 
   const credentials = isMadarEndpoint(provider.baseUrl)
     ? await import('../account').then(({ accountMadarHeaders }) => accountMadarHeaders())
     : authHeaders('openai', provider.baseUrl, provider.apiKey)
-  const headers: Record<string, string> = {
-    ...credentials,
-    ...opencodeHeaders(provider.opencode, req.sessionId),
-    ...provider.headers
-  }
+  const headers: Record<string, string> = { ...provider.headers }
+  stripHeaders(headers, CREDENTIAL_HEADERS)
+  assignHeadersLast(headers, opencodeHeaders(provider.opencode, req.sessionId))
+  assignHeadersLast(headers, credentials)
+  let budget = req.maxTokens
   const build = (useCompletion: boolean, includeUsage: boolean) => {
     const body: any = { model: model.id, messages: toOpenAi(req.system, req.messages, vision), stream: true }
-    body[useCompletion ? 'max_completion_tokens' : 'max_tokens'] = req.maxTokens
+    body[useCompletion ? 'max_completion_tokens' : 'max_tokens'] = budget
     if (includeUsage) body.stream_options = { include_usage: true }
+    if (model.effort) body.reasoning_effort = model.effort
     if (native)
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } }))
     return body
@@ -201,13 +212,19 @@ async function openai(req: LlmRequest, onText: (s: string) => void, onThinking: 
     try {
       return await runOpenai(url, headers, build(useCompletion, includeUsage), req.signal, onText, onThinking, onToolStart, req.idleMs, req.connectMs)
     } catch (e) {
-      if (pass === 0 && !useCompletion && e instanceof LlmError && e.status === 400 && /max_completion_tokens/.test(e.message)) {
-        useCompletion = true
-        completionTokenProviders.add(completionKey)
+      if (pass === 0 && e instanceof LlmError && e.status === 400 && /max_completion_tokens/.test(e.message)) {
+        useCompletion = !useCompletion
+        if (useCompletion) completionTokenProviders.add(completionKey)
+        else completionTokenProviders.delete(completionKey)
         continue
       }
       if (includeUsage && e instanceof LlmError && e.status === 400 && /stream_options|include_usage/.test(e.message)) {
         includeUsage = false
+        continue
+      }
+      const affordable = affordableTokens(e)
+      if (affordable !== null && affordable < budget) {
+        budget = affordable
         continue
       }
       throw e
@@ -215,9 +232,21 @@ async function openai(req: LlmRequest, onText: (s: string) => void, onThinking: 
   }
 }
 
+const MIN_AFFORDABLE_TOKENS = 2048
+
+function affordableTokens(e: unknown): number | null {
+  if (!(e instanceof LlmError) || e.status !== 402) return null
+  const m = /can only afford (\d+)/i.exec(e.message)
+  if (!m) return null
+  const n = Math.floor(Number(m[1]) * 0.95)
+  return n >= MIN_AFFORDABLE_TOKENS ? n : null
+}
+
 async function runOpenai(url: string, headers: Record<string, string>, body: unknown, signal: AbortSignal, onText: (s: string) => void, onThinking: (s: string) => void, onToolStart: (id: string, name: string) => void, idleMs?: number, connectMs?: number): Promise<LlmResult> {
   let text = ''
   let reasoning = ''
+  let reasoningShown = 0
+  let reasoningOpaque: boolean | null = null
   const calls = new Map<number, { id: string; name: string; args: string }>()
   let finish = ''
   let completed = false
@@ -229,15 +258,16 @@ async function runOpenai(url: string, headers: Record<string, string>, body: unk
     }
     let j: any
     try { j = JSON.parse(data) } catch { return }
+    if (!j || typeof j !== 'object') return
     if (j.error) {
       const msg = typeof j.error === 'string' ? j.error : (j.error.message ?? JSON.stringify(j.error))
       throw new LlmError(`خطأ من المزود: ${msg}`, undefined, /overload|rate|busy|timeout|temporar|unavailable/i.test(msg))
     }
     if (j.usage) {
-      usage.input = j.usage.prompt_tokens ?? usage.input
-      usage.output = j.usage.completion_tokens ?? usage.output
+      if (typeof j.usage.prompt_tokens === 'number' && Number.isFinite(j.usage.prompt_tokens)) usage.input = Math.max(0, j.usage.prompt_tokens)
+      if (typeof j.usage.completion_tokens === 'number' && Number.isFinite(j.usage.completion_tokens)) usage.output = Math.max(0, j.usage.completion_tokens)
       const cached = j.usage.prompt_tokens_details?.cached_tokens
-      if (typeof cached === 'number' && cached > 0) usage.cachedRead = Math.max(usage.cachedRead ?? 0, cached)
+      if (typeof cached === 'number' && Number.isFinite(cached) && cached > 0) usage.cachedRead = Math.max(usage.cachedRead ?? 0, cached)
     }
     const ch = j.choices?.[0]
     if (!ch) return
@@ -249,20 +279,27 @@ async function runOpenai(url: string, headers: Record<string, string>, body: unk
     const think = d.reasoning ?? d.reasoning_content
     if (typeof think === 'string' && think) {
       reasoning += think
-      onThinking(think)
+      if (reasoningOpaque === null) reasoningOpaque = opaqueReasoning(reasoning)
+      if (reasoningOpaque === false) {
+        onThinking(reasoning.slice(reasoningShown))
+        reasoningShown = reasoning.length
+      }
     }
-    for (const tc of d.tool_calls ?? []) {
-      const idx = tc.index ?? 0
+    for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
+      if (!tc || typeof tc !== 'object') continue
+      const idx = typeof tc.index === 'number' && Number.isFinite(tc.index) ? tc.index : 0
       const cur = calls.get(idx) ?? { id: '', name: '', args: '' }
       const wasNamed = !!cur.name
-      if (tc.id) cur.id = tc.id
-      const fn = tc.function ?? {}
-      if (fn.name) {
-        if (!cur.name) cur.name = fn.name
-        else if (fn.name.startsWith(cur.name)) cur.name = fn.name
-        else if (!cur.name.startsWith(fn.name)) cur.name += fn.name
+      if (typeof tc.id === 'string' && tc.id) cur.id = tc.id
+      const fn = tc.function && typeof tc.function === 'object' ? tc.function : {}
+      const fnName = typeof fn.name === 'string' ? fn.name : ''
+      if (fnName) {
+        if (!cur.name) cur.name = fnName
+        else if (fnName.startsWith(cur.name)) cur.name = fnName
+        else if (!cur.name.startsWith(fnName)) cur.name += fnName
       }
-      if (fn.arguments) cur.args += fn.arguments
+      if (typeof fn.arguments === 'string') cur.args += fn.arguments
+      else if (fn.arguments && typeof fn.arguments === 'object') cur.args += JSON.stringify(fn.arguments)
       calls.set(idx, cur)
       if (!wasNamed && cur.name && cur.id) onToolStart(cur.id, cur.name)
     }
@@ -292,7 +329,8 @@ async function runOpenai(url: string, headers: Record<string, string>, body: unk
   if (!completed) throw new LlmError('انقطع البث قبل اكتمال الرد', undefined, true)
   if (usage.cachedRead) usage.input = Math.max(0, usage.input - usage.cachedRead)
   const content: Block[] = []
-  if (reasoning.trim()) content.push({ type: 'thinking', text: reasoning })
+  if (reasoningOpaque) content.push({ type: 'thinking', text: '', opaque: reasoning })
+  else if (reasoning.trim()) content.push({ type: 'thinking', text: reasoning })
   if (text) content.push({ type: 'text', text })
   for (const [, c] of [...calls.entries()].sort((a, b) => a[0] - b[0])) {
     if (!c.name) {
@@ -308,7 +346,7 @@ async function runOpenai(url: string, headers: Record<string, string>, body: unk
   const truncated = truncationVerdict({
     finish,
     usageOutput: usage.output,
-    estimatedChars: text.length + reasoning.length,
+    estimatedChars: text.length + reasoning.length + [...calls.values()].reduce((n, c) => n + c.args.length, 0),
     maxTokens: bodyBudget?.max_completion_tokens ?? bodyBudget?.max_tokens ?? 0,
     toolArgs: brokenArgs
   })
@@ -331,12 +369,13 @@ export function toAnthropic(msgs: Msg[], vision: boolean): any[] {
         if (b.type === 'text') return b.text.trim() ? { type: 'text', text: b.text } : null
         if (b.type === 'tool_use') return { type: 'tool_use', id: b.id, name: b.name, input: b.input ?? {} }
         if (b.type === 'tool_result') {
-          const txt = b.content || '(لا مخرجات)'
-          const imgs = vision ? (b.images ?? []).map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.data } })) : []
+          const allImgs = b.images ?? []
+          const imgs = vision ? allImgs.filter(validImage).map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.data } })) : []
+          const txt = (b.content || '(لا مخرجات)') + (allImgs.length > imgs.length ? '\n(صورة مرفقة لا يمكن إرسالها لهذا النموذج)' : '')
           return { type: 'tool_result', tool_use_id: b.tool_use_id, content: imgs.length ? [{ type: 'text', text: txt }, ...imgs] : txt, is_error: !!b.is_error }
         }
         if (b.type === 'thinking') return b.signature ? { type: 'thinking', thinking: b.text, signature: b.signature } : null
-        if (b.type === 'image') return vision ? { type: 'image', source: { type: 'base64', media_type: b.mediaType, data: b.data } } : null
+        if (b.type === 'image') return vision && validImage(b) ? { type: 'image', source: { type: 'base64', media_type: b.mediaType, data: b.data } } : { type: 'text', text: '(صورة مرفقة لا يمكن إرسالها لهذا النموذج)' }
         return null
       })
       .filter(Boolean) as any[]
@@ -359,8 +398,10 @@ export function toAnthropic(msgs: Msg[], vision: boolean): any[] {
 async function anthropic(req: LlmRequest, onText: (s: string) => void, onThinking: (s: string) => void, onToolStart: (id: string, name: string) => void, vision: boolean, native: boolean): Promise<LlmResult> {
   const { provider, model } = req.target
   const url = endpointUrl(provider.baseUrl, 'anthropic', 'messages', provider.barePath)
-  const headers: Record<string, string> = { 'anthropic-version': '2023-06-01', ...authHeaders('anthropic', provider.baseUrl, provider.apiKey) }
-  Object.assign(headers, opencodeHeaders(provider.opencode, req.sessionId), provider.headers)
+  const headers: Record<string, string> = { 'anthropic-version': '2023-06-01', ...provider.headers }
+  stripHeaders(headers, CREDENTIAL_HEADERS)
+  assignHeadersLast(headers, opencodeHeaders(provider.opencode, req.sessionId))
+  assignHeadersLast(headers, authHeaders('anthropic', provider.baseUrl, provider.apiKey))
   const body: any = { model: model.id, system: anthropicSystemWithCache(req.system), messages: toAnthropic(req.messages, vision), max_tokens: req.maxTokens, stream: true }
   if (native) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema }))
 
@@ -395,7 +436,11 @@ async function anthropic(req: LlmRequest, onText: (s: string) => void, onThinkin
   const content = anthropicBlocks(st)
   const hasCalls = content.some((b) => b.type === 'tool_use')
   const brokenArgs = content.some((b) => b.type === 'tool_use' && b.input?.__parse_error)
-  const textLen = content.reduce((n, b) => n + (b.type === 'text' ? (b as { text: string }).text.length : 0), 0)
+  const textLen = content.reduce((n, b) => {
+    if (b.type === 'text' || b.type === 'thinking') return n + b.text.length
+    if (b.type === 'tool_use') return n + JSON.stringify(b.input ?? {}).length
+    return n
+  }, 0)
   const truncated = truncationVerdict({ finish: st.stopReason ?? '', usageOutput: st.usage.output ?? 0, estimatedChars: textLen, maxTokens: req.maxTokens, toolArgs: brokenArgs })
   return { content, stop: truncated ? 'max_tokens' : hasCalls ? 'tool_use' : 'end', truncated, usage: st.usage }
 }
@@ -403,15 +448,18 @@ async function anthropic(req: LlmRequest, onText: (s: string) => void, onThinkin
 export async function fetchModelList(baseUrl: string, apiKey: string, style: ApiStyle, extraHeaders?: Record<string, string>, bare = false): Promise<ModelInfo[]> {
   if (isAzureOpenAi(baseUrl))
     throw new Error('Azure OpenAI لا يعرض /models عبر واجهة الاستدلال؛ أضف أسماء النشر (deployment) يدويًا في حقل النموذج.')
-  const u = new URL(endpointUrl(baseUrl, style, 'models', bare))
+  const rawUrl = endpointUrl(baseUrl, style, 'models', bare)
+  if (!rawUrl) throw new Error('عنوان المزوّد فارغ')
+  const u = new URL(rawUrl)
   if (style === 'anthropic') u.searchParams.set('limit', '100')
   const url = u.toString()
   const headers: Record<string, string> = {
     'user-agent': 'NT-Studio/1.0',
     ...(style === 'anthropic' ? { 'anthropic-version': '2023-06-01' } : {}),
-    ...authHeaders(style, baseUrl, apiKey),
     ...extraHeaders
   }
+  stripHeaders(headers, CREDENTIAL_HEADERS)
+  assignHeadersLast(headers, authHeaders(style, baseUrl, apiKey))
   let res: Response
   try {
     res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) })
@@ -421,8 +469,10 @@ export async function fetchModelList(baseUrl: string, apiKey: string, style: Api
     throw new Error(`تعذّر جلب قائمة النماذج من ${host} خلال 15 ثانية: ${errMsg(e)}`)
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const j: any = await res.json()
-  const items: unknown[] = j.data ?? j.models ?? []
+  const listText = await readSome(res, 8_000_000)
+  let j: any
+  try { j = JSON.parse(listText) } catch { throw new Error('تعذّر قراءة قائمة النماذج (JSON غير صالح)') }
+  const items: unknown[] = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []
   const catalog = catalogFor(baseUrl)
   const patches = await devPatches(baseUrl)
   return items

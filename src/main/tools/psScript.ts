@@ -10,6 +10,7 @@ const isAsciiPath = (p: string): boolean => ASCII_PATH_RE.test(String(p ?? ''))
 
 export function needsScriptFile(command: string): boolean {
   const cmd = String(command ?? '')
+  if (cmd.length > 8000) return true
   if (/[\r\n]/.test(cmd)) return true
   if (NON_ASCII_RE.test(cmd)) return true
   if ((cmd.match(/"/g) ?? []).length >= 2) return true
@@ -32,8 +33,20 @@ export function scriptPrelude(): string {
   ].join('\n')
 }
 
+export function killTree(pid: number) {
+  if (!pid) return
+  try {
+    if (process.platform === 'win32') {
+      const tk = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      tk.on('error', () => {})
+      tk.unref()
+    } else process.kill(-pid, 'SIGKILL')
+  } catch {
+    try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+}
+
 interface PowerShellChoice {
-  ok: boolean
   file: string
   switches: string[]
 }
@@ -46,11 +59,9 @@ function resolveWindowsPowerShell(): PowerShellChoice {
     'C:\\Program Files\\PowerShell\\7-preview\\pwsh.exe'
   ]
   for (const p of candidates) {
-    try {
-      if (existsSync(p)) return { ok: true, file: p, switches: ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass'] }
-    } catch {}
+    if (existsSync(p)) return { file: p, switches: ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass'] }
   }
-  return { ok: true, file: 'powershell.exe', switches: ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass'] }
+  return { file: 'powershell.exe', switches: ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass'] }
 }
 
 function writableDir(dir: string): boolean {
@@ -87,16 +98,14 @@ export function buildShellPlan(command: string, opts: { platform?: NodeJS.Platfo
   if (platform !== 'win32') return { file: 'bash', args: ['-lc', cmd], usedScriptFile: false }
 
   const sh = resolveWindowsPowerShell()
-  if (!sh.ok) {
-    return { file: 'cmd.exe', args: ['/d', '/s', '/c', `chcp 65001>nul & ${cmd}`], usedScriptFile: false }
-  }
 
   const exitGuard = 'if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nif (-not $?) { exit 1 }'
   const body = `${scriptPrelude()}\n${cmd}\n${exitGuard}\n`
   if (needsScriptFile(cmd)) {
+    let scriptPath = ''
     try {
       const dir = pickAsciiTempDir(opts.tmpDir)
-      const scriptPath = join(dir, `nt-cmd-${process.pid}-${++scriptSeq}-${Date.now().toString(36)}.ps1`)
+      scriptPath = join(dir, `nt-cmd-${process.pid}-${++scriptSeq}-${Date.now().toString(36)}.ps1`)
       writeFileSync(scriptPath, '\uFEFF' + body, 'utf8')
       return {
         file: sh.file,
@@ -108,7 +117,12 @@ export function buildShellPlan(command: string, opts: { platform?: NodeJS.Platfo
           } catch {}
         }
       }
-    } catch {}
+    } catch (e) {
+      if (scriptPath) {
+        try { unlinkSync(scriptPath) } catch {}
+      }
+      throw new Error(`تعذّر إنشاء ملف السكربت المؤقت المطلوب لتشغيل الأمر بأمان: ${(e as Error).message}`)
+    }
   }
   return { file: sh.file, args: [...sh.switches, '-Command', body], usedScriptFile: false }
 }
@@ -133,13 +147,28 @@ interface SafeRunResult {
   usedScriptFile: boolean
 }
 
+const MAX_STREAM_BYTES = 4_000_000
+
 export function runShell(
   command: string,
   opts: { cwd?: string; timeoutMs?: number; env?: Record<string, string>; platform?: NodeJS.Platform } = {}
 ): Promise<SafeRunResult> {
-  const plan = buildShellPlan(command, { platform: opts.platform })
+  let plan: ShellPlan
+  try {
+    plan = buildShellPlan(command, { platform: opts.platform })
+  } catch (e) {
+    return Promise.resolve({ code: 1, stdout: '', stderr: (e as Error).message, usedScriptFile: true })
+  }
   return new Promise((resolve) => {
     const env = { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', ...(opts.env ?? {}) } as Record<string, string>
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let outBytes = 0
+    let errBytes = 0
+    let outTrunc = false
+    let errTrunc = false
+    const outText = () => decodeConsoleText(Buffer.concat(out)) + (outTrunc ? '\n[... output truncated at 4000000 bytes ...]' : '')
+    const errText = () => decodeConsoleText(Buffer.concat(err)) + (errTrunc ? '\n[... output truncated at 4000000 bytes ...]' : '')
     let child: ReturnType<typeof spawn> | null = null
     let settled = false
     const finish = (code: number, stdout: string, stderr: string) => {
@@ -155,20 +184,21 @@ export function runShell(
     } catch (e) {
       return finish(1, '', `تعذّر تشغيل الأوامر: ${(e as Error).message}`)
     }
-    const out: Buffer[] = []
-    const err: Buffer[] = []
-    child.stdout?.on('data', (d: Buffer) => out.push(d))
-    child.stderr?.on('data', (d: Buffer) => err.push(d))
-    child.on('error', (e) => finish(1, Buffer.concat(out).toString('utf8'), `تعذّر تشغيل الأوامر: ${e.message}`))
-    child.on('close', (code: number | null) =>
-      finish(code ?? 1, decodeConsoleText(Buffer.concat(out)), decodeConsoleText(Buffer.concat(err)))
-    )
+    const cap = (list: Buffer[], d: Buffer, get: () => number, set: (n: number) => void, mark: () => void) => {
+      const room = MAX_STREAM_BYTES - get()
+      if (room <= 0) { mark(); return }
+      if (d.length <= room) { list.push(d); set(get() + d.length) }
+      else { list.push(d.subarray(0, room)); set(MAX_STREAM_BYTES); mark() }
+    }
+    child.stdout?.on('data', (d: Buffer) => cap(out, d, () => outBytes, (n) => { outBytes = n }, () => { outTrunc = true }))
+    child.stderr?.on('data', (d: Buffer) => cap(err, d, () => errBytes, (n) => { errBytes = n }, () => { errTrunc = true }))
+    child.on('error', (e) => finish(1, outText(), `تعذّر تشغيل الأوامر: ${e.message}`))
+    child.on('close', (code: number | null) => finish(code ?? 1, outText(), errText()))
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       timer = setTimeout(() => {
-        try {
-          child?.kill()
-        } catch {}
-        finish(124, decodeConsoleText(Buffer.concat(out)), `انتهت المهلة (${opts.timeoutMs}ms) — أُوقف الأمر.`)
+        if (child?.pid) killTree(child.pid)
+        else { try { child?.kill() } catch {} }
+        finish(124, outText(), `انتهت المهلة (${opts.timeoutMs}ms) — أُوقف الأمر.`)
       }, opts.timeoutMs)
     }
   })

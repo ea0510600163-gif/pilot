@@ -1,7 +1,6 @@
 import electron, { BrowserWindow, WebContentsView } from 'electron'
 import { request as httpRequest } from 'http'
 import { request as httpsRequest } from 'https'
-import { join } from 'path'
 import type { Bounds, DeviceKind, PreviewState } from '@shared/types'
 import { getSession } from '../agent/session'
 import { send } from '../bus'
@@ -12,6 +11,7 @@ import { abortError, sleep } from '../util/index'
 import { openExternalUrl } from '../util/openExternal'
 
 interface ConsoleEntry {
+  seq: number
   level: 'log' | 'info' | 'warn' | 'error' | 'debug'
   text: string
   source: string
@@ -25,6 +25,30 @@ const SETTLE_MAX_MS = 4000
 
 const KEYMAP: Record<string, string> = {
   ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Esc: 'Escape', Return: 'Enter', ' ': 'Space', Space: 'Space'
+}
+
+const NAV_SCHEMES = new Set(['http:', 'https:', 'file:', 'about:', 'blob:', 'data:'])
+
+function navAllowed(url: string, allowFile: boolean): boolean {
+  try {
+    const u = new URL(url)
+    if (u.protocol === 'file:') {
+      if (!allowFile) return false
+      const p = u.pathname.replace(/\\/g, '/').toLowerCase()
+      return !p.endsWith('/renderer/index.html') && !p.endsWith('/renderer/hud.html')
+    }
+    return NAV_SCHEMES.has(u.protocol)
+  } catch {
+    return false
+  }
+}
+
+function guardNavigation(wc: Electron.WebContents, allowFile: boolean): void {
+  const guard = (e: Electron.Event, url: string) => {
+    if (!navAllowed(url, allowFile)) e.preventDefault()
+  }
+  wc.on('will-navigate', guard)
+  wc.on('will-redirect', guard)
 }
 
 function watchWinResize(win: BrowserWindow, fn: () => void): () => void {
@@ -56,8 +80,10 @@ class PreviewManager {
   private bounds = new BoundsSync()
   private applied: Bounds | null = null
   private shown = false
+  private shownWaiters = new Set<() => void>()
   private suppressed = false
   private logs: ConsoleEntry[] = []
+  private logSeq = 0
   private net: string[] = []
   private lastActivity = 0
   private netHookedSessions = new WeakSet<Electron.Session>()
@@ -116,15 +142,6 @@ class PreviewManager {
 
   get sessionId(): string | null {
     return this.ownerSessionId
-  }
-
-  hosts(wc: Electron.WebContents): boolean {
-    try {
-      const v = this.view
-      return !!v && !v.webContents.isDestroyed() && v.webContents === wc
-    } catch {
-      return false
-    }
   }
 
   private destroyView() {
@@ -200,6 +217,7 @@ class PreviewManager {
       }
       this.popup = child
       this.touch()
+      guardNavigation(child.webContents, false)
       child.setMenuBarVisibility(false)
       try { child.setAlwaysOnTop(false) } catch {}
       try {
@@ -264,13 +282,7 @@ class PreviewManager {
     }
   }
   private push() {
-    const payload = { ...this.state, ownerSessionId: this.ownerSessionId }
-    send('preview:state', payload)
-    const wc = this.mainWc()
-    if (!wc) return
-    try {
-      wc.send('preview:state', payload)
-    } catch {}
+    send('preview:state', { ...this.state, ownerSessionId: this.ownerSessionId })
   }
   private touch() {
     this.lastActivity = Date.now()
@@ -290,8 +302,7 @@ class PreviewManager {
     if (!this.win || this.win.isDestroyed()) throw new Error('النافذة غير جاهزة')
     const v = new WebContentsView({
       webPreferences: {
-        preload: join(__dirname, '../preload/index.js'),
-        partition: 'persist:nt-preview',
+        partition: LOGIN_PARTITION,
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -302,6 +313,7 @@ class PreviewManager {
     this.win.contentView.addChildView(v)
     this.touch()
     const wc = v.webContents
+    guardNavigation(wc, true)
     wc.setWindowOpenHandler(({ url, features }) => {
       try {
         const allowed = url === 'about:blank' || /^https?:\/\//i.test(url)
@@ -331,7 +343,7 @@ class PreviewManager {
         source = `${args[4] ?? ''}:${args[3] ?? ''}`
       }
       const lv = level === 'warning' ? 'warn' : (level as ConsoleEntry['level'])
-      this.logs.push({ level: lv, text: String(text).slice(0, 600), source })
+      this.logs.push({ seq: ++this.logSeq, level: lv, text: String(text).slice(0, 600), source })
       if (this.logs.length > 300) this.logs.shift()
       if (lv === 'error') {
         this.state.errors++
@@ -477,6 +489,7 @@ class PreviewManager {
         this.shown = true
         try { v!.setVisible(true) } catch {}
       }
+      this.flushShownWaiters()
       return
     }
     this.applied = next
@@ -485,10 +498,40 @@ class PreviewManager {
       v!.setVisible(true)
       v!.setBounds(next)
     } catch {}
+    this.flushShownWaiters()
+  }
+
+  private flushShownWaiters() {
+    const waiters = [...this.shownWaiters]
+    this.shownWaiters.clear()
+    for (const w of waiters) w()
+  }
+
+  private async ensureShown(timeoutMs = 3000): Promise<void> {
+    if (this.shown) return
+    if (this.suppressed) throw new Error('المعاينة مخفية خلف نافذة حوار مفتوحة في التطبيق')
+    send('ui:focus', 'preview')
+    await new Promise<void>((res) => {
+      const done = () => {
+        clearTimeout(timer)
+        this.shownWaiters.delete(done)
+        res()
+      }
+      const timer = setTimeout(done, timeoutMs)
+      this.shownWaiters.add(done)
+    })
+    if (!this.shown) throw new Error('تبويب المعاينة لم يظهر خلال 3 ثوانٍ (المسرح مغلق أو مصغّر)')
+    await new Promise<void>((res) => setTimeout(res, 120))
   }
 
   async load(url: string, timeoutMs = 25000, signal?: AbortSignal): Promise<{ ok: boolean; message: string }> {
     if (signal?.aborted) return { ok: false, message: 'أُلغي فتح المعاينة: أوقفتَ العملية قبل أن يبدأ التحميل.' }
+    let loadable = false
+    try {
+      const u = new URL(url)
+      loadable = (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'file:' || u.protocol === 'about:') && navAllowed(url, true)
+    } catch {}
+    if (!loadable) return { ok: false, message: 'رابط غير مدعوم في المعاينة: يُقبل http/https أو ملف محلي فقط.' }
     this.closePopup()
     const v = this.ensureView()
     this.state.open = true
@@ -589,6 +632,14 @@ class PreviewManager {
     return Promise.resolve('لا توجد صفحة معاينة مفتوحة')
   }
 
+  errorSeqBaseline(): number {
+    return this.logSeq
+  }
+
+  errorsSinceSeq(after: number): ConsoleEntry[] {
+    return this.logs.filter((e) => e.level === 'error' && e.seq > after)
+  }
+
   getLogs(clear = false) {
     const r = { console: [...this.logs], network: [...this.net] }
     if (clear) {
@@ -626,6 +677,7 @@ class PreviewManager {
     } catch {
       throw new Error('المعاينة غير مفتوحة')
     }
+    if (wc === this.mainWc()) await this.ensureShown()
     let img = await wc.capturePage()
     let { width, height } = img.getSize()
     if (!width || !height) {
@@ -684,6 +736,8 @@ class PreviewManager {
 
   screenPoint(pageX: number, pageY: number): { physX: number; physY: number } | null {
     try {
+      const prim = electron.screen.getPrimaryDisplay()
+      const psf = prim.scaleFactor || 1
       const popup = this.popup
       if (popup && !popup.isDestroyed() && popup.webContents && !popup.webContents.isDestroyed()) {
         const zoom = popup.webContents.getZoomFactor() || 1
@@ -693,8 +747,8 @@ class PreviewManager {
         const dipY = content.y + pageY * zoom
         const sf = disp.scaleFactor || 1
         return {
-          physX: Math.round((dipX - disp.bounds.x) * sf),
-          physY: Math.round((dipY - disp.bounds.y) * sf)
+          physX: Math.round(dipX * sf - prim.bounds.x * psf),
+          physY: Math.round(dipY * sf - prim.bounds.y * psf)
         }
       }
       const win = this.win
@@ -708,8 +762,8 @@ class PreviewManager {
       const dipY = content.y + applied.y + pageY * zoom
       const sf = disp.scaleFactor || 1
       return {
-        physX: Math.round((dipX - disp.bounds.x) * sf),
-        physY: Math.round((dipY - disp.bounds.y) * sf)
+        physX: Math.round(dipX * sf - prim.bounds.x * psf),
+        physY: Math.round(dipY * sf - prim.bounds.y * psf)
       }
     } catch {
       return null

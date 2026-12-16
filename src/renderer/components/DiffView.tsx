@@ -15,7 +15,12 @@ const MAX_DIFF_ROWS = 1500
 export default function DiffView({ diff }: { diff: FileDiff }) {
   const { lang } = useLang()
   const allLines = useMemo(() => diffLines(diff.before, diff.after), [diff])
-  const lines = allLines.slice(0, MAX_DIFF_ROWS)
+  const total = allLines.length
+  const truncated = total > MAX_DIFF_ROWS
+  const firstChange = truncated ? allLines.findIndex((l) => l.kind !== 'ctx') : -1
+  const winStart = truncated && firstChange >= MAX_DIFF_ROWS ? Math.max(0, Math.min(firstChange - 20, total - MAX_DIFF_ROWS)) : 0
+  const lines = allLines.slice(winStart, winStart + MAX_DIFF_ROWS)
+  const winEnd = Math.min(total, winStart + MAX_DIFF_ROWS)
   return (
     <div className="mt-1 overflow-hidden rounded-xl border border-hair bg-bg" dir="ltr">
       <div className="flex items-center gap-2 border-b border-hair px-3 py-1.5 text-[11.5px]">
@@ -36,9 +41,11 @@ export default function DiffView({ diff }: { diff: FileDiff }) {
             ))}
           </tbody>
         </table>
-        {allLines.length > MAX_DIFF_ROWS && (
+        {truncated && (
           <p className="border-t border-hair px-3 py-1.5 text-[11px] text-faint">
-            {lang === 'ar' ? `عُرضت ${MAX_DIFF_ROWS} من ${allLines.length} سطراً — افتح الملف في الكود لرؤية الباقي.` : `Showing ${MAX_DIFF_ROWS} of ${allLines.length} lines — open the file in Code to see the rest.`}
+            {lang === 'ar'
+              ? winStart > 0 ? `عُرضت الأسطر ${winStart + 1}–${winEnd} من ${total} (تُخطّي ${winStart} سطر سياق قبل أول تغيير) — افتح الملف في الكود لرؤية الباقي.` : `عُرضت ${MAX_DIFF_ROWS} من ${total} سطراً — افتح الملف في الكود لرؤية الباقي.`
+              : winStart > 0 ? `Showing lines ${winStart + 1}–${winEnd} of ${total} (skipped ${winStart} context lines before the first change) — open the file in Code to see the rest.` : `Showing ${MAX_DIFF_ROWS} of ${total} lines — open the file in Code to see the rest.`}
           </p>
         )}
       </div>

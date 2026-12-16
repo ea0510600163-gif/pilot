@@ -49,6 +49,8 @@ export const verifyTools: Tool[] = [
         `الحجم: ${st.size} بايت (${(st.size / 1024).toFixed(1)} ك.ب)`,
         `آخر تعديل: ${new Date(st.mtimeMs).toLocaleString('ar')}`
       ]
+      const ew = i.expect_width != null ? Number(i.expect_width) : null
+      const eh = i.expect_height != null ? Number(i.expect_height) : null
       if (i.expect_size != null) {
         const wantSize = Number(i.expect_size)
         if (st.size !== wantSize) return fail(lines.join('\n') + `\n❌ الحجم لا يطابق المطلوب (${wantSize} بايت، الموجود ${st.size}).`)
@@ -64,11 +66,17 @@ export const verifyTools: Tool[] = [
         })
         const actual = hash.digest('hex')
         lines.push(`SHA-256: ${actual}`)
+        try {
+          const st2 = statSync(abs)
+          if (st2.size !== st.size || st2.mtimeMs !== st.mtimeMs) lines.push('⚠ تغيّر الملف أثناء حساب البصمة — قد تكون البصمة لنسخة مختلطة؛ أعد verify_file للحصول على بصمة موثوقة.')
+        } catch {}
         const want = String(i.expect_sha256).trim().toLowerCase()
         if (actual !== want) return fail(lines.join('\n') + `\n❌ البصمة لا تطابق المطلوب (${want}).`)
         lines.push('✅ البصمة مطابقة للمطلوب.')
       }
-      if (IMAGE_EXT.has(ext)) {
+      if (!IMAGE_EXT.has(ext)) {
+        if (ew != null || eh != null) return fail(lines.join('\n') + `\n❌ طُلبت أبعاد صورة (${ew ?? '—'}×${eh ?? '—'}) لكن الملف ليس صورة مدعومة (${ext || 'بلا امتداد'}): ${abs}`)
+      } else {
         try {
           const fd = openSync(abs, 'r')
           let head: Buffer
@@ -79,8 +87,6 @@ export const verifyTools: Tool[] = [
             closeSync(fd)
           }
           const dim = imageDimensions(head)
-          const ew = i.expect_width != null ? Number(i.expect_width) : null
-          const eh = i.expect_height != null ? Number(i.expect_height) : null
           if (dim) {
             lines.push(`الأبعاد: ${dim.w}×${dim.h} (${dim.type})`)
             if ((ew != null && dim.w !== ew) || (eh != null && dim.h !== eh)) {
@@ -96,6 +102,7 @@ export const verifyTools: Tool[] = [
             lines.push('تعذّرت قراءة أبعاد الصورة من الترويسة (قد تكون مقطوعة أو بصيغة فرعية غير مدعومة).')
           }
         } catch (e) {
+          if (ew != null || eh != null) return fail(lines.join('\n') + `\n❌ تعذّر التحقق من الأبعاد المطلوبة (${ew ?? '—'}×${eh ?? '—'}): ${(e as Error).message}`)
           lines.push(`تعذّرت قراءة ترويسة الصورة: ${(e as Error).message}`)
         }
       }

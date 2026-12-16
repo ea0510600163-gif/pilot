@@ -7,8 +7,8 @@ const at = (name) => PRESETS.find((p) => p.name === name)
 
 test('SubQ remains behind Madar and is not offered as a direct client preset', () => {
   assert.equal(at('SubQ Savant'), undefined)
-  assert.equal(at('Madar')?.models[0]?.id, 'nt-studio-madar')
-  assert.equal(at('Madar')?.models[0]?.maxOutput, 20_000)
+  assert.deepEqual(at('Madar')?.models.map((x) => x.id), ['pilot-lite', 'pilot', 'pilot-pro'])
+  assert.equal(at('Madar')?.models[0]?.maxOutput, 32_000)
 })
 
 test('المزوّدون الجاهزون يغطون المنصات المطلوبة', () => {
@@ -29,8 +29,8 @@ test('المزوّدون الجاهزون يغطون المنصات المطلو
   assert.equal(at('Meta')?.apiStyle, 'openai')
   assert.equal(at('Meta')?.models[0]?.id, 'muse-ember-1.1')
   assert.equal(at('Madar')?.apiStyle, 'openai')
-  assert.equal(at('Madar')?.models[0]?.id, 'nt-studio-madar')
-  assert.equal(at('Madar')?.models[0]?.maxOutput, 20_000)
+  assert.deepEqual(at('Madar')?.models.map((x) => x.id), ['pilot-lite', 'pilot', 'pilot-pro'])
+  assert.equal(at('Madar')?.models[0]?.maxOutput, 32_000)
 })
 
 test('كل مزوّد جاهز بمفتاح له رابط مفتاح ووثائق رسميان', () => {

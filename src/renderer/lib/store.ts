@@ -5,8 +5,25 @@ import type {
 import { validateImages } from '@shared/images'
 import { clearedComputerState } from '@shared/types'
 import { isEnglish } from './lang'
+import { maskSecrets } from './redact'
 
-export type Tab = 'preview' | 'code' | 'terminal' | 'log'
+export type Tab = 'preview' | 'workbench' | 'code' | 'terminal' | 'log'
+export type WorkbenchMode = 'game' | 'site' | 'app' | 'montage'
+
+const TAB_VALUES: Tab[] = ['preview', 'workbench', 'code', 'terminal', 'log']
+
+function storedTab(): Tab {
+  try {
+    const v = localStorage.getItem('nt.stageTab')
+    return TAB_VALUES.includes(v as Tab) ? (v as Tab) : 'preview'
+  } catch {
+    return 'preview'
+  }
+}
+
+function persistTab(tab: Tab): void {
+  try { localStorage.setItem('nt.stageTab', tab) } catch {}
+}
 type Overlay = null | 'projects' | 'settings' | 'provider' | 'sessions' | 'integrations'
 export type SettingsTab = 'providers' | 'prompts' | 'skills' | 'subscription' | 'system'
 
@@ -47,6 +64,8 @@ interface State {
   computer: ComputerState
   computerLoaded: boolean
   tab: Tab
+  workbench: WorkbenchMode | null
+  stageRev: number
   overlay: Overlay
   log: LogEntry[]
   toast: { text: string; level: 'info' | 'warn' | 'error' } | null
@@ -78,6 +97,7 @@ interface State {
   removeSkill(id: string): Promise<void>
   importSkills(): Promise<{ imported: SkillInfo[]; failed: string[] }>
   setActiveSkill(s: SkillInfo | null): void
+  openWorkbench(mode: WorkbenchMode): void
   openSettingsTab(tab: SettingsTab): void
   setSettings(p: Partial<Settings>): Promise<void>
   applyLoaded(l: LoadedSession): void
@@ -98,7 +118,7 @@ interface State {
   regenerate(): Promise<void>
   stop(): Promise<void>
   resume(): Promise<void>
-  answer(askId: string, value: string): Promise<void>
+  answer(askId: string, value: string, display?: string): Promise<void>
   setTab(t: Tab): void
   focusTab(tab: Tab): void
   openFileInStage(path: string): void
@@ -118,6 +138,8 @@ const entry = (e: Omit<LogEntry, 'id' | 'ts'>): LogEntry => ({ id: ++logId, ts: 
 const uid = () => Math.random().toString(36).slice(2, 9)
 let bootPromise: Promise<void> | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
+let navSeq = 0
+let integrationsGen = 0
 const lastSeqBySession = new Map<string, number>()
 const en = (): boolean => {
   const s = useStore.getState().settings?.language
@@ -137,6 +159,43 @@ function shouldApply(e: Pick<AgentEvent, '__seq'>, lastSeqForSession: number | u
 
 let curTask: string | undefined
 let curTaskText = ''
+
+const ITEMS_CAP = 1500
+const ITEMS_KEEP = 1200
+const WINDOW_MARKER_ID = '__window_marker__'
+let windowHiddenTotal = 0
+
+function isPreservedItem(it: ChatItem): boolean {
+  if ((it.kind === 'assistant' || it.kind === 'thinking') && it.streaming) return true
+  if (it.kind === 'tool' && (it.status === 'running' || it.pending)) return true
+  if (it.kind === 'ask' && it.answered === undefined) return true
+  return false
+}
+
+function windowItems(items: ChatItem[]): ChatItem[] {
+  const base = items.length > 0 && items[0].id === WINDOW_MARKER_ID ? items.slice(1) : items
+  if (base.length <= ITEMS_KEEP) return items
+  const tailStart = base.length - ITEMS_KEEP
+  let lastUserIdx = -1
+  for (let k = base.length - 1; k >= 0; k--) {
+    if (base[k].kind === 'user') { lastUserIdx = k; break }
+  }
+  const preserved: ChatItem[] = []
+  for (let k = 0; k < tailStart; k++) {
+    const it = base[k]
+    if (k === lastUserIdx || isPreservedItem(it)) preserved.push(it)
+  }
+  windowHiddenTotal += tailStart - preserved.length
+  const marker: ChatItem = {
+    kind: 'notice',
+    id: WINDOW_MARKER_ID,
+    level: 'info',
+    text: en()
+      ? `… ${windowHiddenTotal} earlier items hidden (full history kept in this session) …`
+      : `… أُخفي ${windowHiddenTotal} عنصراً سابقاً (السجل الكامل محفوظ في الجلسة) …`
+  }
+  return [marker, ...preserved, ...base.slice(tailStart)]
+}
 
 function finalizeStreaming(items: ChatItem[]): ChatItem[] {
   let hit = false
@@ -191,7 +250,9 @@ export const useStore = create<State>((set, get) => ({
     stuck: null
   },
   computerLoaded: false,
-  tab: 'preview',
+  tab: storedTab(),
+  workbench: null,
+  stageRev: 0,
   overlay: null,
   log: [],
   toast: null,
@@ -219,10 +280,14 @@ export const useStore = create<State>((set, get) => ({
           }
         }))
       ),
-      nt.on<string>('ui:focus', (t) => { if (t === 'preview') set({ tab: 'preview' }) }),
-      nt.on('providers:changed', () => void get().refreshProviders()),
-      nt.on('skills:changed', () => void get().refreshSkills()),
-      nt.on<IntegrationState[]>('integrations:changed', (list) => set({ integrations: list })),
+      nt.on<string>('ui:focus', (t) => {
+        if (t === 'preview') { set({ tab: 'preview' }); return }
+        const mode = t.startsWith('workbench:') ? t.slice('workbench:'.length) : ''
+        if (mode === 'game' || mode === 'site' || mode === 'app' || mode === 'montage') get().openWorkbench(mode)
+      }),
+      nt.on('providers:changed', () => void get().refreshProviders().catch(() => get().notify(en() ? 'Failed to refresh providers' : 'تعذّر تحديث المزوّدين', 'error'))),
+      nt.on('skills:changed', () => void get().refreshSkills().catch(() => get().notify(en() ? 'Failed to refresh skills' : 'تعذّر تحديث المهارات', 'error'))),
+      nt.on<IntegrationState[]>('integrations:changed', (list) => { integrationsGen++; set({ integrations: list }) }),
       nt.on('fs:changed', () => get().bumpTreeRev())
     ]
     void get().refreshSessions().catch(() => get().notify(en() ? 'Failed to load chat history' : 'تعذّر تحميل سجل المحادثات', 'error'))
@@ -246,7 +311,7 @@ export const useStore = create<State>((set, get) => ({
       ])
       set({ providers, settings, defaultPrompts, skills })
       set({ integrations: await nt.integrations.list().catch(() => []) })
-      set({ preview: await nt.preview.state() })
+      set({ preview: await nt.preview.state().catch(() => get().preview) })
       if (nt.computer) {
         try { set({ computer: await nt.computer.state(), computerLoaded: true }) } catch {}
       }
@@ -266,25 +331,39 @@ export const useStore = create<State>((set, get) => ({
     set({ projects: await window.nt.projects.list() })
   },
   async refreshIntegrations() {
-    set({ integrations: await window.nt.integrations.list() })
+    const gen = ++integrationsGen
+    const list = await window.nt.integrations.list()
+    if (gen === integrationsGen) set({ integrations: list })
   },
   async connectIntegration(id) {
-    set({ integrations: await window.nt.integrations.connect(id) })
+    const gen = ++integrationsGen
+    const list = await window.nt.integrations.connect(id)
+    if (gen === integrationsGen) set({ integrations: list })
   },
   async submitIntegrationToken(id, token) {
-    set({ integrations: await window.nt.integrations.submitToken(id, token) })
+    const gen = ++integrationsGen
+    const list = await window.nt.integrations.submitToken(id, token)
+    if (gen === integrationsGen) set({ integrations: list })
   },
   async submitIntegrationClient(id, clientId, clientSecret) {
-    set({ integrations: await window.nt.integrations.submitClient(id, clientId, clientSecret) })
+    const gen = ++integrationsGen
+    const list = await window.nt.integrations.submitClient(id, clientId, clientSecret)
+    if (gen === integrationsGen) set({ integrations: list })
   },
   async cancelIntegration(id) {
-    set({ integrations: await window.nt.integrations.cancel(id) })
+    const gen = ++integrationsGen
+    const list = await window.nt.integrations.cancel(id)
+    if (gen === integrationsGen) set({ integrations: list })
   },
   async disconnectIntegration(id) {
-    set({ integrations: await window.nt.integrations.disconnect(id) })
+    const gen = ++integrationsGen
+    const list = await window.nt.integrations.disconnect(id)
+    if (gen === integrationsGen) set({ integrations: list })
   },
   async refreshIntegration(id) {
-    set({ integrations: await window.nt.integrations.refresh(id) })
+    const gen = ++integrationsGen
+    const list = await window.nt.integrations.refresh(id)
+    if (gen === integrationsGen) set({ integrations: list })
   },
   async refreshSessions() {
     set({ sessions: await window.nt.sessions.list() })
@@ -314,6 +393,9 @@ export const useStore = create<State>((set, get) => ({
   setActiveSkill(s) {
     set({ activeSkill: s })
   },
+  openWorkbench(mode) {
+    set((prev) => ({ workbench: mode, tab: 'workbench', stageRev: prev.stageRev + 1 }))
+  },
   openSettingsTab(tab) {
     set({ settingsTab: tab, overlay: 'settings' })
   },
@@ -325,14 +407,21 @@ export const useStore = create<State>((set, get) => ({
     const doingIdx = (l.plan ?? []).findIndex((x) => x.status === 'doing')
     curTask = doingIdx >= 0 ? `t${doingIdx}` : undefined
     curTaskText = doingIdx >= 0 ? l.plan[doingIdx].text : ''
-    lastSeqBySession.set(l.session.id, -Infinity)
-    const slot = l.session.mode === 'agent' ? { agentSessionId: l.session.id } : { studioSessionId: l.session.id }
+    const mode = l.session.mode === 'agent' ? 'agent' : 'studio'
+    const tab = get().tab
+    const existing = get().sessions.find((x) => x.id === l.session.id)
+    const mergedSession: SessionInfo = existing
+      ? { ...existing, ...l.session, permissionMode: l.session.permissionMode === undefined ? existing.permissionMode : l.session.permissionMode }
+      : l.session
+    const sessions = existing ? get().sessions.map((x) => (x.id === l.session.id ? mergedSession : x)) : [mergedSession, ...get().sessions]
+    windowHiddenTotal = 0
     set({
       sessionId: l.session.id,
+      sessions,
       unreadSessions: get().unreadSessions.filter((x) => x !== l.session.id),
       sessionConnectors: l.session.integrations ?? null,
       project: l.project,
-      items: l.items,
+      items: windowItems(l.items),
       plan: l.plan,
       running: l.session.running,
       needsResume: l.needsResume,
@@ -341,7 +430,10 @@ export const useStore = create<State>((set, get) => ({
       usage: null,
       selectedFile: null,
       log: [],
-      ...slot
+      mode,
+      tab,
+      activeSkill: mode === get().mode ? get().activeSkill : null,
+      [`${mode}SessionId`]: l.session.id
     })
   },
 
@@ -354,15 +446,12 @@ export const useStore = create<State>((set, get) => ({
 
   async setMode(m) {
     if (get().mode === m) return
-    const slotPeek = m === 'agent' ? get().agentSessionId : get().studioSessionId
-    if ((get().mode === 'agent' && get().running) || (m === 'agent' && get().sessions.some((x) => x.running && x.mode === 'agent' && x.id !== slotPeek))) {
+    const slotId = get()[`${m}SessionId`]
+    if ((get().mode === 'agent' && get().running) || (m === 'agent' && get().sessions.some((x) => x.running && x.mode === 'agent' && x.id !== slotId))) {
       get().notify(en() ? 'Stop the running computer-control task first, then switch mode' : 'أوقف مهمة التحكم الجارية أولاً ثم بدّل الوضع', 'warn')
       return
     }
-    const from = get().mode
-    const curId = get().sessionId
-    set({ mode: m, ...(from === 'agent' ? { agentSessionId: curId } : { studioSessionId: curId }) })
-    const slotId = m === 'agent' ? get().agentSessionId : get().studioSessionId
+    const tok = ++navSeq
     let l: LoadedSession | null = null
     if (slotId) {
       try {
@@ -372,7 +461,17 @@ export const useStore = create<State>((set, get) => ({
         l = null
       }
     }
-    get().applyLoaded(l ?? (await window.nt.sessions.openLatest(m)))
+    if (tok !== navSeq) return
+    if (!l) {
+      try {
+        l = await window.nt.sessions.openLatest(m)
+      } catch (e) {
+        get().notify(en() ? `Failed to switch mode: ${e instanceof Error ? e.message : String(e)}` : `تعذّر تبديل الوضع: ${e instanceof Error ? e.message : String(e)}`, 'error')
+        return
+      }
+    }
+    if (tok !== navSeq) return
+    get().applyLoaded(l)
   },
 
   async newSession() {
@@ -380,7 +479,9 @@ export const useStore = create<State>((set, get) => ({
       get().notify(en() ? 'Stop the running computer-control task first, then start a new chat' : 'أوقف مهمة التحكم الجارية أولاً ثم ابدأ محادثة جديدة', 'warn')
       return
     }
+    const tok = ++navSeq
     const l = await window.nt.sessions.create(get().mode)
+    if (tok !== navSeq) return
     get().applyLoaded(l)
     set({ overlay: null })
   },
@@ -389,7 +490,9 @@ export const useStore = create<State>((set, get) => ({
       get().notify(en() ? 'Stop the running computer-control task first, then switch project' : 'أوقف مهمة التحكم الجارية أولاً ثم بدّل المشروع', 'warn')
       return
     }
+    const tok = ++navSeq
     const l = await window.nt.projects.open(id, get().sessionId)
+    if (tok !== navSeq) return
     get().applyLoaded(l)
     set({ overlay: null })
   },
@@ -400,9 +503,10 @@ export const useStore = create<State>((set, get) => ({
       get().notify(en() ? 'Stop the running computer-control task first, then switch session' : 'أوقف مهمة التحكم الجارية أولاً ثم بدّل الجلسة', 'warn')
       return
     }
+    const tok = ++navSeq
     const l = await window.nt.sessions.load(id)
+    if (tok !== navSeq) return
     get().applyLoaded(l)
-    if ((l.session.mode ?? 'studio') !== get().mode) set({ mode: l.session.mode ?? 'studio' })
   },
 
   async renameSession(id, title) {
@@ -418,12 +522,24 @@ export const useStore = create<State>((set, get) => ({
     await get().refreshSessions()
   },
   async deleteSessionPermanent(id) {
+    const wasCurrent = get().sessionId === id
+    const tok = wasCurrent ? ++navSeq : navSeq
     await window.nt.sessions.deletePermanent(id)
+    lastSeqBySession.delete(id)
     set((s) => ({ unreadSessions: s.unreadSessions.filter((x) => x !== id) }))
     await get().refreshSessions()
+    if (!wasCurrent || get().sessionId !== id) return
+    curTask = undefined
+    curTaskText = ''
+    if (tok !== navSeq) return
+    const next = get().sessions.find((s) => !s.archived && s.id !== id) ?? get().sessions.find((s) => s.id !== id)
+    if (next) await get().loadSession(next.id)
+    else await get().newSession()
   },
   async forkSession(id) {
+    const tok = ++navSeq
     const l = await window.nt.sessions.fork(id)
+    if (tok !== navSeq) return
     get().applyLoaded(l)
     set({ overlay: null })
     await get().refreshSessions()
@@ -431,9 +547,11 @@ export const useStore = create<State>((set, get) => ({
   async rewindTo(msgIndex, restoreFiles) {
     const sid = get().sessionId
     if (!sid || get().running) return
+    const tok = ++navSeq
     const l = await window.nt.sessions.rewind(sid, msgIndex, restoreFiles)
+    if (tok !== navSeq) return
     get().applyLoaded(l)
-    if (l.rewindNote) get().notify(en() ? l.rewindNote : l.rewindNote, 'info')
+    if (l.rewindNote) get().notify(l.rewindNote, 'info')
     await get().refreshSessions()
     await get().refreshProjects()
   },
@@ -444,16 +562,29 @@ export const useStore = create<State>((set, get) => ({
     const list = get().sessions.filter((x) => !x.archived)
     if (list.length < 2) return
     const i = list.findIndex((x) => x.id === get().sessionId)
-    const next = list[(i + dir + list.length) % list.length]
+    const next = i < 0 ? list[dir === 1 ? 0 : list.length - 1] : list[(i + dir + list.length) % list.length]
     if (next) await get().loadSession(next.id)
   },
   async deleteAllChats() {
+    const tok = ++navSeq
     const removed = await window.nt.sessions.deleteAll()
+    lastSeqBySession.clear()
     await get().refreshSessions()
+    if (tok !== navSeq) return removed
+    const ids = new Set(get().sessions.map((s) => s.id))
+    const slotPatch: Partial<State> = {}
+    for (const key of ['studioSessionId', 'agentSessionId'] as const) {
+      const id = get()[key]
+      if (id && !ids.has(id)) slotPatch[key] = null
+    }
+    if (Object.keys(slotPatch).length) set(slotPatch)
     if (removed > 0 && !get().sessions.some((s) => s.id === get().sessionId)) {
       const running = get().sessions.find((s) => s.running)
-      if (running) get().applyLoaded(await window.nt.sessions.load(running.id))
-      else await get().newSession()
+      if (running) {
+        const l = await window.nt.sessions.load(running.id)
+        if (tok !== navSeq) return removed
+        get().applyLoaded(l)
+      } else await get().newSession()
     }
     return removed
   },
@@ -467,7 +598,9 @@ export const useStore = create<State>((set, get) => ({
       get().notify(en() ? 'Stop the running computer-control task first, then start a new chat' : 'أوقف مهمة التحكم الجارية أولاً ثم ابدأ محادثة جديدة', 'warn')
       return
     }
+    const tok = ++navSeq
     const l = await window.nt.sessions.createForProject(projectId)
+    if (tok !== navSeq) return
     get().applyLoaded(l)
     set({ overlay: null })
   },
@@ -513,11 +646,11 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async send(text, images) {
-    const { sessionId, running } = get()
+    const { sessionId, running, needsResume } = get()
     if (!sessionId) return false
     const safe = validateImages(images ?? [])
     if (safe.error) {
-      get().notify(safe.error, 'warn')
+      get().notify(safe.message ? (en() ? safe.message.en : safe.message.ar) : safe.error, 'warn')
       return false
     }
     const body = text.trim()
@@ -528,25 +661,29 @@ export const useStore = create<State>((set, get) => ({
       running: true,
       needsResume: false
     }))
+    if (get().items.length > ITEMS_CAP) set((s) => ({ items: windowItems(s.items) }))
     try {
       await window.nt.agent.send(sessionId, body, get().currentModel() ?? undefined, safe.ok.length ? safe.ok : undefined)
     } catch (e) {
-      set((s) => ({
-        items: s.items.filter((i) => i.id !== id),
-        running,
-        ...(running ? {} : { phase: 'idle' as const, phaseLabel: '' })
-      }))
+      if (get().sessionId === sessionId) {
+        set((s) => ({
+          items: s.items.filter((i) => i.id !== id),
+          running,
+          needsResume,
+          ...(running ? {} : { phase: 'idle' as const, phaseLabel: '' })
+        }))
+      }
       get().notify(en() ? `Failed to start work: ${(e as Error).message}` : `تعذّر بدء العمل: ${(e as Error).message}`, 'error')
       return false
     }
-    if (!running) set({ phase: 'thinking' })
+    if (!running && get().sessionId === sessionId) set({ phase: 'thinking' })
     return true
   },
   async regenerate() {
     const { sessionId, items, mode } = get()
     if (!sessionId) return
     if (mode === 'agent') {
-      get().notify(en() ? 'Regenerate is available in Studio mode only' : 'إعادة التوليد متاحة في وضع Studio فقط', 'warn')
+      get().notify(en() ? 'Regeneration is available in Studio mode' : 'إعادة التوليد متاحة في وضع Studio', 'warn')
       return
     }
     if (get().running) {
@@ -564,7 +701,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       await window.nt.agent.regenerate(sessionId, get().currentModel() ?? undefined)
     } catch (e) {
-      set({ items: savedItems, running: false, phase: 'idle', phaseLabel: '' })
+      if (get().sessionId === sessionId) set({ items: savedItems, running: false, phase: 'idle', phaseLabel: '' })
       get().notify(en() ? `Failed to regenerate: ${(e as Error).message}` : `تعذّرت إعادة التوليد: ${(e as Error).message}`, 'error')
     }
   },
@@ -573,10 +710,12 @@ export const useStore = create<State>((set, get) => ({
     const target = st.running ? st.sessionId : (st.sessions.find((x) => x.running)?.id ?? st.sessionId)
     if (!target) return
     const stopsCurrent = target === st.sessionId
-    set({ phase: 'stopping', phaseLabel: en() ? 'Stopping the agent…' : 'جارٍ إيقاف الوكيل…' })
+    if (stopsCurrent) set({ phase: 'stopping', phaseLabel: en() ? 'Stopping the agent…' : 'جارٍ إيقاف الوكيل…' })
     try { await window.nt.agent.stop(target) }
-    catch (e) { get().notify(en() ? `Failed to stop work: ${e instanceof Error ? e.message : String(e)}` : `تعذّر إيقاف العمل: ${e instanceof Error ? e.message : String(e)}`, 'error') }
-    if (!stopsCurrent) set({ phase: 'idle', phaseLabel: '' })
+    catch (e) {
+      get().notify(en() ? `Failed to stop work: ${e instanceof Error ? e.message : String(e)}` : `تعذّر إيقاف العمل: ${e instanceof Error ? e.message : String(e)}`, 'error')
+      if (stopsCurrent && get().sessionId === target) set({ phase: get().running ? 'thinking' : 'idle', phaseLabel: '' })
+    }
     void get().refreshSessions().catch(() => {})
   },
   async resume() {
@@ -586,14 +725,14 @@ export const useStore = create<State>((set, get) => ({
     set({ running: true, needsResume: false, phase: 'thinking' })
     try { await window.nt.agent.resume(id, get().currentModel() ?? undefined) }
     catch (e) {
-      set({ running: false, needsResume: true, phase: 'idle' })
+      if (get().sessionId === id) set({ running: false, needsResume: true, phase: 'idle' })
       get().notify(en() ? `Failed to resume work: ${e instanceof Error ? e.message : String(e)}` : `تعذّر استئناف العمل: ${e instanceof Error ? e.message : String(e)}`, 'error')
     }
   },
-  async answer(askId, value) {
+  async answer(askId, value, display) {
     const item = get().items.find((i) => i.kind === 'ask' && i.id === askId)
     if (!item || item.kind !== 'ask' || item.answered !== undefined) return
-    set((s) => ({ items: s.items.map((i) => (i.kind === 'ask' && i.id === askId ? { ...i, answered: value } : i)) }))
+    set((s) => ({ items: s.items.map((i) => (i.kind === 'ask' && i.id === askId ? { ...i, answered: display ?? value } : i)) }))
     try { await window.nt.agent.answer(askId, value) }
     catch (e) {
       set((s) => ({ items: s.items.map((i) => i.kind === 'ask' && i.id === askId ? { ...i, answered: undefined } : i) }))
@@ -601,18 +740,20 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
-  setTab: (tab) => set({ tab }),
+  setTab: (tab) => { persistTab(tab); set({ tab }) },
   focusTab(tab) {
     get().setTab(tab)
     if (tab === 'preview') set((s) => ({ preview: { ...s.preview, open: true } }))
   },
   openFileInStage(path) {
-    set({ selectedFile: path, tab: 'code' })
+    set({ selectedFile: path })
+    get().setTab('code')
   },
   setChatWidth: (w) => set({ chatW: w }),
   setOverlay: (overlay) => set({ overlay }),
   bumpTreeRev: () => set((s) => ({ treeRev: s.treeRev + 1 })),
-  notify(text, level = 'info') {
+  notify(rawText, level = 'info') {
+    const text = maskSecrets(rawText)
     if (toastTimer) { clearTimeout(toastTimer); toastTimer = null }
     set({ toast: { text, level } })
     toastTimer = setTimeout(() => {
@@ -623,6 +764,12 @@ export const useStore = create<State>((set, get) => ({
 
   handle(e) {
     if (e.sessionId !== get().sessionId) {
+      if (get().sessions.some((x) => x.id === e.sessionId) && shouldApply(e, lastSeqBySession.get(e.sessionId))) {
+        if (typeof e.__seq === 'number') lastSeqBySession.set(e.sessionId, e.__seq)
+        if (e.t === 'permission_mode') {
+          set((s) => ({ sessions: s.sessions.map((x) => (x.id === e.sessionId ? { ...x, permissionMode: e.mode } : x)) }))
+        }
+      }
       if (e.t === 'run_end') {
         if (!get().unreadSessions.includes(e.sessionId)) set((s) => ({ unreadSessions: [...s.unreadSessions, e.sessionId] }))
         void get().refreshSessions().catch(() => {})
@@ -645,12 +792,18 @@ export const useStore = create<State>((set, get) => ({
         })
         break
       case 'thinking_start':
-        set((s) => ({ items: [...finalizeStreaming(s.items), { kind: 'thinking', id: e.id, text: '', streaming: true, task: curTask, taskText: curTaskText }] }))
+        set((s) => {
+          if (s.items.some((i) => i.kind === 'thinking' && i.streaming && i.id === e.id)) return {}
+          return { items: [...finalizeStreaming(s.items), { kind: 'thinking', id: e.id, text: '', streaming: true, task: curTask, taskText: curTaskText }] }
+        })
         break
       case 'thinking_delta':
         set((s) => {
           const idx = s.items.findIndex((i) => i.kind === 'thinking' && i.streaming && i.id === e.id)
-          if (idx < 0) return {}
+          if (idx < 0) {
+            if (s.items.some((i) => i.kind === 'thinking' && i.id === e.id)) return {}
+            return { items: [...finalizeStreaming(s.items), { kind: 'thinking', id: e.id, text: e.text, streaming: true, task: curTask, taskText: curTaskText }] }
+          }
           const items = [...s.items]
           const cur = items[idx] as Extract<ChatItem, { kind: 'thinking' }>
           items[idx] = { ...cur, text: cur.text + e.text }
@@ -675,7 +828,7 @@ export const useStore = create<State>((set, get) => ({
         set((s) => {
           if (s.items.some((i) => i.id === e.callId)) return {}
           const items = finalizeStreaming(s.items)
-          return { items: [...items, { kind: 'tool', id: e.callId, name: e.name, input: undefined, status: 'running', pending: true, task: curTask, taskText: curTaskText }] }
+          return { items: [...items, { kind: 'tool', id: e.callId, name: e.name, input: undefined, status: 'running', pending: true, startedAt: Date.now(), task: curTask, taskText: curTaskText }] }
         })
         break
       case 'tool_start':
@@ -696,9 +849,13 @@ export const useStore = create<State>((set, get) => ({
         set((s) => {
           const found = s.items.find((i): i is Extract<ChatItem, { kind: 'tool' }> => i.kind === 'tool' && i.id === e.callId)
           const rawIn = (found?.input ?? {}) as Record<string, unknown>
-          const arg = String(rawIn.path ?? rawIn.command ?? rawIn.pattern ?? rawIn.query ?? rawIn.target ?? rawIn.url ?? rawIn.text ?? rawIn.slug ?? '').slice(0, 80)
+          const arg = maskSecrets(String(rawIn.path ?? rawIn.command ?? rawIn.pattern ?? rawIn.query ?? rawIn.target ?? rawIn.url ?? rawIn.text ?? rawIn.slug ?? '').slice(0, 80))
+          const status = e.ok ? ('ok' as const) : e.denied ? ('denied' as const) : ('error' as const)
+          const items = found
+            ? s.items.map((i) => (i.kind === 'tool' && i.id === e.callId ? { ...i, status, output: e.output, ms: e.ms, image: e.image, diff: e.diff } : i))
+            : [...finalizeStreaming(s.items), { kind: 'tool' as const, id: e.callId, name: 'tool', input: undefined, status, output: e.output, ms: e.ms, image: e.image, diff: e.diff, task: curTask, taskText: curTaskText }]
           return {
-            items: s.items.map((i) => (i.kind === 'tool' && i.id === e.callId ? { ...i, status: e.ok ? 'ok' : e.denied ? 'denied' : 'error', output: e.output, ms: e.ms, image: e.image, diff: e.diff } : i)),
+            items,
             log: [...s.log, entry({ kind: 'tool', text: found?.name ?? 'tool', arg, ok: e.ok, ms: e.ms })].slice(-400)
           }
         })
@@ -711,7 +868,7 @@ export const useStore = create<State>((set, get) => ({
         set((s) => ({ items: s.items.map((item) => item.kind === 'ask' && item.id === e.askId ? { ...item, answered: e.value } : item) }))
         break
       case 'ask':
-        set((s) => ({ items: [...s.items, { kind: 'ask', id: e.askId, question: e.question, options: e.options }] }))
+        set((s) => ({ items: [...finalizeStreaming(s.items), { kind: 'ask', id: e.askId, title: e.title, question: e.question, questions: e.questions, options: e.options }] }))
         break
       case 'plan': {
         const doingIdx = e.items.findIndex((x) => x.status === 'doing')
@@ -724,13 +881,18 @@ export const useStore = create<State>((set, get) => ({
         }
         curTask = nextKey
         curTaskText = nextText
-        set((s) => ({ plan: e.items, items: marks.length ? [...s.items, ...marks] : s.items }))
+        set((s) => ({ plan: e.items, items: marks.length ? [...finalizeStreaming(s.items), ...marks] : finalizeStreaming(s.items) }))
         break
       }
       case 'notice':
         set((s) => ({
-          items: [...s.items, { kind: 'notice', id: uid(), level: e.level, text: e.text, task: curTask, taskText: curTaskText }],
-          log: [...s.log, entry({ kind: 'notice', text: e.text, level: e.level })].slice(-400)
+          items: [...finalizeStreaming(s.items), { kind: 'notice', id: uid(), level: e.level, text: e.text, task: curTask, taskText: curTaskText }],
+          log: [...s.log, entry({ kind: 'notice', text: maskSecrets(e.text), level: e.level })].slice(-400)
+        }))
+        break
+      case 'credit_exhausted':
+        set((s) => ({
+          items: [...finalizeStreaming(s.items), { kind: 'credit_exhausted', id: uid(), available: Math.max(0, e.available), charged: e.charged, unpaid: e.unpaid, requestId: e.requestId, resumable: e.resumable }]
         }))
         break
       case 'usage':
@@ -744,12 +906,13 @@ export const useStore = create<State>((set, get) => ({
         break
       case 'run_end':
         set((s) => {
-          const items = finalizeStreaming(s.items)
+          const items = finalizeStreaming(s.items).filter((i) => !(i.kind === 'tool' && i.pending))
           return { items, running: false, phase: 'idle', phaseLabel: '', needsResume: e.reason !== 'done' && e.reason !== 'stopped' }
         })
         void get().refreshProjects()
         void get().refreshSessions().catch(() => {})
         break
     }
+    if (get().items.length > ITEMS_CAP) set((s) => ({ items: windowItems(s.items) }))
   }
 }))

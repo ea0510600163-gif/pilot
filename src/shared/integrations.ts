@@ -1,18 +1,19 @@
 import type { IntegrationApproval, IntegrationId, Localized } from './types'
-import { CONNECTORS, CATEGORIES } from './connectors'
+import { CONNECTORS, CATEGORIES, type ConnectorInfo } from './connectors'
 
 export const PLATFORM_IDS: IntegrationId[] = CONNECTORS.map((c) => c.id)
 
-export const PLATFORMS: Record<IntegrationId, (typeof CONNECTORS)[number]> = Object.fromEntries(
+export const PLATFORMS: Record<IntegrationId, (typeof CONNECTORS)[number] & ConnectorInfo> &
+  ([IntegrationId] extends [(typeof CONNECTORS)[number]['id']] ? unknown : never) = Object.fromEntries(
   CONNECTORS.map((c) => [c.id, c])
-) as Record<IntegrationId, (typeof CONNECTORS)[number]>
+) as Record<IntegrationId, (typeof CONNECTORS)[number] & ConnectorInfo>
 
 export { CONNECTORS, CATEGORIES }
 
 export const isIntegrationId = (v: unknown): v is IntegrationId => typeof v === 'string' && (PLATFORM_IDS as string[]).includes(v)
 
 export const isConnectorEnabled = (selected: IntegrationId[] | null | undefined, id: IntegrationId): boolean =>
-  !selected || selected.includes(id)
+  !selected || String(id).startsWith('custom_') || selected.includes(id)
 
 export const namespacedToolName = (platform: IntegrationId, tool: string): string =>
   `${platform}_${tool}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64)
@@ -35,7 +36,7 @@ export interface ToolFacts {
   destructive?: boolean
 }
 
-const READ_VERBS = /^(list|get|read|search|find|fetch|view|show|query|describe|inspect|check|count|download|preview|status|whoami|me)/
+const READ_VERBS = /^(list|get|read|search|find|fetch|view|show|query|describe|inspect|check|count|download|preview|status|whoami|me)(?=_|$|[A-Z])/
 const READ_SUFFIX = /_(read|list|get|search|status|details|tree)$/
 const DESTRUCTIVE_VERBS = new Set(['delete', 'remove', 'destroy', 'drop', 'truncate', 'revoke', 'refund', 'force', 'reset', 'overwrite', 'disable', 'merge', 'close'])
 
@@ -245,12 +246,24 @@ const ARG_LABELS: Record<string, Localized> = {
 
 const MAX_DETAILS = 6
 const MAX_VALUE = 160
+const SENSITIVE_KEY = /token|secret|password|passwd|api[_-]?key|authorization|credential|private[_-]?key/i
 
 function clipValue(v: unknown): string {
   if (v === null || v === undefined) return ''
   if (typeof v === 'string') return v.length > MAX_VALUE ? `${v.slice(0, MAX_VALUE)}…` : v
-  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
-  const text = Array.isArray(v) ? v.map((x) => (typeof x === 'object' ? '…' : String(x))).join('، ') : JSON.stringify(v)
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v)
+  let text: string
+  if (Array.isArray(v)) {
+    text = v.map((x) => (x !== null && (typeof x === 'object' || typeof x === 'function') ? '…' : String(x))).join('، ')
+  } else if (typeof v === 'function' || typeof v === 'symbol') {
+    return ''
+  } else {
+    try {
+      text = JSON.stringify(v) ?? ''
+    } catch {
+      text = String(v)
+    }
+  }
   return text.length > MAX_VALUE ? `${text.slice(0, MAX_VALUE)}…` : text
 }
 
@@ -290,7 +303,7 @@ export function describeOperation(platform: IntegrationId, facts: ToolFacts, arg
   if (args && typeof args === 'object' && !Array.isArray(args)) {
     for (const [key, raw] of Object.entries(args as Record<string, unknown>)) {
       if (details.length >= MAX_DETAILS) break
-      const value = clipValue(raw)
+      const value = SENSITIVE_KEY.test(key) ? '••••••' : clipValue(raw)
       if (!value) continue
       const label = ARG_LABELS[key] ?? { ar: humanizeKey(key), en: humanizeKey(key) }
       details.push({ label, value })

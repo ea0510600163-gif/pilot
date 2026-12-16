@@ -1,4 +1,5 @@
 import type { Block, Msg, ToolSchema } from './types'
+import { parseArgs } from './transport'
 
 export function xmlToolsPrompt(tools: ToolSchema[]): string {
   const lines = tools.map((t) => {
@@ -20,6 +21,10 @@ Available tools:
 ${lines.join('\n')}`
 }
 
+function attr(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
 export function encodeMessagesXml(msgs: Msg[]): Msg[] {
   const names = new Map<string, string>()
   return msgs.map((m) => {
@@ -32,7 +37,7 @@ export function encodeMessagesXml(msgs: Msg[]): Msg[] {
         parts.push(`<tool_call>${JSON.stringify({ name: b.name, arguments: b.input })}</tool_call>`)
       } else if (b.type === 'tool_result') {
         const safeContent = b.content.replace(/<\s*(\/?)\s*(tool_result|tool_call)\b/gi, '&lt;$1$2')
-        parts.push(`<tool_result name="${names.get(b.tool_use_id) ?? 'tool'}" id="${b.tool_use_id}"${b.is_error ? ' error="true"' : ''}>\n${safeContent}\n</tool_result>`)
+        parts.push(`<tool_result name="${attr(names.get(b.tool_use_id) ?? 'tool')}" id="${attr(b.tool_use_id)}"${b.is_error ? ' error="true"' : ''}>\n${safeContent}\n</tool_result>`)
         for (const im of b.images ?? []) images.push({ type: 'image', mediaType: im.mediaType, data: im.data })
       } else images.push(b)
     }
@@ -46,26 +51,67 @@ interface ParsedXml {
   errors: string[]
 }
 
+const OPEN_TAG = '<tool_call>'
+const CLOSE_TAG = '</tool_call>'
+const MAX_CLOSE_ATTEMPTS = 16
+
+function parseCallBody(rawBody: string): { name: string; input: any } {
+  const body = rawBody.replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
+  const j = JSON.parse(body) as any
+  const name = j?.name ?? j?.tool
+  if (typeof name !== 'string' || !name) throw new Error('missing name')
+  const rawInput = j.arguments ?? j.input ?? j.args ?? {}
+  return { name, input: typeof rawInput === 'string' ? parseArgs(rawInput) : rawInput }
+}
+
 export function parseXmlCalls(raw: string): ParsedXml {
   const calls: ParsedXml['calls'] = []
   const errors: string[] = []
-  const opens = (raw.match(/<tool_call>/g) ?? []).length
-  const closes = (raw.match(/<\/tool_call>/g) ?? []).length
-  if (opens > closes) errors.push(`tool_call غير مغلق (${opens - closes})`)
-  const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(raw))) {
-    const body = m[1].replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
-    try {
-      const j = JSON.parse(body)
-      const name = j.name ?? j.tool
-      if (!name) throw new Error('missing name')
-      calls.push({ name, input: j.arguments ?? j.input ?? j.args ?? {} })
-    } catch (e) {
-      errors.push(`tool_call غير صالح (${(e as Error).message}): ${body.slice(0, 160)}`)
+  let text = ''
+  let rest = raw
+  for (;;) {
+    const start = rest.indexOf(OPEN_TAG)
+    if (start < 0) {
+      text += rest
+      break
     }
-    if (m[0] === '' || re.lastIndex >= raw.length) break
+    text += rest.slice(0, start)
+    const afterOpen = start + OPEN_TAG.length
+    const firstClose = rest.indexOf(CLOSE_TAG, afterOpen)
+    if (firstClose < 0) {
+      const tail = rest.slice(start)
+      const unclosed = (tail.match(/<tool_call>/g) ?? []).length
+      errors.push(`tool_call غير مغلق (${unclosed})`)
+      text += tail
+      break
+    }
+    let consumed = -1
+    let firstBody = ''
+    let firstErr: Error | null = null
+    let searchFrom = afterOpen
+    for (let attempt = 0; attempt < MAX_CLOSE_ATTEMPTS; attempt++) {
+      const close = rest.indexOf(CLOSE_TAG, searchFrom)
+      if (close < 0) break
+      const body = rest.slice(afterOpen, close)
+      try {
+        const call = parseCallBody(body)
+        calls.push(call)
+        consumed = close + CLOSE_TAG.length
+        break
+      } catch (e) {
+        if (attempt === 0) {
+          firstBody = body.replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
+          firstErr = e as Error
+        }
+        searchFrom = close + CLOSE_TAG.length
+      }
+    }
+    if (consumed >= 0) {
+      rest = rest.slice(consumed)
+      continue
+    }
+    errors.push(`tool_call غير صالح (${firstErr?.message ?? 'parse error'}): ${firstBody.slice(0, 160)}`)
+    rest = rest.slice(firstClose + CLOSE_TAG.length)
   }
-  const text = raw.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').trim()
-  return { text, calls, errors }
+  return { text: text.trim(), calls, errors }
 }

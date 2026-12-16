@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $repoRoot = Split-Path -Parent $root
 $projectRef = 'odtsddwvillhlzrvsvqt'
-$siteUrl = 'https://ea0510600163-gif.github.io/pilot-billing'
+$siteUrl = 'https://pilotdesktop.com'
 $projectUrl = "https://$projectRef.supabase.co"
 $envPath = Join-Path $root '.env'
 Push-Location $repoRoot
@@ -47,8 +47,13 @@ foreach ($name in $requiredNames) {
   $secrets[$name] = $value
 }
 
-if ($secrets['UPSTREAM_MODEL'] -cne 'subq-savant-1.4') { throw 'UPSTREAM_MODEL must be subq-savant-1.4 for the temporary Madar test.' }
-if ($secrets['UPSTREAM_BASE_URL'].TrimEnd('/') -cne 'https://api.subq.ai/v1') { throw 'UPSTREAM_BASE_URL must point to the documented SubQ API endpoint.' }
+$museRoutes = @{
+  'https://api.meta.ai/v1'         = 'muse-ember-1.1'
+  'https://openrouter.ai/api/v1'   = 'meta/muse-ember-1.1'
+}
+$upstreamBase = $secrets['UPSTREAM_BASE_URL'].TrimEnd('/')
+if (-not $museRoutes.ContainsKey($upstreamBase)) { throw 'UPSTREAM_BASE_URL must be the official Meta API or OpenRouter endpoint.' }
+if ($secrets['UPSTREAM_MODEL'] -cne $museRoutes[$upstreamBase]) { throw "UPSTREAM_MODEL must be $($museRoutes[$upstreamBase]) for $upstreamBase." }
 try {
   $inputRate = [double]::Parse($secrets['INPUT_COST_PER_MTOK'], [Globalization.CultureInfo]::InvariantCulture)
   $outputRate = [double]::Parse($secrets['OUTPUT_COST_PER_MTOK'], [Globalization.CultureInfo]::InvariantCulture)
@@ -107,7 +112,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Setting Edge Function secrets failed.' }
 foreach ($fn in 'billing-wallet', 'billing-checkout', 'gumroad-webhook', 'license-activate', 'nt-chat', 'account-bridge', 'account-delete') {
   if (-not (Test-Path -LiteralPath (Join-Path $root "functions\$fn\index.ts"))) { throw "Required Edge Function $fn is missing." }
   "Deploying $fn..."
-  & npx --yes supabase@3.5.0 functions deploy $fn --remote=$projectRef --no-verify-jwt --yes
+  if ($fn -in @('billing-checkout', 'gumroad-webhook', 'account-bridge')) {
+    & npx --yes supabase@3.5.0 functions deploy $fn --remote=$projectRef --no-verify-jwt --yes
+  } else {
+    & npx --yes supabase@3.5.0 functions deploy $fn --remote=$projectRef --yes
+  }
   if ($LASTEXITCODE -ne 0) { throw "Deploying $fn failed." }
 }
 
@@ -117,7 +126,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Gumroad webhook registration failed.' }
 
 $auth = @{
   site_url = $siteUrl
-  uri_allow_list = "$siteUrl/**, https://pilot-billing.pages.dev/**, https://ea0510600163-gif.github.io/nt-studio-billing/**"
+  uri_allow_list = "$siteUrl, $siteUrl/**, https://pilot-nt-studio.pages.dev/**, https://ea0510600163-gif.github.io/pilot-billing/**"
 }
 if ($googleId) {
   $auth.external_google_enabled = $true
@@ -138,6 +147,6 @@ Invoke-RestMethod -Method Patch -Uri "https://api.supabase.com/v1/projects/$proj
 'Done. Summary:'
 "  - Target: $projectRef"
 "  - Edge secrets: $($secrets.Keys -join ', ')"
-'  - Database migrations applied and five Edge Functions deployed.'
+'  - Database migrations applied and seven Edge Functions deployed.'
 '  - Gumroad webhooks registered and tested.'
 "  - Auth redirects updated; Google=$(if ($googleId) { 'configured' } else { 'unchanged' }); GitHub=$(if ($githubId) { 'configured' } else { 'unchanged' })"

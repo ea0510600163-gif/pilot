@@ -4,8 +4,8 @@
 // The upstream provider key lives ONLY in this function's secrets; the app
 // never sees it. Every request reserves credits first and settles afterwards.
 //
-// Deploy: supabase functions deploy nt-chat --no-verify-jwt
-// (the function verifies the user JWT itself through supabase.auth.getUser)
+// Deploy: supabase functions deploy nt-chat (verify_jwt stays on; the function
+// still verifies the user JWT itself through supabase.auth.getUser)
 
 import { createClient } from 'npm:@supabase/supabase-js@2.90.0'
 import { creditRates, creditsFor, env, estimateTokens, json, preflight, supabaseKeys } from '../_shared/util.ts'
@@ -23,11 +23,14 @@ const ALLOWED_FIELDS = [
   'seed'
 ] as const
 
+const REASONING_EFFORTS = new Set(['medium', 'high', 'xhigh'])
 const MAX_MESSAGES = 200
 const MAX_PROMPT_CHARS = 400_000
-const REQUESTS_PER_MINUTE = 20
+const FREE_REQUESTS_PER_MINUTE = 10
+const PAID_REQUESTS_PER_MINUTE = 60
 const FREE_REQUESTS_PER_DAY = 40
-const MAX_OUTPUT_TOKENS = 20_000
+const FREE_MAX_OUTPUT_TOKENS = 4_000
+const MAX_OUTPUT_TOKENS = 32_000
 const DEFAULT_OUTPUT_TOKENS = 1_024
 // Prompt + tool definitions overhead of the NT Studio agent loop.
 const PROMPT_OVERHEAD_TOKENS = 2_000
@@ -48,9 +51,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const supabaseUrl = env('SUPABASE_URL')
   const { publishable, secret } = supabaseKeys()
   // Experimental defaults match supabase/.env.example; set the env vars to override.
-  const upstreamBase = env('UPSTREAM_BASE_URL', 'https://api.subq.ai/v1')
+  const upstreamBase = env('UPSTREAM_BASE_URL', 'https://api.meta.ai/v1')
   const upstreamKey = env('UPSTREAM_API_KEY')
-  const upstreamModel = env('UPSTREAM_MODEL', 'subq-savant-1.4')
+  const upstreamModel = env('UPSTREAM_MODEL', 'muse-ember-1.1')
   const rates = creditRates()
 
   if (!supabaseUrl || !publishable || !secret || !upstreamKey || !rates) {
@@ -76,12 +79,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // --- profile (rate limits are enforced atomically inside claim_reservation) -
   const { data: profile, error: profileError } = await admin
     .from('profiles')
-    .select('plan_id, subscription_status, credits, reserved, lifetime_access')
+    .select('plan_id, subscription_status, credits, reserved, lifetime_access, current_period_end')
     .eq('user_id', user.id)
     .maybeSingle()
   if (profileError) return json({ error: 'usage_service_error' }, 503)
   if (!profile) return json({ error: 'no_profile' }, 403)
   const lifetime = profile.lifetime_access === true
+  const periodEnd = profile.current_period_end ? Date.parse(profile.current_period_end) : NaN
+  const paidThrough = profile.subscription_status === 'active'
+    || (profile.subscription_status === 'cancelled' && Number.isFinite(periodEnd) && periodEnd > Date.now())
 
   // --- request --------------------------------------------------------------
   const rawBody = await req.text().catch(() => '')
@@ -97,17 +103,25 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
   if (body.messages.length > MAX_MESSAGES) return json({ error: 'bad_request', message: 'too many messages' }, 400)
 
+  const subscribed = lifetime || paidThrough
+  const requestedEffort = body.reasoning_effort
+  if (requestedEffort !== undefined && (typeof requestedEffort !== 'string' || !REASONING_EFFORTS.has(requestedEffort))) {
+    return json({ error: 'bad_request', message: 'reasoning_effort must be medium, high or xhigh' }, 400)
+  }
+  if (!subscribed && requestedEffort !== undefined && requestedEffort !== 'medium') {
+    return json({ error: 'subscription_required', message: 'Pilot and Pilot Pro need a subscription. Use Pilot Lite or subscribe.' }, 403)
+  }
+  const outputCap = subscribed ? MAX_OUTPUT_TOKENS : FREE_MAX_OUTPUT_TOKENS
   const requestedMax = Number(body.max_tokens ?? body.max_completion_tokens ?? DEFAULT_OUTPUT_TOKENS)
-  const maxTokens = Math.min(Math.max(Number.isFinite(requestedMax) ? Math.floor(requestedMax) : DEFAULT_OUTPUT_TOKENS, 1), MAX_OUTPUT_TOKENS)
-  const isSubqModel = upstreamModel.toLowerCase() === 'subq-savant-1.4'
+  const maxTokens = Math.min(Math.max(Number.isFinite(requestedMax) ? Math.floor(requestedMax) : DEFAULT_OUTPUT_TOKENS, 1), outputCap)
   const payload: Record<string, unknown> = { model: upstreamModel }
   for (const key of ALLOWED_FIELDS) {
     if (body[key] !== undefined) payload[key] = body[key]
   }
+  payload.reasoning_effort = requestedEffort ?? (subscribed ? 'high' : 'medium')
   payload.max_tokens = maxTokens
   payload.stream = body.stream !== false
-  if (isSubqModel) payload.temperature = 1
-  else if (payload.stream) payload.stream_options = { include_usage: true }
+  if (payload.stream) payload.stream_options = { include_usage: true }
 
   const promptText = JSON.stringify(payload)
   if (promptText.length > MAX_PROMPT_CHARS) return json({ error: 'context_too_large' }, 413)
@@ -120,8 +134,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     p_request_id: requestId,
     p_model: upstreamModel,
     p_amount: lifetime ? 0 : reserve,
-    p_apply_daily: !lifetime && profile.subscription_status !== 'active',
-    p_minute_limit: REQUESTS_PER_MINUTE,
+    p_apply_daily: !lifetime && !paidThrough,
+    p_minute_limit: subscribed ? PAID_REQUESTS_PER_MINUTE : FREE_REQUESTS_PER_MINUTE,
     p_daily_limit: FREE_REQUESTS_PER_DAY
   })
   if (reserveError) return json({ error: 'credit_service_error' }, 500)
@@ -147,17 +161,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
 
   const settleReservation = async (inputTokens: number, outputTokens: number) => {
-    const { data, error } = await admin.rpc('settle_credits', {
-      p_request_id: requestId,
-      p_input_tokens: inputTokens,
-      p_output_tokens: outputTokens,
-      p_credits: creditsFor(inputTokens, outputTokens, rates),
-      p_model: upstreamModel
-    })
-    if (error || data?.ok !== true) {
-      await releaseReservation()
-      throw new Error('credit_settlement_failed')
+    const credits = creditsFor(inputTokens, outputTokens, rates)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { data, error } = await admin.rpc('settle_credits', {
+        p_request_id: requestId,
+        p_input_tokens: inputTokens,
+        p_output_tokens: outputTokens,
+        p_credits: credits,
+        p_model: upstreamModel
+      })
+      if (!error && data?.ok === true) return
     }
+    await releaseReservation()
+    throw new Error('credit_settlement_failed')
   }
 
   // --- forward (whitelisted fields only; the model is always ours) ----------

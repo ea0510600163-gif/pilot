@@ -47,10 +47,11 @@ export const shellTools: Tool[] = [
           if (!p.running && p.exitCode !== 0) return fail(head)
           return ok(head)
         }
-        const limit = Math.min(Math.max(Number(i.timeout_sec) || ctx.settings().commandTimeoutSec, 5), 1800) * 1000
+        const limit = Math.min(Math.max(Number(i.timeout_sec) || ctx.settings().commandTimeoutSec || 600, 5), 1800) * 1000
         await waitFor(() => !p.running, limit, ctx.signal, 100)
         if (ctx.signal.aborted) throw abortError()
-        const out = clip(processes.readNew(p), 50000)
+        const rawOut = processes.readNew(p)
+        const out = clip(rawOut, 50000)
         if (p.running) {
           const urls = detectUrls(p.buf)
           p.kill()
@@ -58,7 +59,7 @@ export const shellTools: Tool[] = [
             `⏱ تجاوز المهلة (${limit / 1000}ث) وتم إيقاف الأمر. إن كان خادماً مستمراً فاستخدم background=true. ${urls.length ? 'لوحظت الروابط: ' + urls.join(', ') : ''}\n--- المخرجات حتى الآن ---\n${out}`
           )
         }
-        const body = `exit code: ${p.exitCode}\n--- output ---\n${out || '(لا مخرجات)'}`
+        const body = `exit code: ${p.exitCode}\nstatus: ${p.exitCode === 0 ? 'completed' : 'failed'}${rawOut.length > 50000 ? '\ntruncated: output exceeded 50000 chars (excerpt head/tail shown)' : ''}\n--- output ---\n${out || '(لا مخرجات)'}`
         if (p.exitCode === 0) {
           const notes = [installNote(String(i.command)), arabicPathAdvice(String(i.command))].filter(Boolean)
           return ok(notes.length ? `${body}\n\n${notes.join('\n\n')}` : body)

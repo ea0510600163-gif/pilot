@@ -8,6 +8,7 @@ const api: NtApi = {
   account: {
     state: () => inv('account:state'),
     wallet: () => inv('account:wallet'),
+    activity: () => inv('account:activity'),
     activateLicense: (licenseKey) => inv('account:activateLicense', licenseKey),
     signIn: () => inv('account:signIn'),
     openCheckout: (plan: string | null) => inv('account:openCheckout', plan),
@@ -60,6 +61,7 @@ const api: NtApi = {
     rename: (id, title) => inv('sessions:rename', id, title),
     setPinned: (id, pinned) => inv('sessions:setPinned', id, pinned),
     setArchived: (id, archived) => inv('sessions:setArchived', id, archived),
+    setPermissionMode: (id, mode) => inv('sessions:setPermissionMode', id, mode),
     deletePermanent: (id) => inv('sessions:deletePermanent', id),
     fork: (id) => inv('sessions:fork', id),
     rewind: (id, msgIndex, restoreFiles) => inv('sessions:rewind', id, msgIndex, restoreFiles),
@@ -74,7 +76,7 @@ const api: NtApi = {
     emergencyStop: () => inv('agent:emergencyStop')
   },
   permission: {
-    answer: (requestId, ok) => inv('permission:answer', requestId, ok)
+    answer: (requestId, answer) => inv('permission:answer', requestId, answer)
   },
   integrations: {
     list: () => inv('integrations:list'),
@@ -124,6 +126,7 @@ const api: NtApi = {
   },
   app: {
     info: () => inv('app:info'),
+    browsers: () => inv('app:browsers'),
     openDataFolder: (which) => inv('app:openDataFolder', which)
   },
   fs: {
@@ -134,9 +137,40 @@ const api: NtApi = {
   },
   term: {
     procs: () => inv('term:procs'),
-    replay: (id) => inv('term:replay', id),
+    replay: (id, since) => inv('term:replay', id, since),
     input: (id, d) => inv('term:input', id, d),
     stop: (id) => inv('term:stop', id)
+  },
+  clipboard: {
+    writeText: (text) => inv('clipboard:writeText', text)
+  },
+  dictation: {
+    transcribe: (audioBase64, mimeType, lang) => inv('dictation:transcribe', audioBase64, mimeType, lang)
+  },
+  montage: {
+    render: (id, out, codec) => inv('montage:render', id, out, codec),
+    chooseOut: (id) => inv('montage:chooseOut', id),
+    openOut: (id) => inv('montage:openOut', id),
+    writeTimeline: (id, content) => inv('montage:writeTimeline', id, content),
+    writeFrames: (jobId, frames) => inv('montage:writeFrames', jobId, frames),
+    finishExport: (jobId) => inv('montage:finishExport', jobId),
+    failExport: (jobId, message) => inv('montage:failExport', jobId, message),
+    frameResult: (requestId, result) => inv('montage:frameResult', requestId, result),
+    assetUrl: (id, rel) => inv('montage:assetUrl', id, rel)
+  },
+  game: {
+    stock: () => inv('game:stock'),
+    stockUrl: (id) => inv('game:stockUrl', id),
+    sendStockPreview: (requestId, data) => inv('game:stockPreviewResult', requestId, data),
+    importStock: (sid, id) => inv('game:importStock', sid, id),
+    readScene: (sid) => inv('game:readScene', sid),
+    writeScene: (sid, content) => inv('game:writeScene', sid, content)
+  },
+  site: {
+    writeTokens: (sid, content) => inv('site:writeTokens', sid, content)
+  },
+  appConfig: {
+    writeConfig: (sid, content) => inv('app:writeConfig', sid, content)
   },
   on(channel: EventChannel, cb) {
     if (!(EVENT_CHANNELS as readonly string[]).includes(channel)) throw new Error('قناة غير مسموحة')
@@ -147,4 +181,14 @@ const api: NtApi = {
 }
 
 const pageUrl = (globalThis as { location?: { href?: string } }).location?.href ?? ''
-if (isLocalUrl(pageUrl)) contextBridge.exposeInMainWorld('nt', api)
+const isAppPage = (href: string): boolean => {
+  try {
+    const u = new URL(href)
+    if (u.protocol !== 'file:') return isLocalUrl(href)
+    const p = u.pathname.replace(/\\/g, '/').toLowerCase()
+    return p.endsWith('/renderer/index.html') || p.endsWith('/renderer/hud.html')
+  } catch {
+    return false
+  }
+}
+if (isAppPage(pageUrl)) contextBridge.exposeInMainWorld('nt', api)

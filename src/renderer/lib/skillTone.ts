@@ -9,4 +9,4 @@ export const skillTone = (id: string): SkillTone => {
 }
 
 export const skillInitial = (label: string, id: string): string =>
-  (label.trim() || id.trim() || '?').charAt(0).toUpperCase()
+  ([...(label.trim() || id.trim() || '?')][0] ?? '?').toUpperCase()

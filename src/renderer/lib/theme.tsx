@@ -16,8 +16,12 @@ const Ctx = createContext<ThemeCtx | null>(null)
 const QUERY = '(prefers-color-scheme: light)'
 
 const read = (): ThemeMode => {
-  const v = localStorage.getItem(KEY)
-  return v === 'light' || v === 'dark' || v === 'system' ? v : 'dark'
+  try {
+    const v = localStorage.getItem(KEY)
+    return v === 'light' || v === 'dark' || v === 'system' ? v : 'dark'
+  } catch {
+    return 'dark'
+  }
 }
 
 function systemTheme(): EffectiveTheme {
@@ -39,10 +43,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', effective)
-    localStorage.setItem(KEY, mode)
+    try { localStorage.setItem(KEY, mode) } catch {}
   }, [effective, mode])
 
-  const toggle = useCallback(() => setMode((m) => (m === 'light' ? 'dark' : 'light')), [])
+  const toggle = useCallback(() => setMode(effective === 'light' ? 'dark' : 'light'), [effective])
 
   return <Ctx.Provider value={{ mode, effective, setMode, toggle }}>{children}</Ctx.Provider>
 }

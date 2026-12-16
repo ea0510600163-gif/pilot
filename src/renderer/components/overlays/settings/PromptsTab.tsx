@@ -42,7 +42,7 @@ function PromptCard({ icon, title, desc, value, onChange, placeholder, defaultTe
   )
 }
 
-export default function PromptsTab() {
+export default function PromptsTab({ onDirty }: { onDirty?: (dirty: boolean) => void }) {
   const settings = useStore((s) => s.settings)
   const defaultPrompts = useStore((s) => s.defaultPrompts)
   const setSettings = useStore((s) => s.setSettings)
@@ -52,23 +52,28 @@ export default function PromptsTab() {
   const [persona, setPersona] = useState(settings?.persona ?? '')
   const [studioPrompt, setStudioPrompt] = useState(settings?.studioPrompt ?? '')
   const [agentPrompt, setAgentPrompt] = useState(settings?.agentPrompt ?? '')
+  const [saving, setSaving] = useState(false)
 
-  useEffect(() => { setPersona(settings?.persona ?? '') }, [settings?.persona])
-  useEffect(() => { setStudioPrompt(settings?.studioPrompt ?? '') }, [settings?.studioPrompt])
-  useEffect(() => { setAgentPrompt(settings?.agentPrompt ?? '') }, [settings?.agentPrompt])
+  const dirty = persona !== (settings?.persona ?? '') || studioPrompt !== (settings?.studioPrompt ?? '') || agentPrompt !== (settings?.agentPrompt ?? '')
+  useEffect(() => { onDirty?.(dirty) }, [dirty, onDirty])
+  useEffect(() => () => onDirty?.(false), [onDirty])
 
   if (!settings) return null
 
   const savePrompts = async () => {
+    if (saving) return
+    setSaving(true)
     try {
-      await setSettings({
-        studioPrompt: studioPrompt.trim(),
-        agentPrompt: agentPrompt.trim(),
-        persona: persona.trim()
-      })
+      const next = { studioPrompt: studioPrompt.trim(), agentPrompt: agentPrompt.trim(), persona: persona.trim() }
+      await setSettings(next)
+      setStudioPrompt(next.studioPrompt)
+      setAgentPrompt(next.agentPrompt)
+      setPersona(next.persona)
       notify(lang === 'ar' ? 'حُفظت إعدادات برومنت الوكلاء بنجاح' : 'Agent prompt settings saved successfully', 'info')
     } catch (e) {
       notify(lang === 'ar' ? `تعذّر حفظ البرومنت: ${errText(e)}` : `Could not save prompts: ${errText(e)}`, 'error')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -108,8 +113,8 @@ export default function PromptsTab() {
       />
 
       <div className="set-actions">
-        <p className="set-hint">{lang === 'ar' ? 'تُحفظ التغييرات في الإعدادات وتُستخدم عند بناء تعليمات النظام.' : 'Changes are saved to settings and used when system instructions are built.'}</p>
-        <button type="button" className="btn btn-brass" onClick={() => void savePrompts()}>
+        <p className="set-hint">{dirty ? (lang === 'ar' ? 'لديك تغييرات غير محفوظة — إغلاق الإعدادات سيطلب تأكيداً قبل تجاهلها.' : 'You have unsaved changes — closing Settings will ask before discarding them.') : (lang === 'ar' ? 'تُحفظ التغييرات في الإعدادات وتُستخدم عند بناء تعليمات النظام.' : 'Changes are saved to settings and used when system instructions are built.')}</p>
+        <button type="button" className="btn btn-brass" disabled={saving} onClick={() => void savePrompts()}>
           <Check size={15} /> {lang === 'ar' ? 'حفظ جميع إعدادات البرومنت' : 'Save all prompt settings'}
         </button>
       </div>

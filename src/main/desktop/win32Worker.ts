@@ -110,7 +110,9 @@ export function windowMatchesQuery(title: string, proc: string, query: string): 
   if (q === 'mspaint') q = 'paint'
   const t = String(title ?? '').toLowerCase()
   const p = String(proc ?? '').toLowerCase()
-  return (p.length > 0 && p.includes(q)) || t.includes(q)
+  if (p === q) return true
+  if (q === 'paint' && p === 'mspaint') return true
+  return t.includes(q)
 }
 
 import { PS_WORKER_SCRIPT } from './workerScript'
@@ -132,10 +134,40 @@ export class Win32Worker {
   private buf = ''
   private scriptPath: string | null = null
   private bootErr = ''
+  private bootToken = 0
+  private bootReject: ((err: Error) => void) | null = null
+  private booting = false
+  private bootDestroyed = false
 
   async ensure(): Promise<void> {
-    if (this.proc && !this.proc.killed && this.readyPromise) return this.readyPromise
-    this.readyPromise = new Promise<void>((resolve, reject) => {
+    if (this.readyPromise && (this.booting || (this.proc && !this.proc.killed))) return this.readyPromise
+    this.bootDestroyed = false
+    this.booting = true
+    this.readyPromise = (async () => {
+      let lastErr: Error = new Error('تعذّر تشغيل محرك Win32')
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const token = ++this.bootToken
+          try {
+            await this.bootOnce(token)
+            this.readyPromise = Promise.resolve()
+            return
+          } catch (e) {
+            lastErr = e instanceof Error ? e : new Error(String(e))
+            if (this.bootDestroyed) throw lastErr
+          }
+        }
+        throw lastErr
+      } finally {
+        this.booting = false
+      }
+    })()
+    return this.readyPromise
+  }
+
+  private bootOnce(token: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.bootReject = reject
       try {
         this.bootErr = ''
         const scriptPath = join(tmpdir(), `nt-studio-win32-worker-${process.pid}-${++this.bootId}-${Math.random().toString(36).slice(2, 10)}.ps1`)
@@ -154,7 +186,8 @@ export class Win32Worker {
           if (!settled) {
             settled = true
             if (this.proc === child) this.proc = null
-            this.readyPromise = null
+            if (this.bootToken === token) this.readyPromise = null
+            if (this.bootToken === token) this.bootReject = null
             reject(new Error('انتهت مهلة تشغيل محرك سطح المكتب Win32' + (this.bootErr ? `: ${this.bootErr.slice(-300)}` : '')))
             try { child.kill() } catch {}
           }
@@ -172,6 +205,7 @@ export class Win32Worker {
               const msg = JSON.parse(line)
               if (msg.ready && !settled) {
                 settled = true
+                if (this.bootToken === token) this.bootReject = null
                 clearTimeout(bootTimer)
                 resolve()
                 continue
@@ -196,15 +230,19 @@ export class Win32Worker {
           this.bootErr = (this.bootErr + String(chunk)).slice(-2000)
         })
 
+        child.stdin.on('error', () => {})
+        child.stdout.on('error', () => {})
+
         child.on('error', (e) => {
           if (!settled) {
             settled = true
+            if (this.bootToken === token) this.bootReject = null
             clearTimeout(bootTimer)
             reject(e)
           }
           if (this.proc === child) {
             this.proc = null
-            this.readyPromise = null
+            if (this.bootToken === token) this.readyPromise = null
             this.rejectPending('تعذّر الاتصال بمحرك Win32')
           }
         })
@@ -220,11 +258,13 @@ export class Win32Worker {
           }
           if (!settled) {
             settled = true
+            if (this.bootToken === token) this.bootReject = null
             clearTimeout(bootTimer)
             reject(new Error('توقف محرك Win32 أثناء الإقلاع'))
           }
         })
       } catch (e) {
+        if (this.bootToken === token) this.bootReject = null
         if (this.scriptPath) {
           try { unlinkSync(this.scriptPath) } catch {}
           this.scriptPath = null
@@ -235,7 +275,6 @@ export class Win32Worker {
         reject(e instanceof Error ? e : new Error(String(e)))
       }
     })
-    return this.readyPromise
   }
 
   async call<T = any>(cmd: string, payload: Record<string, unknown> = {}, timeoutMs = 10000): Promise<T> {
@@ -251,8 +290,8 @@ export class Win32Worker {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.inflight?.id === id) this.inflight = null
-        try { this.destroy() } catch {}
         reject(new Error(`انتهت مهلة أمر سطح المكتب (${cmd})`))
+        this.scheduleProbe()
       }, timeoutMs)
       this.inflight = { id, resolve, reject, timer }
       const line = JSON.stringify({ ...payload, id, cmd }) + '\n'
@@ -266,6 +305,37 @@ export class Win32Worker {
         this.proc!.stdin.write(line, 'utf8', (e) => { if (e) failWrite(e) })
       } catch (e) {
         failWrite(e instanceof Error ? e : new Error(String(e)))
+      }
+    })
+  }
+
+  private scheduleProbe(): void {
+    const probe = () => this.probeOnce()
+    this.callChain = this.callChain.then(probe, probe)
+  }
+
+  private async probeOnce(): Promise<void> {
+    if (!this.proc || this.proc.killed) return
+    const id = ++this.seq
+    await new Promise<void>((resolve) => {
+      let done = false
+      let timer: ReturnType<typeof setTimeout>
+      const finish = (destroyWorker: boolean) => {
+        if (done) return
+        done = true
+        if (this.inflight?.id === id) this.inflight = null
+        clearTimeout(timer)
+        if (destroyWorker) {
+          try { this.destroy() } catch {}
+        }
+        resolve()
+      }
+      timer = setTimeout(() => finish(true), 13000)
+      this.inflight = { id, resolve: () => finish(false), reject: () => finish(true), timer }
+      try {
+        this.proc!.stdin.write(JSON.stringify({ id, cmd: 'cursor' }) + '\n', 'utf8', (e) => { if (e) finish(true) })
+      } catch {
+        finish(true)
       }
     })
   }
@@ -290,6 +360,11 @@ export class Win32Worker {
   }
 
   destroy() {
+    this.bootToken++
+    this.bootDestroyed = true
+    const bootReject = this.bootReject
+    this.bootReject = null
+    if (bootReject) bootReject(new Error('أُوقف محرك Win32'))
     this.rejectPending('أُوقف محرك Win32')
     this.cleanupScript()
     const child = this.proc

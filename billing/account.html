@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://odtsddwvillhlzrvsvqt.supabase.co; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta name="robots" content="noindex,nofollow">
+    <meta name="theme-color" content="#1d1d1d">
+    <meta name="description" content="حسابك في Pilot: رصيدك واشتراكك وآخر الحركات في مكان واحد، بأمان ودون مشاركة بيانات إضافية.">
+    <link rel="canonical" href="https://ea0510600163-gif.github.io/pilot-billing/account.html">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="حسابي — Pilot">
+    <meta property="og:description" content="حسابك في Pilot: رصيدك واشتراكك وآخر الحركات في مكان واحد.">
+    <meta property="og:image" content="https://ea0510600163-gif.github.io/pilot-billing/assets/hero.jpg">
+    <meta property="og:url" content="https://ea0510600163-gif.github.io/pilot-billing/account.html">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>حسابي — Pilot</title>
+    <link rel="icon" href="./assets/icon.png">
+    <link rel="stylesheet" href="./styles.css?v=5">
+  </head>
+  <body>
+    <header class="bar wrap">
+      <a href="./" class="brand" aria-label="Pilot" data-local-link><img class="mark" src="./assets/icon.png" width="32" height="32" alt="">Pilot</a>
+      <nav aria-label="التنقل الرئيسي" data-label="nav">
+        <a href="./" data-text="home" data-local-link>الرئيسية</a>
+        <a href="./plans.html" data-text="plans" data-local-link>الباقات</a>
+        <a href="./download.html" data-text="download" data-local-link>التحميل</a>
+      </nav>
+      <button class="language" id="language" type="button" lang="en" aria-label="English">EN</button>
+    </header>
+    <main class="auth-page wrap">
+      <section class="auth-card account-card" id="account-loading" aria-labelledby="account-title">
+        <p class="model">Pilot</p>
+        <h1 id="account-title" data-text="heading">حسابي</h1>
+        <p id="account-status" class="status" role="status" aria-live="polite" data-state="loading" data-text="loading">جارٍ تحميل حسابك…</p>
+        <div class="site-actions" id="account-retry-actions" hidden>
+          <button class="button primary" id="account-retry" type="button" data-text="retry">إعادة المحاولة</button>
+          <a class="button secondary" href="./sign-in.html" data-text="signIn" data-local-link>تسجيل الدخول</a>
+        </div>
+      </section>
+      <section class="auth-card account-card" id="account" hidden aria-labelledby="account-title-live">
+        <p class="model">Pilot</p>
+        <h1 id="account-title-live" data-text="heading">حسابي</h1>
+        <div class="account-identity">
+          <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
+          <div class="account-who">
+            <span class="account-email" id="account-email" dir="ltr"></span>
+            <span class="account-state" id="account-state"></span>
+          </div>
+          <button class="button secondary" id="account-sign-out" type="button" data-text="signOut">خروج</button>
+        </div>
+        <div class="account-wallet" aria-busy="true" id="account-wallet">
+          <div class="account-figure">
+            <span class="account-label" data-text="available">الرصيد المتاح</span>
+            <b class="account-amount" id="account-available" dir="ltr">—</b>
+          </div>
+          <div class="account-figure">
+            <span class="account-label" data-text="reserved">المحجوز مؤقتًا</span>
+            <b class="account-amount small" id="account-reserved" dir="ltr">—</b>
+          </div>
+        </div>
+        <div class="account-meta">
+          <div><span class="account-label" data-text="planLabel">الباقة</span><span id="account-plan">—</span></div>
+          <div><span class="account-label" data-text="renewLabel">موعد التجديد</span><span id="account-renewal">—</span></div>
+        </div>
+        <div class="account-ledger" id="account-ledger-wrap" hidden>
+          <h2 class="account-sub" data-text="history">آخر الحركات</h2>
+          <ul class="ledger" id="account-ledger"></ul>
+        </div>
+        <p id="account-note" class="status" role="status" aria-live="polite" hidden></p>
+        <div class="site-actions">
+          <a class="button primary" href="./plans.html" data-text="plans">الباقات</a>
+          <a class="button secondary" id="account-manage" href="https://gumroad.com/library" target="_blank" rel="noopener noreferrer" data-text="manage" hidden>إدارة الاشتراك في Gumroad</a>
+          <a class="button secondary" id="account-open-app" href="nt-studio://account/open" data-text="openApp">فتح Pilot</a>
+        </div>
+        <details class="danger" id="account-danger">
+          <summary data-text="dangerTitle">حذف الحساب</summary>
+          <p class="fine" data-text="dangerBody">حذف الحساب نهائيًا يمسح بريدك ورصيدك واشتراكاتك ومحادثاتك السحابية ولا يمكن التراجع عنه. إن كان لديك اشتراك نشط فأوقفه أولًا من رابط إدارة الاشتراك في إيصال Gumroad حتى لا يتجدد.</p>
+          <label for="account-confirm" data-text="confirmLabel">اكتب DELETE للتأكيد</label>
+          <input id="account-confirm" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" dir="ltr" maxlength="6">
+          <button class="button danger-button" id="account-delete" type="button" disabled data-text="deleteAccount">حذف حسابي نهائيًا</button>
+        </details>
+      </section>
+    </main>
+    <footer class="footer wrap">
+      <span>Pilot</span>
+      <a href="./plans.html" data-text="plans" data-local-link>الباقات</a>
+      <a href="./download.html" data-text="download" data-local-link>التحميل</a>
+      <a href="./privacy.html" data-text="privacy" data-local-link>الخصوصية</a>
+      <a href="./terms.html" data-text="terms" data-local-link>الشروط</a>
+    </footer>
+    <script type="module" src="./account.js?v=1"></script>
+  </body>
+</html>

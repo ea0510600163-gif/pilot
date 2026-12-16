@@ -86,9 +86,13 @@ Deno.test('wallet transaction grants once, reverses receipts and enforces owners
     const base = await Deno.readTextFile(new URL('../migrations/202612070001_subscriptions_core.sql', import.meta.url))
     const migration = await Deno.readTextFile(new URL('../migrations/20261207155741_verified_gumroad_payments.sql', import.meta.url))
     const overages = await Deno.readTextFile(new URL('../migrations/20261208172716_settle_credit_overages.sql', import.meta.url))
+    const ownerAccess = await Deno.readTextFile(new URL('../migrations/20261209100000_owner_lifetime_access.sql', import.meta.url))
+    const cappedSettle = await Deno.readTextFile(new URL('../migrations/20261209130000_atomic_claim_and_capped_settle.sql', import.meta.url))
     await db.exec(base.replace('create extension if not exists pgcrypto;', ''))
     await db.exec(migration)
     await db.exec(overages)
+    await db.exec(ownerAccess)
+    await db.exec(cappedSettle)
     assert.equal((await db.query('select * from public.get_billing_catalog()')).rows.length, 4)
     assert.ok((await db.query<{ checkout_available: boolean }>('select * from public.get_billing_catalog()')).rows.every((plan) => !plan.checkout_available))
     await db.query('insert into auth.users(id,email,email_confirmed_at) values ($1,$2,now()), ($3,$4,now())', [buyer, email, other, 'other@example.test'])
@@ -176,10 +180,10 @@ Deno.test('wallet transaction grants once, reverses receipts and enforces owners
     assert.equal((await reserve(overageBuyer, 20, 'settle-overage')).ok, true)
     const overage = await settle('settle-overage', 40)
     assert.equal(overage.ok, true)
-    assert.equal(overage.charged, 40)
-    assert.equal(overage.unpaid, 0)
-    assert.equal(overage.balance, 60)
-    assert.equal(await balance(overageBuyer), 60)
+    assert.equal(overage.charged, 20)
+    assert.equal(overage.unpaid, 20)
+    assert.equal(overage.balance, 80)
+    assert.equal(await balance(overageBuyer), 80)
 
     assert.equal((await reserve(limitedBuyer, 80, 'other-request')).available, 20)
     assert.equal((await reserve(limitedBuyer, 20, 'settle-limited')).available, 0)
@@ -203,6 +207,20 @@ Deno.test('wallet transaction grants once, reverses receipts and enforces owners
       "select public.release_credits('other-request') as result")).rows[0].result.released, 80)
     assert.equal((await db.query<{ reserved: number }>(
       'select reserved from public.profiles where user_id = $1', [limitedBuyer])).rows[0].reserved, 0)
+
+    const claim = async (user: string, amount: number, request: string, minuteLimit = 20) =>
+      (await db.query<{ result: { ok: boolean; error?: string; available?: number } }>(
+        'select public.claim_reservation($1,$2,$3,$4,false,$5,40) as result',
+        [user, request, 'subq-savant-1.4', amount, minuteLimit])).rows[0].result
+    const claimed = await claim(overageBuyer, 10, 'claim-capped')
+    assert.equal(claimed.ok, true)
+    assert.equal(claimed.available, 70)
+    assert.equal((await claim(overageBuyer, 1000, 'claim-too-big')).error, 'insufficient_credits')
+    assert.equal((await claim(overageBuyer, 1, 'claim-rate', 1)).error, 'rate_limited')
+    const cappedClaim = await settle('claim-capped', 50)
+    assert.equal(cappedClaim.charged, 10)
+    assert.equal(cappedClaim.unpaid, 40)
+    assert.equal(await balance(overageBuyer), 70)
   } finally {
     await db.close()
   }

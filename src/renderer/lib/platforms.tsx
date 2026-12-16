@@ -8,11 +8,12 @@ export function PlatformIcon({ id, size = 18, className }: { id: IntegrationId; 
   if (image) {
     return <img aria-hidden draggable={false} src={image} width={Math.round(size * 1.3)} height={Math.round(size * 1.3)} className={['brand-img', className].filter(Boolean).join(' ')} />
   }
+  const label = PLATFORMS[id]?.name.en ?? String(id).replace(/^custom_/, '').replace(/_/g, ' ')
   return (
     <span className={['int-mono', className].filter(Boolean).join(' ')} style={{ fontSize: Math.round(size * 0.62) }} aria-hidden>
-      {PLATFORMS[id].name.en.charAt(0).toUpperCase()}
+      {(label.trim().charAt(0) || '?').toUpperCase()}
     </span>
   )
 }
 
-export const platformAccent = (id: IntegrationId): string => PLATFORMS[id].accent
+export const platformAccent = (id: IntegrationId): string => PLATFORMS[id]?.accent ?? 'var(--color-mute)'

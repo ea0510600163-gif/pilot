@@ -62,6 +62,10 @@ const ALTERNATION_CYCLES = 3
 const OUTCOME_REPEAT = 5
 const ERROR_PREFIX_LEN = 80
 const ERR_KEY_SEP = ' | '
+const COMPUTER_UNCHANGED_LIMIT = 3
+const POLL_TOOLS: ReadonlySet<string> = new Set(['read_process_output', 'list_processes', 'task_output', 'wait_sessions', 'browser_snapshot', 'browser_screenshot', 'visual_check'])
+const COMPUTER_POLL_ACTIONS: ReadonlySet<string> = new Set(['screenshot', 'cursor_position'])
+const NAME_COUNT_EXEMPT: ReadonlySet<string> = new Set(['computer', 'progress', 'todo_write', 'todo_read', ...POLL_TOOLS])
 
 export function normalizeTarget(input: unknown): string | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
@@ -120,6 +124,54 @@ interface HistEntry {
   name: string
   target: string | null
   page: string | null
+  act: string
+  unchanged: boolean
+}
+
+function computerActionOf(input: unknown): string {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return ''
+  const a = (input as Record<string, unknown>).action
+  return typeof a === 'string' ? a : ''
+}
+
+function pointBucket(v: unknown): number | null {
+  const n = Number(v)
+  return Number.isFinite(n) ? Math.round(n / 16) * 16 : null
+}
+
+function computerPoint(input: unknown): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const o = input as Record<string, unknown>
+  const pair = (arr: unknown): string | null => {
+    if (!Array.isArray(arr) || arr.length < 2) return null
+    const x = pointBucket(arr[0])
+    const y = pointBucket(arr[1])
+    return x != null && y != null ? `${x},${y}` : null
+  }
+  const xyOf = (ax: unknown, ay: unknown): string | null => {
+    const x = pointBucket(ax)
+    const y = pointBucket(ay)
+    return x != null && y != null ? `${x},${y}` : null
+  }
+  const end = pair(o.coordinate) ?? xyOf(o.x, o.y)
+  const start = pair(o.start_coordinate) ?? xyOf(o.start_x, o.start_y)
+  if (start && end) return `${start}>${end}`
+  return end ?? start
+}
+
+function computerTarget(input: unknown): string | null {
+  const pt = computerPoint(input)
+  if (pt) return `computer:${computerActionOf(input)}@${pt}`
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const t = (input as Record<string, unknown>).target
+    if (typeof t === 'string' && t.trim()) return `computer:target=${t.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 80)}`
+  }
+  return null
+}
+
+function isPollCall(name: string, input: unknown): boolean {
+  if (POLL_TOOLS.has(name)) return true
+  return name === 'computer' && COMPUTER_POLL_ACTIONS.has(computerActionOf(input))
 }
 
 function readPageKey(name: string, input: unknown): string | null {
@@ -169,21 +221,34 @@ export class LoopGuard {
   private sigs: string[] = []
   private hist: HistEntry[] = []
   private errKeys: (string | null)[] = []
+  private counted: boolean[] = []
   private nameCounts = new Map<string, number>()
   private errCounts = new Map<string, number>()
   private window = 60
+  private pollSeq = 0
 
   check(calls: Extract<Block, { type: 'tool_use' }>[], outcomes?: OutcomesInput): LoopVerdict {
     const outcomeById = toOutcomeMap(outcomes)
     const pass: string[] = []
     const batchErrKeys: string[] = []
     for (const c of calls) {
-      const sig = callSignature(c.name, c.input)
+      const poll = isPollCall(c.name, c.input)
+      const countedName = !poll && !NAME_COUNT_EXEMPT.has(c.name)
+      const sig = poll ? `${c.name}:__poll${++this.pollSeq}` : callSignature(c.name, c.input)
       this.sigs.push(sig)
       pass.push(sig)
-      this.hist.push({ name: c.name, target: normalizeTarget(c.input), page: readPageKey(c.name, c.input) })
-      this.nameCounts.set(c.name, (this.nameCounts.get(c.name) ?? 0) + 1)
+      this.counted.push(countedName)
       const o = outcomeById.get(c.id)
+      const contentText = typeof o?.content === 'string' ? o.content : ''
+      const unchanged = c.name === 'computer' && (contentText.includes('بلا تغيير مرئي') || contentText.includes('[effect_evidence unchanged]'))
+      this.hist.push({
+        name: c.name,
+        target: c.name === 'computer' ? computerTarget(c.input) : normalizeTarget(c.input),
+        page: readPageKey(c.name, c.input),
+        act: c.name === 'computer' ? computerActionOf(c.input) : '',
+        unchanged
+      })
+      if (countedName) this.nameCounts.set(c.name, (this.nameCounts.get(c.name) ?? 0) + 1)
       const prefix = o?.isError ? errorPrefix(o.content) : null
       const key = prefix ? `${c.name}${ERR_KEY_SEP}${prefix}` : null
       this.errKeys.push(key)
@@ -195,9 +260,12 @@ export class LoopGuard {
     if (this.sigs.length > this.window) {
       const drop = this.sigs.length - this.window
       const droppedSigs = this.sigs.splice(0, drop)
+      const droppedCounted = this.counted.splice(0, drop)
       this.hist.splice(0, drop)
       const droppedErr = this.errKeys.splice(0, drop)
-      for (const sig of droppedSigs) {
+      for (let d = 0; d < droppedSigs.length; d++) {
+        if (!droppedCounted[d]) continue
+        const sig = droppedSigs[d]
         const name = sig.slice(0, sig.indexOf(':'))
         const n = (this.nameCounts.get(name) ?? 0) - 1
         if (n <= 0) this.nameCounts.delete(name)
@@ -262,6 +330,27 @@ export class LoopGuard {
       }
     }
 
+    const tailComputer = this.hist[this.hist.length - 1]
+    if (tailComputer?.name === 'computer' && tailComputer.target?.startsWith('computer:') && tailComputer.unchanged) {
+      let reps = 0
+      for (let i = this.hist.length - 1; i >= 0; i--) {
+        const e = this.hist[i]
+        if (e.name === 'computer' && COMPUTER_POLL_ACTIONS.has(e.act)) continue
+        if (e.name === 'computer' && e.target === tailComputer.target && e.unchanged) {
+          reps++
+          continue
+        }
+        break
+      }
+      if (reps >= COMPUTER_UNCHANGED_LIMIT) {
+        this.reset()
+        return this.penalize(
+          `إجراءات «${tailComputer.act}» على الموضع نفسه (${(tailComputer.target ?? '').slice('computer:'.length)}) لم تُغيّر الشاشة ${reps} مرات. ` +
+            `البدائل المتاحة: inspect_ui للعثور على العنصر ثم invoke_element أو target بالاسم، أو إدخال لوحة مفاتيح، أو zoom/screenshot للتحقق من الموضع قبل أي محاولة تالية.`
+        )
+      }
+    }
+
     for (const key of batchErrKeys) {
       const n = this.errCounts.get(key) ?? 0
       if (n >= OUTCOME_REPEAT) {
@@ -288,6 +377,7 @@ export class LoopGuard {
     this.sigs.length = 0
     this.hist.length = 0
     this.errKeys.length = 0
+    this.counted.length = 0
     this.nameCounts.clear()
     this.errCounts.clear()
   }

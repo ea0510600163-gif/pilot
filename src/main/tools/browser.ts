@@ -82,6 +82,28 @@ function resolverJs(spec: Record<string, unknown>): string {
 })()`
 }
 
+type EvalOutcome = { ok: true; v: string } | { ok: false; e: string; csp?: boolean }
+
+const textOf = (v: unknown): string => {
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v, null, 1) ?? String(v)
+  } catch {
+    return String(v)
+  }
+}
+
+const evalProbe = (js: string): string =>
+  `(async () => {
+  const text = ${textOf.toString()};
+  try {
+    return { ok: true, v: text(await (0, eval)(${JSON.stringify(js)})) };
+  } catch (e) {
+    const msg = e instanceof Error ? e.name + ': ' + e.message : String(e);
+    return { ok: false, e: msg, csp: e instanceof EvalError && /unsafe-eval|Content Security Policy/i.test(msg) };
+  }
+})()`
+
 function need(ctx: ToolContext): string | null {
   if (!preview.isOpen()) return 'المعاينة غير مفتوحة. افتح صفحة أولاً عبر web_open (للويب العام) أو preview_open (لمنفذ/مسار محلي)، ثم أعد المحاولة.'
   const conflict = preview.conflictFor(ctx.sessionId)
@@ -117,10 +139,9 @@ const targetProps = {
 }
 
 async function errorsSince(before: number): Promise<string> {
-  const l = preview.getLogs().console.filter((c) => c.level === 'error').slice(before)
+  const l = preview.errorsSinceSeq(before)
   return l.length ? `\n⚠ أخطاء Console جديدة:\n${l.slice(0, 5).map((c) => '  ' + c.text).join('\n')}` : ''
 }
-const errCount = () => preview.getLogs().console.filter((c) => c.level === 'error').length
 
 async function pointPreviewHand(pageX: number, pageY: number, pose: string, kind: string, signal?: AbortSignal): Promise<string | null> {
   const sp = preview.screenPoint(pageX, pageY)
@@ -157,7 +178,6 @@ export const browserTools: Tool[] = [
     }),
     async run(i, ctx) {
       let url = ''
-      let hint = ''
       if (i.port != null && i.port !== '') {
         const port = Number(i.port)
         if (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -182,7 +202,8 @@ export const browserTools: Tool[] = [
         if (u.protocol !== 'http:' && u.protocol !== 'https:')
           return fail(`بروتوكول غير مدعوم: ${u.protocol}. الصيغ المقبولة: localhost:PORT أو http(s)://… أو مسار ملف مطلق.`)
         url = u.href
-        if (isAppPort(Number(u.port || 0))) hint = '\n⚠ هذا هو خادم Pilot نفسه.'
+        if (isAppPort(Number(u.port || 0)))
+          return fail(`المنفذ ${u.port || 0} هو منفذ Pilot نفسه (خادم الواجهة أثناء التطوير). استخدم free_port للحصول على منفذ آخر ثم شغّل خادمك عليه.`)
       } else if (i.path) {
         const raw = String(i.path).trim()
         if (!raw) return fail('مسار فارغ. أعطِ ملف HTML بمسار مطلق أو مجلداً يحتوي index.html.')
@@ -208,7 +229,7 @@ export const browserTools: Tool[] = [
       const logs = preview.getLogs()
       const errs = logs.console.filter((c) => c.level === 'error')
       return r.ok
-        ? ok(`فُتحت المعاينة: ${preview.state.url} — «${preview.state.title || 'بلا عنوان'}»${hint}${errs.length ? `\n⚠ أخطاء Console (${errs.length}):\n${errs.slice(0, 5).map((e) => '  ' + e.text).join('\n')}` : '\n✓ لا أخطاء Console'}${logs.network.length ? `\n⚠ أخطاء شبكة:\n  ${logs.network.slice(0, 5).join('\n  ')}` : ''}`)
+        ? ok(`فُتحت المعاينة: ${preview.state.url} — «${preview.state.title || 'بلا عنوان'}»${errs.length ? `\n⚠ أخطاء Console (${errs.length}):\n${errs.slice(0, 5).map((e) => '  ' + e.text).join('\n')}` : '\n✓ لا أخطاء Console'}${logs.network.length ? `\n⚠ أخطاء شبكة:\n  ${logs.network.slice(0, 5).join('\n  ')}` : ''}`)
         : fail(`فشل التحميل: ${r.message}. إن كان هذا خادمك فقد فشل الإقلاع — اقرأ read_process_output.`)
     }
   },
@@ -276,10 +297,11 @@ export const browserTools: Tool[] = [
     async run(i, ctx) {
       const n = need(ctx)
       if (n) return fail(n)
-      const before = errCount()
+      const before = preview.errorSeqBaseline()
       let x = Number(i.x), y = Number(i.y), desc = `(${i.x},${i.y})`
       if (i.ref == null && !i.selector && !i.text) {
         if (isNaN(x) || isNaN(y)) return fail('حدّد ref أو selector أو text أو x/y.')
+        if (x < 0 || y < 0) return fail(`إحداثيات سالبة (${i.x},${i.y}) — أرسل إحداثيات صفحة موجبة، أو استخدم ref من أحدث browser_snapshot.`)
       } else {
         const r = await preview.exec<any>(resolverJs({ ref: i.ref, selector: i.selector, text: i.text }))
         if (!r.ok) return fail(r.error)
@@ -289,7 +311,12 @@ export const browserTools: Tool[] = [
       }
       const url0 = preview.state.url
       const touchId = await pointPreviewHand(x, y, ROBOT_ACTION_POSE['browser_click'] ?? 'pointer', 'left_click', ctx.signal)
-      preview.click(x, y, !!i.double)
+      try {
+        preview.click(x, y, !!i.double)
+      } catch (e) {
+        await touchPreviewHand(touchId)
+        return fail(`تعذّر النقر (${(e as Error).message}). أعد فتح الصفحة عبر preview_open ثم خذ browser_snapshot جديدة واختر عنصراً جديداً.`)
+      }
       await touchPreviewHand(touchId)
       await preview.settle(ctx.signal)
       return ok(`نُقر على ${desc}${preview.state.url !== url0 ? ` → انتقلت الصفحة إلى ${preview.state.url}` : ''}${await errorsSince(before)}`)
@@ -304,9 +331,10 @@ export const browserTools: Tool[] = [
       const n = need(ctx)
       if (n) return fail(n)
       if (i.ref == null && !i.selector && !i.text) return fail('حدّد الحقل عبر ref من أحدث browser_snapshot (أو selector/text). خذ لقطة جديدة أولاً ولا تستخدم أرقام لقطة قديمة.')
-      const before = errCount()
+      const before = preview.errorSeqBaseline()
       const r = await preview.exec<any>(resolverJs({ ref: i.ref, selector: i.selector, text: i.text, focus: true, clear: i.clear === true }))
       if (!r.ok) return fail(r.error)
+      if (r.disabled) return fail(`الحقل <${r.tag}> «${r.text}» معطّل (disabled) — لا يمكن الكتابة فيه. خذ browser_snapshot جديدة واختر حقلاً مفعّلاً بديلاً.`)
       const touchId = await pointPreviewHand(Number(r.x) || 0, Number(r.y) || 0, ROBOT_ACTION_POSE['left_click'] ?? 'pointer', 'left_click', ctx.signal)
       if (touchId) {
         await touchPreviewHand(touchId)
@@ -318,18 +346,22 @@ export const browserTools: Tool[] = [
       await preview.insertText(String(i.value))
       await nextFrame()
       let verifyNote = ''
-      try {
-        const sel = i.selector ? String(i.selector) : i.ref != null ? `[data-nt-ref="${i.ref}"]` : null
-        if (sel) {
+      const sel = i.selector ? String(i.selector) : i.ref != null ? `[data-nt-ref="${i.ref}"]` : null
+      if (!sel) verifyNote = '\n(لم يُتحقق من قيمة الحقل لأن الهدف حُدّد بالنص — تحقق عبر browser_snapshot قبل المتابعة.)'
+      else {
+        try {
           const actual = await preview.exec<any>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); return el ? String(el.value ?? el.innerText ?? '') : null })()`)
           if (typeof actual === 'string') {
             const expected = String(i.value)
-            verifyNote = actual.includes(expected) || (expected.length > 0 && expected.includes(actual) && actual.length > 0)
+            const verified = i.clear === true ? actual === expected : actual.includes(expected)
+            verifyNote = verified
               ? '\n✓ تحقق: القيمة المقصودة موجودة في الحقل.'
               : `\n⚠ القيمة الفعلية في الحقل مختلفة عمّا طُلب: «${actual.slice(0, 120)}» — تحقق من الحقل قبل المتابعة.`
-          }
+          } else verifyNote = '\n⚠ تعذّر التحقق من قيمة الحقل (العنصر اختفى على الأرجح) — تحقق عبر browser_snapshot قبل المتابعة.'
+        } catch {
+          verifyNote = '\n⚠ تعذّر التحقق من قيمة الحقل — تحقق عبر browser_snapshot قبل المتابعة.'
         }
-      } catch {}
+      }
       if (i.submit) {
         await preview.key('Enter')
         await preview.settle(ctx.signal)
@@ -349,12 +381,18 @@ export const browserTools: Tool[] = [
       const known = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
       if (!known.includes(k) && k.length !== 1)
         return fail(`مفتاح غير مدعوم: "${k}". المدعوم: ${known.join('/')} أو حرف واحد.`)
+      if (k.length === 1 && ((k.codePointAt(0) ?? 32) < 32 || (k.codePointAt(0) ?? 32) === 127))
+        return fail('مفتاح تحكم غير قابل للطباعة — أرسل حرفاً ظاهراً واحداً أو اسم مفتاح مدعوم (Enter/Escape/Tab/Space/الأسهم).')
       const rep = Number(i.repeat) || 1
       if (!Number.isInteger(rep) || rep < 1 || rep > 50)
         return fail(`repeat يجب أن يكون عدداً صحيحاً بين 1 و50 (استلمت ${JSON.stringify(i.repeat)}).`)
-      const before = errCount()
-      for (let idx = 0; idx < rep; idx++) {
-        await preview.key(String(i.key), Number(i.hold_ms) || 0)
+      const before = preview.errorSeqBaseline()
+      try {
+        for (let idx = 0; idx < rep; idx++) {
+          await preview.key(String(i.key), Number(i.hold_ms) || 0)
+        }
+      } catch (e) {
+        return fail(`تعذّر ضغط المفتاح (${(e as Error).message}). أعد فتح الصفحة عبر preview_open ثم خذ browser_snapshot جديدة.`)
       }
       await preview.settle(ctx.signal, 1500)
       return ok(`ضُغط ${i.key}${rep > 1 ? ` ×${rep}` : ''}${await errorsSince(before)}`)
@@ -368,10 +406,18 @@ export const browserTools: Tool[] = [
     async run(i, ctx) {
       const n = need(ctx)
       if (n) return fail(n)
+      const dyRaw = i.dy != null ? Number(i.dy) : 600
+      if (!Number.isFinite(dyRaw)) return fail(`dy يجب أن يكون رقماً (استلمت ${JSON.stringify(i.dy)}).`)
       const size = await preview.exec<[number, number] | null>('[innerWidth, innerHeight]').catch(() => null)
       const touchId = size ? await pointPreviewHand(size[0] / 2, size[1] / 2, ROBOT_ACTION_POSE['browser_scroll'] ?? 'scroll', 'browser_scroll', ctx.signal) : null
-      const js = i.to === 'top' ? 'window.scrollTo(0,0)' : i.to === 'bottom' ? 'window.scrollTo(0,document.documentElement.scrollHeight)' : `window.scrollBy(0,${i.dy != null ? Number(i.dy) : 600})`
-      const pos = await preview.exec<string>(js + ';Math.round(scrollY)+"/"+Math.max(0,document.documentElement.scrollHeight-innerHeight)')
+      const js = i.to === 'top' ? 'window.scrollTo(0,0)' : i.to === 'bottom' ? 'window.scrollTo(0,document.documentElement.scrollHeight)' : `window.scrollBy(0,${dyRaw})`
+      let pos: string
+      try {
+        pos = await preview.exec<string>(js + ';Math.round(scrollY)+"/"+Math.max(0,document.documentElement.scrollHeight-innerHeight)')
+      } catch (e) {
+        await touchPreviewHand(touchId)
+        return fail(`تعذّر التمرير (${(e as Error).message}). قد تكون الصفحة تُحمّل من جديد — انتظر ثم أعد، أو خذ browser_snapshot.`)
+      }
       await touchPreviewHand(touchId)
       await nextFrame()
       return ok('مرّر. ' + pos)
@@ -388,19 +434,27 @@ export const browserTools: Tool[] = [
       if (!i.selector && !i.text && !i.ms)
         return fail('حدّد ما تنتظره: selector أو text يظهران (أو ms للنوم الثابت). مثال: {"selector":"#results"} أو {"text":"تم النشر"}.')
       if (i.ms) {
-        await sleep(Math.min(Number(i.ms), 20000), ctx.signal)
+        await sleep(Math.min(Math.max(Number(i.ms) || 0, 0), 20000), ctx.signal)
         return ok('انتظر.')
       }
-      const timeout = Math.min(Number(i.timeout_ms) || 8000, 60000)
+      const timeout = Math.min(Math.max(Number(i.timeout_ms) || 8000, 250), 60000)
       const end = Date.now() + timeout
       const js = i.selector ? `!!document.querySelector(${JSON.stringify(i.selector)})` : `document.body.innerText.includes(${JSON.stringify(String(i.text ?? ''))})`
       const t0 = Date.now()
+      let probed = false
+      let lastErr = ''
       while (Date.now() < end) {
-        if (await preview.exec<boolean>(js)) return ok('ظهر.')
+        try {
+          const hit = await preview.exec<boolean>(js)
+          probed = true
+          if (hit) return ok('ظهر.')
+        } catch (e) {
+          lastErr = (e as Error).message
+        }
         await sleep(Date.now() - t0 < 2000 ? 250 : 500, ctx.signal)
       }
       const what = i.selector ? `المحدد "${i.selector}"` : `النص "${i.text}"`
-      return fail(`لم يظهر ${what} خلال ${timeout}ms. تحقق من الإملاء، أو خذ browser_snapshot للتحقق من وجوده، أو زد timeout_ms وأعد المحاولة.`)
+      return fail(`لم يظهر ${what} خلال ${timeout}ms.${probed ? '' : ` وتعذّر الفحص نفسه (${lastErr}) — غالباً محدد CSS غير صالح أو صفحة تُحمّل.`} تحقق من الإملاء، أو خذ browser_snapshot للتحقق من وجوده، أو زد timeout_ms وأعد المحاولة.`)
     }
   },
   {
@@ -408,8 +462,8 @@ export const browserTools: Tool[] = [
     description: 'Read Console messages (errors/warnings/logs) and failed network requests for the current page. clear=true empties the buffers afterwards.',
     schema: schema({ clear: { type: 'boolean' }, level: { type: 'string', enum: ['all', 'error', 'warn'] } }),
     async run(i, ctx) {
-      const conflict = preview.conflictFor(ctx.sessionId)
-      if (conflict) return fail(conflict)
+      const n = need(ctx)
+      if (n) return fail(n)
       const l = preview.getLogs(!!i.clear)
       const f = l.console.filter((c) => (i.level === 'error' ? c.level === 'error' : i.level === 'warn' ? c.level === 'error' || c.level === 'warn' : true))
       const txt = f.slice(-40).map((c) => `[${c.level}] ${c.text}  (${c.source})`).join('\n')
@@ -426,24 +480,31 @@ export const browserTools: Tool[] = [
       if (n) return fail(n)
       preview.setDevice(i.device)
       await preview.settle(ctx.signal, 1500)
-      const sz = await preview.exec<string>('innerWidth+"×"+innerHeight')
+      const sz = await preview.exec<string>('innerWidth+"×"+innerHeight').catch(() => 'غير مقروءة')
       return ok(`الحجم الآن ${i.device} (${sz})`)
     }
   },
   {
     name: 'browser_eval',
     phase: 'testing',
-    description: 'Evaluate a JavaScript expression in the page and return the JSON result (read game state, computed styles, DOM facts). Wrap statements in an IIFE.',
+    description: 'Evaluate JavaScript in the page and return the result as text (read game state, computed styles, DOM facts). Accepts an expression or several statements: the value of the last expression is returned, a returned Promise is awaited, non-JSON values (DOM nodes, functions) come back as their string form, and a thrown error returns its exact name and message.',
     schema: schema({ js: { type: 'string' } }, ['js']),
     async run(i, ctx) {
       const n = need(ctx)
       if (n) return fail(n)
+      const js = String(i.js)
+      if (!js.trim()) return fail('js فارغ — أرسل تعبيراً أو عبارات JavaScript، وتعود قيمة آخر تعبير (مثال: document.title).')
+      if (js.length > 50000) return fail(`js طويل جداً (${js.length} حرفاً — الحد 50000). اختصره أو قسّمه على استدعاءات أصغر.`)
+      if (preview.hasPopup()) return fail('نافذة دخول (Popup) مفتوحة الآن — browser_eval يعمل على صفحة المعاينة الرئيسية فقط حتى لا يقرأ صفحة أو جلسة أخرى. أغلق النافذة، أو استخدم browser_snapshot/browser_click على نافذة الدخول نفسها.')
+      let r: EvalOutcome
       try {
-        const r = await preview.exec<unknown>(String(i.js))
-        return ok(clip(typeof r === 'string' ? r : JSON.stringify(r, null, 1) ?? 'undefined', 8000))
+        r = await preview.exec<EvalOutcome>(evalProbe(js))
+        if (!r.ok && r.csp) r = { ok: true, v: textOf(await preview.exec<unknown>(js)) }
       } catch (e) {
-        return fail(`خطأ في تنفيذ JS (${(e as Error).message}). غلّف العبارات في IIFE تُرجع JSON — مثال: (()=>document.title)() — وصحح بناء الجملة ثم أعد المحاولة.`)
+        return fail(`تعذّر تنفيذ JS في الصفحة: ${(e as Error).message}`)
       }
+      if (!r.ok) return fail(`page: ${preview.state.url}\nالشيفرة رمت خطأً داخل الصفحة — ${r.e}`)
+      return ok(`page: ${preview.state.url}\n` + clip(r.v, 8000))
     }
   },
   {

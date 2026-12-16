@@ -7,8 +7,11 @@ export interface ModelCost {
   cacheWrite?: number
 }
 
+export type ReasoningEffort = 'medium' | 'high' | 'xhigh'
+
 export interface ModelInfo {
   id: string
+  effort?: ReasoningEffort
   tools: boolean
   vision: boolean
   contextWindow: number
@@ -104,6 +107,8 @@ export interface Settings {
   permissionAllowedTools?: string[]
   permissionDisallowedTools?: string[]
   autoArchiveDays?: number
+  externalBrowser?: string
+  externalBrowserPrivate?: boolean
   persona?: string
   studioPrompt?: string
   agentPrompt?: string
@@ -170,6 +175,7 @@ export interface McpImportServer {
   command?: string
   args?: string[]
   envKeys: string[]
+  headerKeys: string[]
   skipReason?: string
 }
 
@@ -216,7 +222,14 @@ export interface ApprovalRequest {
   target: string
   reason: string
   danger: boolean
+  canScope?: boolean
   integration?: IntegrationApproval
+}
+
+export interface ApprovalAnswer {
+  ok: boolean
+  scope?: 'session'
+  feedback?: string
 }
 
 export interface SkillInfo {
@@ -281,10 +294,16 @@ export interface SessionSearchHit {
 export type SessionMode = 'studio' | 'agent'
 
 export type TodoStatus = 'pending' | 'doing' | 'done' | 'blocked'
+
+export function normalizeTodoStatus(v: unknown): TodoStatus {
+  if (v === 'in_progress') return 'doing'
+  return v === 'doing' || v === 'done' || v === 'blocked' ? v : 'pending'
+}
 export interface TodoItem {
   id: string
   text: string
   status: TodoStatus
+  priority?: 'high' | 'medium' | 'low'
 }
 
 export type Phase = 'idle' | 'thinking' | 'acting' | 'testing' | 'compacting' | 'waiting' | 'retrying' | 'stopping'
@@ -325,7 +344,32 @@ export type ChatItem =
       step?: number
     }
   | { kind: 'notice'; id: string; level: 'info' | 'warn' | 'error'; text: string; task?: string; taskText?: string; step?: number }
-  | { kind: 'ask'; id: string; question: string; options?: string[]; answered?: string; step?: number }
+  | { kind: 'credit_exhausted'; id: string; available: number; charged?: number; unpaid?: number; requestId?: string; resumable: boolean }
+  | { kind: 'ask'; id: string; title?: string; question: string; questions?: AskQuestion[]; options?: string[]; answered?: string; step?: number }
+
+export interface AskOption {
+  label: string
+  description?: string
+}
+
+export interface AskQuestion {
+  id: string
+  question: string
+  header?: string
+  options?: AskOption[]
+  multi?: boolean
+}
+
+export interface AskAnswer {
+  id: string
+  choices: string[]
+  note?: string
+}
+
+export interface AskRequest {
+  title?: string
+  questions: AskQuestion[]
+}
 
 export type AgentEvent =
   | { t: 'status'; sessionId: string; phase: Phase; label?: string; __seq?: number }
@@ -370,8 +414,9 @@ export type AgentEvent =
   | { t: 'plan'; sessionId: string; items: TodoItem[]; __seq?: number }
   | { t: 'project_bound'; sessionId: string; project: ProjectInfo; __seq?: number }
   | { t: 'ask_answered'; sessionId: string; askId: string; value: string; __seq?: number }
-  | { t: 'ask'; sessionId: string; askId: string; question: string; options?: string[]; __seq?: number }
+  | { t: 'ask'; sessionId: string; askId: string; question: string; title?: string; questions?: AskQuestion[]; options?: string[]; __seq?: number }
   | { t: 'notice'; sessionId: string; level: 'info' | 'warn' | 'error'; text: string; __seq?: number }
+  | { t: 'credit_exhausted'; sessionId: string; available: number; charged?: number; unpaid?: number; requestId?: string; resumable: boolean; __seq?: number }
   | { t: 'usage'; sessionId: string; contextTokens: number; contextWindow: number; step: number; cost?: number; __seq?: number }
   | {
       t: 'run_end'

@@ -34,6 +34,10 @@ export const BROKER_KEY_CHORD_KEYS: ReadonlySet<string> = new Set([
   'delete',
   'esc',
   'command',
+  'win',
+  'meta',
+  'cmd',
+  'super',
   'shift',
   'capslock',
   'alt',
@@ -61,7 +65,6 @@ export const KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   ctrl: 'ctrl',
   alt_l: 'alt',
   alt_r: 'alt',
-  meta_l: 'alt',
   alt: 'alt',
   shift_l: 'shift',
   shift_r: 'shift',
@@ -78,18 +81,26 @@ export const KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
 })
 
 export function normalizeKeyChord(chord: string, platform: string): string {
-  return chord
-    .split('+')
-    .map((raw) => {
-      const token = raw.trim()
-      const lower = token.toLowerCase()
-      if (lower === 'super_l' || lower === 'super_r' || lower === 'super') {
-        return platform === 'darwin' ? 'cmd' : platform === 'win32' ? 'win' : 'super'
-      }
-      return KEY_ALIASES[lower] ?? token
-    })
-    .filter(Boolean)
-    .join('+')
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of typeof chord === 'string' ? chord.split('+') : []) {
+    const token = raw.trim()
+    const lower = token.toLowerCase()
+    if (!lower) continue
+    const mapped =
+      lower === 'super_l' || lower === 'super_r' || lower === 'super' || lower === 'meta_l' || lower === 'meta_r' || lower === 'meta'
+        ? platform === 'darwin'
+          ? 'cmd'
+          : platform === 'win32'
+            ? 'win'
+            : 'super'
+        : KEY_ALIASES[lower] ?? lower
+    if (!seen.has(mapped)) {
+      seen.add(mapped)
+      out.push(mapped)
+    }
+  }
+  return out.join('+')
 }
 
 export interface KeyChordVerdict {
@@ -120,10 +131,13 @@ export function validateKeyChord(value: string, _method: string): KeyChordVerdic
       error: `key must contain 1..${MAX_KEY_CHORD_KEYS} keys and at most ${MAX_KEY_CHORD_UTF8_BYTES} UTF-8 bytes. action_sent=false.`
     }
   }
-  const normalized = keys.map((key) => {
+  const deduped: string[] = []
+  for (const key of keys) {
     const lowered = key.toLowerCase()
-    return KEY_CHORD_ALIASES[lowered] ?? lowered
-  })
+    const canonical = KEY_CHORD_ALIASES[lowered] ?? lowered
+    if (!deduped.includes(canonical)) deduped.push(canonical)
+  }
+  const normalized = deduped
   const unknown = normalized.find((key) => !BROKER_KEY_CHORD_KEYS.has(key))
   if (unknown) {
     return { ok: false, chord, error: `key contains unsupported key token '${unknown}'. action_sent=false.`, token: unknown }
@@ -137,8 +151,36 @@ export interface SyntheticTextVerdict {
   error?: string
 }
 
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+      i++
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
 export function validateSyntheticText(value: string, _method: string): SyntheticTextVerdict {
   const text = typeof value === 'string' ? value : ''
+  if (typeof value !== 'string') {
+    return {
+      ok: false,
+      text,
+      error: 'text must be a string. action_sent=false.'
+    }
+  }
+  if (hasLoneSurrogate(text)) {
+    return {
+      ok: false,
+      text,
+      error: 'text contains an unpaired surrogate. action_sent=false.'
+    }
+  }
   if (text.length > MAX_SYNTHETIC_TEXT_UTF16_UNITS) {
     return {
       ok: false,
@@ -185,7 +227,14 @@ const MODIFIER_ALIASES: Readonly<Record<string, string>> = Object.freeze({
 
 export function normalizeModifiers(value: unknown, _method: string): ModifiersVerdict {
   if (value === undefined || value === null) return { ok: true, chord: '' }
-  const raw = typeof value === 'string' ? value : ''
+  if (typeof value !== 'string') {
+    return {
+      ok: false,
+      chord: '',
+      error: `modifiers must be a '+'-separated chord of cmd/shift/opt/ctrl. action_sent=false.`
+    }
+  }
+  const raw = value
   const parts = raw
     .split('+')
     .map((p) => p.trim().toLowerCase())
@@ -234,8 +283,13 @@ export function resolveTextRange(
   text: string | { start: number; length?: number },
   options?: { prefix?: string; suffix?: string; selectionType?: SelectionType }
 ): TextRangeVerdict {
-  if (text && typeof text === 'object' && Number.isInteger(text.start)) {
-    return { ok: true, range: [text.start, text.length ?? 0] }
+  if (text && typeof text === 'object' && 'start' in text) {
+    const start = text.start
+    const length = text.length ?? 0
+    if (!Number.isInteger(start) || start < 0 || !Number.isInteger(length) || length < 0) {
+      return { ok: false, error: 'selectText range start and length must be non-negative integers', code: 'INVALID_APP' }
+    }
+    return { ok: true, range: [start, length] }
   }
   if (typeof text !== 'string' || text.length === 0) {
     return { ok: false, error: 'selectText requires the text to locate', code: 'INTERNAL' }
@@ -282,26 +336,6 @@ export function textRangeSplitsUtf16SurrogatePair(value: string, range: [number,
   return splits(start) || splits(end)
 }
 
-export const ERROR_CODE_BY_BROKER: Readonly<Record<string, string>> = Object.freeze({
-  permission_denied: 'PERMISSION_DENIED',
-  not_authorized: 'NOT_AUTHORIZED',
-  launch_failed: 'LAUNCH_FAILED',
-  invalid_request: 'INVALID_APP',
-  element_unavailable: 'ELEMENT_UNAVAILABLE',
-  not_settable: 'NOT_SETTABLE',
-  not_selectable: 'NOT_SELECTABLE',
-  action_unavailable: 'ACTION_UNAVAILABLE',
-  foreground_required: 'FOREGROUND_REQUIRED',
-  controller_busy: 'CONTROLLER_BUSY',
-  broker_unavailable: 'HELPER_UNAVAILABLE',
-  version_mismatch: 'VERSION_MISMATCH',
-  stale_socket: 'HELPER_UNAVAILABLE',
-  timeout: 'TIMEOUT',
-  unimplemented: 'ACTION_UNAVAILABLE',
-  method_not_found: 'INTERNAL',
-  internal: 'INTERNAL'
-})
-
 const REOBSERVE_CODES: ReadonlySet<string> = new Set(['ELEMENT_UNAVAILABLE', 'STALE_STATE', 'STRUCTURED_STATE_UNAVAILABLE'])
 
 const NEVER_RETRY_CODES: ReadonlySet<string> = new Set([
@@ -345,22 +379,4 @@ export interface AppRef {
   bundle_id?: string
   pid?: number
   window_id?: number
-}
-
-export function looksLikeBundleId(target: string): boolean {
-  return target.includes('.') && !/[\s/]/u.test(target)
-}
-
-export function appRefFor(target: string, windowId?: number): AppRef {
-  const field = looksLikeBundleId(target) ? 'bundle_id' : 'name'
-  return { [field]: target, ...(windowId === undefined ? {} : { window_id: windowId }) } as AppRef
-}
-
-export function alternateAppRef(target: string, windowId?: number): AppRef {
-  const field = looksLikeBundleId(target) ? 'name' : 'bundle_id'
-  return { [field]: target, ...(windowId === undefined ? {} : { window_id: windowId }) } as AppRef
-}
-
-export function isAppNotFoundText(text: string): boolean {
-  return /target app is not running/u.test(text)
 }

@@ -1,10 +1,25 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const sizes = process.argv.slice(2, -1).map(Number)
-const sources = process.argv.slice(2, -1)
-const out = process.argv[process.argv.length - 1]
+const BUILD = join(dirname(fileURLToPath(import.meta.url)), '..', 'build')
+const args = process.argv.slice(2)
+const out = args[args.length - 1]
+const sizes = args.slice(0, -1).map(Number)
 
-const blobs = sizes.map((s, i) => ({ size: s, data: readFileSync(`build/icon-${s}.png`) }))
+if (args.length < 2 || sizes.some((s) => !Number.isInteger(s) || s < 1 || s > 256) || new Set(sizes).size !== sizes.length) {
+  console.error('usage: node scripts/make-ico.mjs <size...> <out.ico> — at least one unique integer size in 1..256 is required')
+  process.exit(1)
+}
+
+const blobs = sizes.map((s) => {
+  const data = readFileSync(join(BUILD, `icon-${s}.png`))
+  if (data.length < 8 || data[0] !== 0x89 || data.toString('ascii', 1, 4) !== 'PNG') {
+    console.error(`build/icon-${s}.png is not a PNG file — refusing to write ${out}`)
+    process.exit(1)
+  }
+  return { size: s, data }
+})
 
 const header = Buffer.alloc(6)
 header.writeUInt16LE(0, 0)

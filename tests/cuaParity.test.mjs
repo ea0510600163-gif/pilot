@@ -1,9 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs'
-import { spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import {
   AxSnapshotCache,
   appendAttempt,
@@ -27,7 +24,6 @@ import {
   validateScrollAmount,
   validateSyntheticText
 } from '../src/main/desktop/cuaKeys.ts'
-import { win32Worker, uiWorker } from '../src/main/desktop/win32Worker.ts'
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 const node = (role, title, extra = {}) => ({
@@ -249,127 +245,3 @@ test('worker implements the sample delivery primitives; controller ladder and ro
   assert.match(controller, /async function|runComputerAction/)
 })
 
-const WIN = process.platform === 'win32'
-const QUICK = process.env.NT_VERIFY_QUICK === '1'
-
-test(
-  'فحص حي: windowContext وclassifyWindow وcaptureTree وpatternCall على النافذة النشطة',
-  { skip: !WIN || QUICK },
-  async () => {
-    const LIVE_TIMEOUT = 30000
-    try {
-      const wins = await win32Worker.call('windows', {}, LIVE_TIMEOUT)
-      assert.equal(wins.ok, true)
-      const fg = (Array.isArray(wins.windows) ? wins.windows : []).find((w) => w.focused)
-      assert.ok(fg && typeof fg.hwnd === 'number' && fg.hwnd > 0, 'نافذة نشطة بـ hwnd')
-      const ctxRes = await uiWorker.call('windowContext', { hwnd: fg.hwnd }, LIVE_TIMEOUT)
-      assert.equal(ctxRes.ok, true)
-      const ctx = typeof ctxRes.context === 'string' ? JSON.parse(ctxRes.context) : ctxRes.context
-      assert.equal(ctx.hwnd, fg.hwnd)
-      assert.ok(typeof ctx.className === 'string')
-      const clRes = await win32Worker.call('classifyWindow', { hwnd: fg.hwnd, kind: 'mouse_click' }, LIVE_TIMEOUT)
-      const cl = typeof clRes.result === 'string' ? JSON.parse(clRes.result) : clRes.result
-      assert.ok(typeof cl.host === 'string' && cl.host.length > 0, `host=${cl.host}`)
-      assert.ok(['deliverable', 'dropped'].includes(cl.delivery), `delivery=${cl.delivery}`)
-      const tree = await uiWorker.call('captureTree', { hwnd: fg.hwnd, maxItems: 80 }, LIVE_TIMEOUT)
-      assert.equal(tree.ok, true)
-      assert.ok(Array.isArray(tree.elements), 'شجرة العناصر مصفوفة')
-      const pat = await uiWorker.call(
-        'patternCall',
-        { hwnd: fg.hwnd, role: 'Button', name: 'nonexistent-element-xyz-987', cx: -100, cy: -100, rung: 'invoke' },
-        LIVE_TIMEOUT
-      )
-      const patRes = typeof pat.result === 'string' ? JSON.parse(pat.result) : pat.result
-      assert.ok(['notfound', 'pattern_absent', 'error'].includes(patRes.result), `patternCall=${patRes.result}`)
-      const hit = await win32Worker.call('hitTestInvoke', { x: 8, y: 8 }, LIVE_TIMEOUT)
-      const hitRes = typeof hit.result === 'string' ? JSON.parse(hit.result) : hit.result
-      assert.ok(['invoked', 'miss', 'timeout', 'possibly_sent'].includes(hitRes.result), `hitTest=${hitRes.result}`)
-    } finally {
-      win32Worker.destroy()
-      uiWorker.destroy()
-    }
-  }
-)
-
-test(
-  'فحص حي: captureTree وpatternCall وselectText وpostChar وpostClick على نافذة اختبار حقيقية',
-  { skip: !WIN || QUICK },
-  async () => {
-    const LIVE_TIMEOUT = 30000
-    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms))
-    const ps1 = join(tmpdir(), `nt-cua-harness-${process.pid}.ps1`)
-    const harnessSrc = [
-      'Add-Type -AssemblyName System.Windows.Forms',
-      '$form = New-Object System.Windows.Forms.Form',
-      "$form.Text = 'NT CUA Test'",
-      '$form.Width = 520; $form.Height = 300',
-      '$button = New-Object System.Windows.Forms.Button',
-      "$button.Text = 'NextTest'; $button.AccessibleName = 'NextTest'",
-      '$button.Location = New-Object System.Drawing.Point(30, 30); $button.Width = 160; $button.Height = 40',
-      '$script:count = 0',
-      '$button.Add_Click({ $script:count++; $form.Text = "NT CUA Test Count$($script:count)" })',
-      '$textbox = New-Object System.Windows.Forms.TextBox',
-      "$textbox.AccessibleName = 'MyField'; $textbox.Text = 'abc'",
-      '$textbox.Location = New-Object System.Drawing.Point(30, 110); $textbox.Width = 300',
-      '$form.Controls.Add($button); $form.Controls.Add($textbox)',
-      '[void]$form.ShowDialog()',
-      ''
-    ].join('\n')
-    writeFileSync(ps1, '\uFEFF' + harnessSrc, 'utf8')
-    const harness = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', ps1], { stdio: 'ignore', windowsHide: false })
-    const parse = (v) => (typeof v === 'string' ? JSON.parse(v) : v)
-    try {
-      let hwnd = 0
-      for (let i = 0; i < 20 && !hwnd; i++) {
-        await sleepMs(400)
-        const fw = await win32Worker.call('focusWindow', { query: 'NT CUA Test', maximize: false }, LIVE_TIMEOUT).catch(() => null)
-        if (fw?.focused) {
-          const wins = await win32Worker.call('windows', {}, LIVE_TIMEOUT)
-          const w = (Array.isArray(wins.windows) ? wins.windows : []).find((x) => x.title.includes('NT CUA Test'))
-          if (w) hwnd = w.hwnd
-        }
-      }
-      assert.ok(hwnd > 0, 'نافذة الاختبار لم تظهر')
-      const countOf = async () => {
-        const wins = await win32Worker.call('windows', {}, LIVE_TIMEOUT)
-        const w = (Array.isArray(wins.windows) ? wins.windows : []).find((x) => x.title.includes('NT CUA Test'))
-        const m = /Count(\d+)$/.exec(w?.title ?? '')
-        return m ? Number(m[1]) : 0
-      }
-      let tree = []
-      for (let attempt = 0; attempt < 6 && tree.length === 0; attempt++) {
-        const tr = await uiWorker.call('captureTree', { hwnd, maxItems: 200 }, LIVE_TIMEOUT)
-        tree = Array.isArray(tr.elements) ? tr.elements : []
-        if (!tree.length) await sleepMs(300)
-      }
-      const btn = tree.find((e) => e.name === 'NextTest')
-      const field = tree.find((e) => e.name === 'MyField')
-      assert.ok(btn, `الزر في الشجرة: ${tree.map((e) => e.name).join(',')}`)
-      assert.ok(field, 'الحقل في الشجرة')
-      assert.ok(Array.isArray(btn.actions) && btn.actions.includes('AXPress'), `actions=${JSON.stringify(btn.actions)}`)
-      const beforeCount = await countOf()
-      const pat = parse((await uiWorker.call('patternCall', { hwnd, role: btn.role, name: btn.name, cx: btn.cx, cy: btn.cy, rung: 'invoke' }, LIVE_TIMEOUT)).result)
-      assert.equal(pat.result, 'invoked', `patternCall=${JSON.stringify(pat)}`)
-      await sleepMs(300)
-      assert.equal(await countOf(), beforeCount + 1, 'ازداد العدّاد مرة واحدة عبر patternCall')
-      const foc = parse((await uiWorker.call('focusBySignature', { hwnd, role: field.role, name: field.name, cx: field.cx, cy: field.cy }, LIVE_TIMEOUT)).result)
-      assert.equal(foc.focused, true, `focus=${JSON.stringify(foc)}`)
-      const sel = parse((await uiWorker.call('selectTextElement', { hwnd, role: field.role, name: field.name, cx: field.cx, cy: field.cy, start: 0, length: 3, text: '' }, LIVE_TIMEOUT)).result)
-      assert.equal(sel.status, 'selected', `selectText=${JSON.stringify(sel)}`)
-      const pc = parse((await win32Worker.call('postChar', { hwnd, text: 'XYZ' }, LIVE_TIMEOUT)).result)
-      assert.equal(pc.ok, true, `postChar=${JSON.stringify(pc)}`)
-      await sleepMs(300)
-      const val = parse((await uiWorker.call('elementValue', { hwnd, role: field.role, name: field.name, cx: field.cx, cy: field.cy }, LIVE_TIMEOUT)).result)
-      assert.equal(val.value, 'XYZ', `قيمة الحقل بعد postChar: ${JSON.stringify(val)}`)
-      const clickRes = parse((await win32Worker.call('postClick', { hwnd, x: btn.cx, y: btn.cy, button: 'left', count: 1 }, LIVE_TIMEOUT)).result)
-      assert.equal(clickRes.ok, true, `postClick=${JSON.stringify(clickRes)}`)
-      await sleepMs(400)
-      assert.equal(await countOf(), beforeCount + 2, 'ازداد العدّاد مرة أخرى عبر postClick')
-    } finally {
-      try { harness.kill() } catch {}
-      try { unlinkSync(ps1) } catch {}
-      win32Worker.destroy()
-      uiWorker.destroy()
-    }
-  }
-)

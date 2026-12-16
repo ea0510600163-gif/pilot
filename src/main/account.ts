@@ -1,13 +1,19 @@
 import { randomBytes, timingSafeEqual } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
-import { ACCOUNT_PUBLISHABLE_KEY, ACCOUNT_SERVICE_URL } from '@shared/accountService'
+import { ACCOUNT_PUBLISHABLE_KEY, ACCOUNT_SERVICE_URL, BILLING_SITE } from '@shared/accountService'
 import { send } from './bus'
 import { deleteSecret, readSecret, saveSecret } from './store/secrets'
 import { openExternalUrl } from './util/openExternal'
 import { log } from './logger'
-import type { AccountActivation, AccountState, AccountWallet } from '@shared/ipc'
+import type { AccountActivation, AccountActivityEntry, AccountState, AccountWallet } from '@shared/ipc'
+import type { Lang } from '@shared/types'
 
-const SIGN_IN_URL = 'https://ea0510600163-gif.github.io/pilot-billing/sign-in.html'
+function accountPage(page: 'plans' | 'sign-in', language: Lang): URL {
+  const url = new URL(page, BILLING_SITE)
+  if (language === 'en') url.searchParams.set('lang', language)
+  return url
+}
+
 const SESSION_KEY = 'account:session'
 const FLOW_KEY = 'account:flow'
 const DEVICE_KEY = 'account:device-key'
@@ -19,6 +25,8 @@ type AccountSession = { access_token: string; refresh_token: string; expires_at:
 type AccountFlow = { state: string; expires: number }
 let error: string | null = null
 let refreshPromise: Promise<AccountSession> | null = null
+let walletPromise: Promise<AccountWallet> | null = null
+let signInFlight: { key: string; promise: Promise<boolean> } | null = null
 let refreshGeneration = -1
 let generation = 0
 let flowGeneration = 0
@@ -84,8 +92,16 @@ function readStored<T>(key: string): T | null {
   try { return JSON.parse(raw) as T } catch { throw new Error('account_storage_invalid') }
 }
 
+function validToken(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 8192 && !/[\s\x00-\x1f\x7f]/.test(value)
+}
+
 function validSession(value: AccountSession | null): value is AccountSession {
-  return !!value && typeof value.access_token === 'string' && !!value.access_token && typeof value.refresh_token === 'string' && !!value.refresh_token && Number.isFinite(value.expires_at) && typeof value.user?.email === 'string' && !!value.user.email_confirmed_at
+  return !!value && validToken(value.access_token) && validToken(value.refresh_token) && Number.isFinite(value.expires_at) && typeof value.user?.email === 'string' && !!value.user.email && !!value.user.email_confirmed_at
+}
+
+function codedError(prefix: string, value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^[a-z][a-z0-9_]{0,60}$/.test(value) ? `${prefix}_${value}` : fallback
 }
 
 async function tokenRequest(body: Record<string, string>, grant: string): Promise<AccountSession> {
@@ -159,9 +175,10 @@ export async function activateAccountLicense(licenseKey: string): Promise<Accoun
     headers: { apikey: ACCOUNT_PUBLISHABLE_KEY, authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ license_key: key }),
     signal: AbortSignal.timeout(20000)
-  })
+  }).catch(() => null)
+  if (!response) throw new Error('account_license_unavailable')
   const data = await response.json().catch(() => null) as { status?: unknown; delta?: unknown; error?: unknown } | null
-  if (!response.ok) throw new Error(typeof data?.error === 'string' ? `account_license_${data.error}` : 'account_license_unavailable')
+  if (!response.ok) throw new Error(codedError('account_license', data?.error, 'account_license_unavailable'))
   if (!data || !['applied', 'stale'].includes(String(data.status))) throw new Error('account_license_invalid_response')
   return { status: data.status as AccountActivation['status'], delta: Number.isSafeInteger(data.delta) ? data.delta as number : undefined }
 }
@@ -169,18 +186,25 @@ export async function activateAccountLicense(licenseKey: string): Promise<Accoun
 export async function deleteAccount(): Promise<void> {
   const token = await accountAccessToken()
   if (!token) throw new Error('account_required')
+  try {
+    const sync = await import('./accountSync')
+    await sync.deleteAllAccountCloudChats()
+  } catch (e) {
+    log.warn('تعذّر حذف محادثات الحساب السحابية قبل حذف الحساب — أكمل حذف الحساب', e instanceof Error ? e.message : String(e))
+  }
   const response = await fetch(`${ACCOUNT_SERVICE_URL}/functions/v1/account-delete`, {
     method: 'POST',
     headers: { apikey: ACCOUNT_PUBLISHABLE_KEY, authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: '{}',
     signal: AbortSignal.timeout(30000)
-  })
+  }).catch(() => null)
+  if (!response) throw new Error('account_delete_unavailable')
   const data = await response.json().catch(() => null) as { status?: unknown; error?: unknown } | null
-  if (!response.ok || data?.status !== 'deleted') throw new Error(typeof data?.error === 'string' ? `account_delete_${data.error}` : 'account_delete_unavailable')
+  if (!response.ok || data?.status !== 'deleted') throw new Error(codedError('account_delete', data?.error, 'account_delete_unavailable'))
   await signOutAccount()
 }
 
-export async function openAccountCheckout(plan: string | null): Promise<void> {
+export async function openAccountCheckout(plan: string | null, language: Lang): Promise<void> {
   const token = await accountAccessToken()
   if (!token) throw new Error('account_required')
   const response = await fetch(`${ACCOUNT_SERVICE_URL}/rest/v1/rpc/create_account_bridge_ticket`, {
@@ -190,8 +214,7 @@ export async function openAccountCheckout(plan: string | null): Promise<void> {
     signal: AbortSignal.timeout(15000)
   })
   if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    log.warn('تعذّر إنشاء تذكرة جسر الحساب', `HTTP ${response.status} ${detail.slice(0, 240)}`)
+    log.warn('تعذّر إنشاء تذكرة جسر الحساب', `HTTP ${response.status}`)
     throw new Error(`account_bridge_${response.status}`)
   }
   const ticket = (await response.json()) as unknown
@@ -199,7 +222,7 @@ export async function openAccountCheckout(plan: string | null): Promise<void> {
     log.warn('تذكرة جسر الحساب بصيغة غير متوقعة', typeof ticket)
     throw new Error('account_bridge_invalid')
   }
-  const url = new URL('https://ea0510600163-gif.github.io/pilot-billing/plans.html')
+  const url = accountPage('plans', language)
   const hash = new URLSearchParams({ bridge: ticket })
   if (plan === 'starter' || plan === 'plus' || plan === 'pro') hash.set('plan', plan)
   url.hash = hash.toString()
@@ -268,7 +291,17 @@ async function exchangeBridgeTicket(ticket: string): Promise<AccountSession> {
   return next
 }
 
-async function completeSignIn(ticket: string, state: string): Promise<boolean> {
+function completeSignIn(ticket: string, state: string): Promise<boolean> {
+  const key = `${ticket}:${state}`
+  if (signInFlight && signInFlight.key === key) return signInFlight.promise
+  const promise = completeSignInAttempt(ticket, state)
+  signInFlight = { key, promise }
+  const clear = () => { if (signInFlight?.promise === promise) signInFlight = null }
+  void promise.then(clear, clear)
+  return promise
+}
+
+async function completeSignInAttempt(ticket: string, state: string): Promise<boolean> {
   const flow = readStored<AccountFlow>(FLOW_KEY)
   if (!flow || flow.expires <= Date.now() || !/^[a-f0-9]{64}$/.test(ticket) || !/^[A-Za-z0-9_-]{43}$/.test(state) || !/^[A-Za-z0-9_-]{43}$/.test(flow.state) || !timingSafeEqual(Buffer.from(state), Buffer.from(flow.state))) return false
   const currentGeneration = flowGeneration
@@ -278,6 +311,7 @@ async function completeSignIn(ticket: string, state: string): Promise<boolean> {
     deleteSecret(FLOW_KEY)
     closeSignInServer()
     generation++
+    flowGeneration++
     rememberUserId(next.user)
     saveSecret(SESSION_KEY, JSON.stringify(next))
     rememberEmail(next.user.email)
@@ -295,7 +329,18 @@ async function completeSignIn(ticket: string, state: string): Promise<boolean> {
   }
 }
 
-async function handleLoopback(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleLoopback(req: IncomingMessage, res: ServerResponse, server: Server): Promise<void> {
+  if (req.method !== 'GET') {
+    res.writeHead(405)
+    res.end()
+    return
+  }
+  const address = server.address()
+  if (!address || typeof address !== 'object' || req.headers.host !== `127.0.0.1:${address.port}`) {
+    res.writeHead(400)
+    res.end()
+    return
+  }
   let url: URL
   try {
     url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -316,16 +361,18 @@ async function handleLoopback(req: IncomingMessage, res: ServerResponse): Promis
   res.end(resultPage(ok))
 }
 
-export async function startAccountSignIn(): Promise<void> {
+export async function startAccountSignIn(language: Lang): Promise<void> {
   if (signInServer && signInUrl) {
-    const failure = await openExternalUrl(signInUrl)
+    const url = accountPage('sign-in', language)
+    url.hash = new URL(signInUrl).hash
+    const failure = await openExternalUrl(url.href)
     if (failure) throw new Error('account_open_browser_failed')
     await notify()
     return
   }
   const currentGeneration = ++flowGeneration
   const state = randomBytes(32).toString('base64url')
-  const server = createServer((req, res) => { void handleLoopback(req, res) })
+  const server = createServer((req, res) => { void handleLoopback(req, res, server) })
   const port = await new Promise<number>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => {
@@ -345,19 +392,26 @@ export async function startAccountSignIn(): Promise<void> {
   error = null
   signInServer = server
   const timer = setTimeout(() => {
-    if (signInServer === server) closeSignInServer()
+    if (signInServer === server) {
+      closeSignInServer()
+      deleteSecret(FLOW_KEY)
+      void notify()
+    }
   }, FLOW_DURATION)
   timer.unref()
-  const url = new URL(SIGN_IN_URL)
+  const url = accountPage('sign-in', language)
   const remembered = readLastEmail()
   url.hash = new URLSearchParams({ desktop: '1', state, port: String(port), ...(remembered ? { email: remembered } : {}) }).toString()
   signInUrl = url.href
   const failure = await openExternalUrl(signInUrl)
   if (failure) {
-    closeSignInServer()
-    deleteSecret(FLOW_KEY)
+    if (flowGeneration === currentGeneration && signInServer === server) {
+      closeSignInServer()
+      deleteSecret(FLOW_KEY)
+    }
     throw new Error('account_open_browser_failed')
   }
+  if (flowGeneration !== currentGeneration) return
   await notify()
 }
 
@@ -375,6 +429,10 @@ export async function handleAccountLink(raw: string): Promise<void> {
 export async function signOutAccount(): Promise<void> {
   const currentFlow = ++flowGeneration
   closeSignInServer()
+  if (walletRefreshTimer) {
+    clearTimeout(walletRefreshTimer)
+    walletRefreshTimer = null
+  }
   if (refreshPromise) await refreshPromise.catch(() => null)
   if (flowGeneration !== currentFlow) return
   const currentGeneration = ++generation
@@ -402,7 +460,15 @@ export async function signOutAccount(): Promise<void> {
   }
 }
 
-export async function accountWallet(): Promise<AccountWallet> {
+export function accountWallet(): Promise<AccountWallet> {
+  if (!walletPromise) {
+    const pending = fetchAccountWallet().finally(() => { if (walletPromise === pending) walletPromise = null })
+    walletPromise = pending
+  }
+  return walletPromise
+}
+
+async function fetchAccountWallet(): Promise<AccountWallet> {
   try {
     const token = await accountAccessToken()
     if (!token) throw new Error('account_required')
@@ -418,9 +484,10 @@ export async function accountWallet(): Promise<AccountWallet> {
         })
         if (!claim.ok) throw new Error('account_welcome_unavailable')
         const grant = await claim.json() as { status?: unknown; credits?: unknown }
-        if (grant && ['granted', 'already_claimed'].includes(String(grant.status))) welcomeClaimKey = claimKey
-        if (grant && String(grant.status) === 'granted') send('account:welcome-granted', { credits: Number.isSafeInteger(grant.credits) ? grant.credits as number : 100 })
-        else if (!grant || String(grant.status) !== 'temporarily_unavailable') throw new Error('account_welcome_invalid')
+        const status = String(grant?.status)
+        if (status === 'granted' || status === 'already_claimed') welcomeClaimKey = claimKey
+        if (status === 'granted' && Number.isSafeInteger(grant.credits)) send('account:welcome-granted', { credits: grant.credits as number })
+        else if (status !== 'already_claimed' && status !== 'temporarily_unavailable') throw new Error('account_welcome_invalid')
       } catch (e) {
         log.warn('تعذّرت مطالبة رصيد الترحيب — أكمل جلب المحفظة', e instanceof Error ? e.message : String(e))
       }
@@ -433,11 +500,33 @@ export async function accountWallet(): Promise<AccountWallet> {
     })
     if (!response.ok) throw new Error('account_wallet_unavailable')
     const wallet = await response.json() as AccountWallet
-    if (typeof wallet.plan_id !== 'string' || typeof wallet.subscription_status !== 'string' || !Number.isFinite(wallet.credits) || !Number.isFinite(wallet.reserved) || !Number.isFinite(wallet.available)) throw new Error('account_wallet_invalid')
+    if (typeof wallet.plan_id !== 'string' || !wallet.plan_id || typeof wallet.subscription_status !== 'string' || !wallet.subscription_status || !Number.isFinite(wallet.credits) || wallet.credits < 0 || !Number.isFinite(wallet.reserved) || wallet.reserved < 0 || !Number.isFinite(wallet.available) || wallet.available < 0) throw new Error('account_wallet_invalid')
     send('account:wallet-changed', { wallet, error: null })
     return wallet
   } catch (error) {
     send('account:wallet-changed', { wallet: null, error: 'account_wallet_unavailable' })
     throw error
   }
+}
+
+const ACTIVITY_REASONS = new Set<AccountActivityEntry['reason']>(['usage', 'gumroad_payment', 'signup_bonus'])
+
+export async function accountActivity(): Promise<AccountActivityEntry[]> {
+  const token = await accountAccessToken()
+  if (!token) throw new Error('account_required')
+  const query = new URLSearchParams({ select: 'id,delta,reason,balance_after,created_at,meta', order: 'created_at.desc', limit: '30' })
+  const response = await fetch(`${ACCOUNT_SERVICE_URL}/rest/v1/credit_ledger?${query}`, {
+    headers: { apikey: ACCOUNT_PUBLISHABLE_KEY, authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15000)
+  })
+  if (!response.ok) throw new Error(`account_activity_${response.status}`)
+  const rows = await response.json() as unknown
+  if (!Array.isArray(rows)) throw new Error('account_activity_invalid')
+  return rows.flatMap((row): AccountActivityEntry[] => {
+    if (!row || !Number.isSafeInteger(row.id) || !Number.isSafeInteger(row.delta) || !Number.isSafeInteger(row.balance_after) || typeof row.created_at !== 'string') return []
+    const reason = ACTIVITY_REASONS.has(row.reason) ? row.reason as AccountActivityEntry['reason'] : 'other'
+    const model = typeof row.meta?.model === 'string' ? row.meta.model.slice(0, 80) : null
+    const plan = typeof row.meta?.plan_id === 'string' ? row.meta.plan_id.slice(0, 20) : null
+    return [{ id: row.id, delta: row.delta, reason, balance: row.balance_after, at: row.created_at, model, plan }]
+  })
 }

@@ -1,9 +1,11 @@
 import { Check, ChevronDown, Code2, Compass, Copy, LoaderCircle, TerminalSquare, X, Zap } from 'lucide-react'
-import { Fragment, memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ChatItem } from '@shared/types'
 import { parseIntegrationTool } from '@shared/integrations'
 import { type AssistantItem, type FlowEntry, type Row, type ToolItem } from '@/lib/groups'
 import { useStore } from '@/lib/store'
+import { copyText } from '@/lib/clipboard'
+import { maskSecrets } from '@/lib/redact'
 import { useLang, L } from '@/lib/i18n'
 import { CATS, parseSearchSources, toolMeta, type Lang } from '@/lib/toolMeta'
 import DiffView from './DiffView'
@@ -48,7 +50,7 @@ function SubAgentCard({ item }: { item: ToolItem }) {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="subagent-head flex w-full items-center gap-2.5 text-start transition"
+        className="subagent-head flex items-center gap-2.5 text-start transition"
       >
         <span className="subagent-orb">
           {running ? (
@@ -65,8 +67,10 @@ function SubAgentCard({ item }: { item: ToolItem }) {
         <span className="min-w-0 truncate t-xs font-semibold text-ink">
           {title}
         </span>
+        {item.ms != null && !running && (
+          <span className="num shrink-0 t-2xs text-faint">{fmtMs(item.ms)}</span>
+        )}
         <ChevronDown size={12} className={`shrink-0 text-faint transition ${open ? 'rotate-180' : ''}`} />
-        <span className="flex-1" />
         {opCount > 0 && (
           <span className="num shrink-0 rounded-full bg-bg/70 px-2 py-0.5 t-2xs text-mute">
             {opCount} {L(lang, 'خطوة', 'steps')}
@@ -78,9 +82,6 @@ function SubAgentCard({ item }: { item: ToolItem }) {
           <X size={12} strokeWidth={3} className="shrink-0 text-mute" />
         ) : (
           <Check size={12} strokeWidth={2.8} className="shrink-0 text-jade" />
-        )}
-        {item.ms != null && !running && (
-          <span className="num shrink-0 t-2xs text-faint">{fmtMs(item.ms)}</span>
         )}
       </button>
 
@@ -100,7 +101,7 @@ function SubAgentCard({ item }: { item: ToolItem }) {
           )}
           {item.output && (
             <pre className="subagent-output mono max-h-72 overflow-auto whitespace-pre-wrap break-words t-xs">
-              {item.output}
+              {maskSecrets(item.output)}
             </pre>
           )}
         </div>
@@ -166,11 +167,15 @@ function WorkflowCard({ item }: { item: ToolItem }) {
 
 function ToolDetails({ item }: { item: ToolItem }) {
   const [showInput, setShowInput] = useState(false)
+  const [outExpanded, setOutExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<number | undefined>(undefined)
   const { lang } = useLang()
   const openFileInStage = useStore((s) => s.openFileInStage)
   const setTab = useStore((s) => s.setTab)
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
 
+  const maskedOutput = useMemo(() => (item.output ? maskSecrets(item.output) : ''), [item.output])
   const sources = useMemo(() => (item.name === 'web_search' ? parseSearchSources(item.output ?? '') : []), [item.name, item.output])
 
   const filePath = useMemo(() => {
@@ -180,12 +185,14 @@ function ToolDetails({ item }: { item: ToolItem }) {
   }, [item.name, item.input])
 
   const copyOut = async () => {
-    if (!item.output) return
-    try {
-      await navigator.clipboard.writeText(item.output)
+    if (!maskedOutput) return
+    if (await copyText(maskedOutput)) {
       setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {}
+      window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1500)
+    } else {
+      useStore.getState().notify(L(lang, 'تعذّر النسخ إلى الحافظة', 'Could not copy to clipboard'), 'error')
+    }
   }
 
   return (
@@ -233,7 +240,7 @@ function ToolDetails({ item }: { item: ToolItem }) {
 
       {showInput && (
         <pre className="mono max-h-36 overflow-auto rounded-md border border-hair/50 bg-surface/70 p-2 whitespace-pre-wrap break-all t-2xs text-faint">
-          {JSON.stringify(item.input, null, 2)}
+          {maskSecrets(JSON.stringify(item.input, null, 2))}
         </pre>
       )}
 
@@ -253,10 +260,25 @@ function ToolDetails({ item }: { item: ToolItem }) {
         </div>
       )}
 
-      {item.output && (
-        <pre className="mono max-h-64 overflow-auto rounded-md border border-hair/40 bg-surface/50 p-2.5 whitespace-pre-wrap break-words t-xs text-mute">
-          {item.output}
-        </pre>
+      {maskedOutput && (
+        <>
+          {maskedOutput.split('\n').length > 18 && (
+            <div className="flex items-center gap-2 text-[11px] text-faint">
+              <span className="num">{maskedOutput.split('\n').length} {L(lang, 'سطراً', 'lines')}</span>
+              <button
+                type="button"
+                onClick={() => setOutExpanded((v) => !v)}
+                className="rounded-md px-1.5 py-0.5 transition hover:bg-raised hover:text-mute"
+                aria-expanded={outExpanded}
+              >
+                {outExpanded ? L(lang, 'تقليص', 'Collapse') : L(lang, 'توسيع', 'Expand')}
+              </button>
+            </div>
+          )}
+          <pre className={`mono overflow-auto rounded-md border border-hair/40 bg-surface/50 p-2.5 whitespace-pre-wrap break-words t-xs text-mute ${outExpanded ? 'max-h-[70vh]' : 'max-h-64'}`}>
+            {maskedOutput}
+          </pre>
+        </>
       )}
 
       {item.image && (
@@ -276,13 +298,17 @@ const shellWord = (item: ToolItem, lang: Lang): string | null => {
 }
 
 const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open: boolean; onToggle: (key: string) => void }) {
-  const { lang } = useLang()
   if (row.type === 'think') {
     return <ThinkPill item={row.item} open={open} onToggle={() => onToggle(row.key)} />
   }
   if (row.type !== 'tool') return null
   if (row.item.name === 'spawn_agent') return <SubAgentCard item={row.item} />
   if (parseIntegrationTool(row.item.name)) return <IntegrationRow item={row.item} rowKey={row.key} open={open} onToggle={onToggle} />
+  return <ToolFlowRow row={row} open={open} onToggle={onToggle} />
+})
+
+const ToolFlowRow = memo(function ToolFlowRow({ row, open, onToggle }: { row: Extract<Row, { type: 'tool' }>; open: boolean; onToggle: (key: string) => void }) {
+  const { lang } = useLang()
   const m = toolMeta(row.item.name, row.item.input, lang)
   const Icon = m.icon
   const diff = row.item.diff
@@ -311,12 +337,12 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
         aria-disabled={!expandable}
         data-status={row.item.status}
         data-open={open}
-        className={`ev-row ev-tool group flex w-full items-center gap-2 r-2 px-2 py-1 text-start transition ${expandable ? ' cursor-pointer' : 'cursor-default'}`}
+        className={`ev-row ev-tool group flex items-center gap-2 r-2 px-2 py-1 text-start transition ${expandable ? ' cursor-pointer' : 'cursor-default'}`}
       >
         <span className="ev-icon" style={{ color: CATS[m.cat].color }}>
           <Icon size={15} strokeWidth={1.9} />
         </span>
-        <span className={`shrink-0 t-xs font-medium ${running ? 'stage-wave' : 'ev-label'}`}>{m.label}</span>
+        <span className={`shrink-0 t-xs font-medium ${running ? 'stage-wave' : 'ev-label'}`}>{running ? m.runningLabel : m.label}</span>
         {m.arg && (
           <span className="ev-arg mono min-w-0 truncate t-2xs" dir="ltr">
             {m.arg}
@@ -338,18 +364,17 @@ const FlowRow = memo(function FlowRow({ row, open, onToggle }: { row: Row; open:
         {elapsed && (
           <span className="num shrink-0 t-2xs text-faint" dir="ltr">{elapsed}</span>
         )}
+        {row.item.ms != null && !running && (
+          <span className="ev-time num shrink-0 t-2xs">{fmtMs(row.item.ms)}</span>
+        )}
         {expandable && (
           <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />
         )}
-        <span className="flex-1" />
         {running ? (
           <LoaderCircle size={12} className="spin shrink-0 text-brass-hi" />
         ) : isErr ? (
           <X size={12} strokeWidth={2.8} className="shrink-0 text-coral" />
         ) : null}
-        {row.item.ms != null && !running && (
-          <span className="ev-time num shrink-0 t-2xs">{fmtMs(row.item.ms)}</span>
-        )}
       </button>
       {open && (
         <div id={rowBodyId} role="region" aria-label={L(lang, 'تفاصيل الأداة', 'Tool details')} className="ev-details">

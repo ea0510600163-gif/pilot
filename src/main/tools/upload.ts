@@ -1,4 +1,4 @@
-import { existsSync } from 'fs'
+import { existsSync, statSync } from 'fs'
 import { isAbsolute } from 'path'
 import { send } from '../bus'
 import { preview } from '../preview/index'
@@ -6,14 +6,12 @@ import { clip, resolvePath } from '../util/index'
 import { Tool, ToolContext, fail, ok, schema } from './types'
 
 function need(ctx: ToolContext): string | null {
-  if (!preview.isOpen()) return 'المعاينة غير مفتوحة. افتح صفحة عبر web_open أولاً.'
+  if (!preview.isOpen()) return 'المعاينة غير مفتوحة. افتح صفحة أولاً عبر web_open (للويب العام) أو preview_open (لمنفذ/مسار محلي)، ثم أعد المحاولة.'
   const conflict = preview.conflictFor(ctx.sessionId)
   if (conflict) return conflict
   send('ui:focus', 'preview')
   return null
 }
-
-const errCount = () => preview.getLogs().console.filter((c) => c.level === 'error').length
 
 export const uploadTools: Tool[] = [
   {
@@ -35,6 +33,11 @@ export const uploadTools: Tool[] = [
       if (!raw) return fail('حدّد مسار الملف في paths.')
       const abs = isAbsolute(raw) ? raw : resolvePath(ctx.cwd(), raw)
       if (!existsSync(abs)) return fail(`الملف غير موجود: ${abs}`)
+      let isFile = false
+      try {
+        isFile = statSync(abs).isFile()
+      } catch {}
+      if (!isFile) return fail(`المسار ليس ملفاً عادياً: ${abs}. حدّد ملفاً واحداً موجوداً للرفع.`)
 
       if (i.ref == null && !i.selector && !i.text) return fail('حدّد حقل الرفع عبر ref أو selector أو text.')
 
@@ -50,6 +53,7 @@ export const uploadTools: Tool[] = [
 
       if (i.text && !i.selector && i.ref == null) {
         const markJs = `(()=>{
+          document.querySelectorAll('[data-nt-up]').forEach((e)=>e.removeAttribute('data-nt-up'));
           const t=${JSON.stringify(String(i.text))}.trim().toLowerCase();
           const inputs=[...document.querySelectorAll('input[type=file]')];
           if(!inputs.length)return false;
@@ -70,7 +74,7 @@ export const uploadTools: Tool[] = [
         }
       }
 
-      const before = errCount()
+      const before = preview.errorSeqBaseline()
       const dbg = wc.debugger
       try {
         try {
@@ -111,12 +115,9 @@ export const uploadTools: Tool[] = [
       }
 
       await preview.settle(ctx.signal, 2500)
-      const fresh = preview
-        .getLogs()
-        .console.filter((c) => c.level === 'error')
-        .slice(before)
+      const fresh = preview.errorsSinceSeq(before)
       return ok(
-        `رُفع الملف في حقل الرفع (${selector})${fresh.length ? `\n⚠ أخطاء Console جديدة:\n${fresh.slice(0, 5).map((c) => '  ' + clip(c.text, 300)).join('\n')}` : '\n✓ بلا أخطاء Console جديدة'}`
+        `سُلّم الملف إلى حقل الرفع (${selector}) — إن كانت الصفحة ترفعه إلى خادمها فقد يستغرق اكتمال الرفع لحظات بعد هذه النتيجة.${fresh.length ? `\n⚠ أخطاء Console جديدة:\n${fresh.slice(0, 5).map((c) => '  ' + clip(c.text, 300)).join('\n')}` : '\n✓ بلا أخطاء Console جديدة'}`
       )
     }
   }

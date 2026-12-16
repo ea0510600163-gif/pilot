@@ -36,6 +36,9 @@ export default function TerminalPane({ onProcsChange }: { onProcsChange?: (runni
   const [cur, setCur] = useState('')
   const curRef = useRef('')
   curRef.current = cur
+  const replayGenRef = useRef(0)
+  const replayingIdRef = useRef<string | null>(null)
+  const pendingChunksRef = useRef<string[]>([])
   const tab = useStore((s) => s.tab)
   const { effective } = useTheme()
 
@@ -52,20 +55,24 @@ export default function TerminalPane({ onProcsChange }: { onProcsChange?: (runni
     t.onData((d) => curRef.current && void window.nt.term.input(curRef.current, d))
     const ro = new ResizeObserver(() => { try { f.fit() } catch {} })
     ro.observe(el.current!)
-    const offData = window.nt.on<{ id: string; data: string }>('term:data', (m) => { if (m.id === curRef.current) t.write(m.data) })
+    const offData = window.nt.on<{ id: string; data: string }>('term:data', (m) => {
+      if (m.id !== curRef.current) return
+      if (replayingIdRef.current === m.id) pendingChunksRef.current.push(m.data)
+      else t.write(m.data)
+    })
     const applyList = (l: ProcInfo[]) => {
       setProcs(l)
       onProcsChange?.(l.filter((p) => p.running).length)
       if (!l.length) return
       const currentProc = l.find((p) => p.id === curRef.current)
-      if (!currentProc || (!currentProc.running && l[l.length - 1].running)) {
+      if (!currentProc) {
         const latestRunning = [...l].reverse().find((p) => p.running)
         setCur((latestRunning ?? l[l.length - 1]).id)
       }
     }
     const offProcs = window.nt.on<ProcInfo[]>('term:procs', applyList)
     void window.nt.term.procs().then(applyList)
-    return () => { ro.disconnect(); offData(); offProcs(); t.dispose() }
+    return () => { replayGenRef.current++; replayingIdRef.current = null; pendingChunksRef.current = []; ro.disconnect(); offData(); offProcs(); t.dispose() }
   }, [onProcsChange])
 
   useEffect(() => {
@@ -76,10 +83,49 @@ export default function TerminalPane({ onProcsChange }: { onProcsChange?: (runni
   }, [effective])
 
   useEffect(() => {
-    const t = term.current
-    if (!t || !cur) return
-    t.reset()
-    void window.nt.term.replay(cur).then((b) => t.write(b))
+    if (!term.current || !cur) return
+    const gen = ++replayGenRef.current
+    replayingIdRef.current = cur
+    pendingChunksRef.current = []
+    void (async () => {
+      try {
+        let buf = await window.nt.term.replay(cur, 0)
+        let rounds = 0
+        while (replayGenRef.current === gen) {
+          const t = term.current
+          if (!t) return
+          if (rounds === 0 || buf.dropped > 0) {
+            t.reset()
+            if (buf.dropped > 0)
+              t.write(lang === 'ar' ? `… (${buf.dropped} حرفاً من المخرجات الأقدم لم تعد محفوظة)\r\n` : `… (${buf.dropped} chars of older output no longer retained)\r\n`)
+          }
+          t.write(buf.text)
+          if (replayingIdRef.current !== cur) return
+          if (!pendingChunksRef.current.length) break
+          if (++rounds > 4) {
+            const rest = pendingChunksRef.current
+            pendingChunksRef.current = []
+            replayingIdRef.current = null
+            for (const c of rest) t.write(c)
+            break
+          }
+          const chunks = pendingChunksRef.current
+          pendingChunksRef.current = []
+          for (const c of chunks) t.write(c)
+          buf = await window.nt.term.replay(cur, buf.total)
+        }
+      } catch {
+        if (replayGenRef.current === gen) term.current?.reset()
+      }
+      if (replayGenRef.current === gen) replayingIdRef.current = null
+    })()
+    return () => {
+      if (replayGenRef.current === gen) {
+        replayGenRef.current++
+        replayingIdRef.current = null
+        pendingChunksRef.current = []
+      }
+    }
   }, [cur])
   useEffect(() => { if (tab === 'terminal') try { fit.current?.fit() } catch {} }, [tab])
 

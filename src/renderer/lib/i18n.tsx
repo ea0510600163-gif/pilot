@@ -26,7 +26,9 @@ export function LangProvider({ children }: { children: ReactNode }) {
 
   const setLang = useCallback((l: Lang) => {
     setLocal(l)
-    void useStore.getState().setSettings({ language: l }).catch(() => {})
+    void useStore.getState().setSettings({ language: l }).catch(() =>
+      useStore.getState().notify(l === 'ar' ? 'تعذّر حفظ اللغة — أعد المحاولة' : 'Could not save the language — try again', 'error')
+    )
   }, [])
 
   const value = useMemo(() => ({ lang, setLang }), [lang, setLang])

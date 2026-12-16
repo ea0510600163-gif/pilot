@@ -2,7 +2,7 @@ import { Bot, Code2, LayoutPanelLeft, MessageSquare, Minus, PanelLeft, Square, X
 import type { WorkspaceLayout } from './WorkspaceRail'
 import type { SessionMode } from '@shared/types'
 import { useEffect, useState } from 'react'
-import { useLang } from '@/lib/i18n'
+import { L, useLang } from '@/lib/i18n'
 import logoUrl from '@/assets/logo.png'
 
 function WindowControls() {
@@ -12,9 +12,9 @@ function WindowControls() {
     void window.nt.window.isMaximized().then(setMax).catch(() => {})
     return window.nt.on<{ maximized: boolean }>('window:state', (s) => setMax(s.maximized))
   }, [])
-  const minimizeLabel = lang === 'ar' ? 'تصغير' : 'Minimize'
-  const maximizeLabel = max ? (lang === 'ar' ? 'استعادة' : 'Restore') : lang === 'ar' ? 'تكبير' : 'Maximize'
-  const closeLabel = lang === 'ar' ? 'إغلاق إلى روبوت سطح المكتب' : 'Close to desktop robot'
+  const minimizeLabel = L(lang, 'تصغير', 'Minimize')
+  const maximizeLabel = max ? L(lang, 'استعادة', 'Restore') : L(lang, 'تكبير', 'Maximize')
+  const closeLabel = L(lang, 'إغلاق إلى روبوت سطح المكتب', 'Close to desktop robot')
   return (
     <div className="no-drag flex h-full items-stretch">
       <button className="win-btn" title={minimizeLabel} aria-label={minimizeLabel} onClick={() => void window.nt.window.minimize()}><Minus size={15} /></button>
@@ -26,7 +26,7 @@ function WindowControls() {
   )
 }
 
-export default function TopBar({ layout, onLayout, mode, onMode }: { layout: WorkspaceLayout; onLayout: (value: WorkspaceLayout) => void; mode: SessionMode; onMode: (m: SessionMode) => void }) {
+export default function TopBar({ layout, onLayout, mode, onMode, agentRunning = false }: { layout: WorkspaceLayout; onLayout: (value: WorkspaceLayout) => void; mode: SessionMode; onMode: (m: SessionMode) => void; agentRunning?: boolean }) {
   const { lang } = useLang()
   return (
     <header
@@ -41,20 +41,24 @@ export default function TopBar({ layout, onLayout, mode, onMode }: { layout: Wor
         <span className="brand-wordmark" dir="ltr">Pilot</span>
       </div>
 
-      <div className="layout-switch no-drag" role="group" aria-label={lang === 'ar' ? 'وضع العمل' : 'Work mode'}>
-        {([['studio', Code2, lang === 'ar' ? 'وضع Studio — برمجة ومشاريع' : 'Studio mode — coding & projects'], ['agent', Bot, lang === 'ar' ? 'إيجنت — تحكم كامل بالكمبيوتر' : 'Agent — full computer control']] as const).map(([m, Icon, label]) => (
-          <button key={m} className="icon-btn" data-active={mode === m} aria-pressed={mode === m} aria-label={label} title={label} onClick={() => onMode(m)}>
+      <div className="layout-switch no-drag" role="group" aria-label={L(lang, 'وضع العمل', 'Work mode')}>
+        {([['studio', Code2, L(lang, 'وضع Studio — برمجة ومشاريع', 'Studio mode — coding & projects')], ['agent', Bot, L(lang, 'إيجنت — تحكم كامل بالكمبيوتر', 'Agent — full computer control')] ] as const).map(([m, Icon, label]) => (
+          <button key={m} className="icon-btn" data-active={mode === m} aria-pressed={mode === m} aria-label={label} title={label} disabled={m !== 'agent' && agentRunning} onClick={() => onMode(m)}>
             <Icon size={15} />
           </button>
         ))}
       </div>
 
-      <div className="layout-switch no-drag" role="group" aria-label={lang === 'ar' ? 'تخطيط مساحة العمل' : 'Workspace layout'}>
-        {([['split', LayoutPanelLeft, lang === 'ar' ? 'مساحة متكاملة' : 'Split view'], ['chat', MessageSquare, lang === 'ar' ? 'تركيز المحادثة' : 'Chat focus'], ['stage', PanelLeft, lang === 'ar' ? 'تركيز مساحة العمل' : 'Workspace focus']] as const).map(([m, Icon, label]) => (
-          <button key={m} className="icon-btn" data-active={layout === m} aria-pressed={layout === m} aria-label={label} title={label} onClick={() => onLayout(m)}>
-            <Icon size={15} />
-          </button>
-        ))}
+      <div className="layout-switch no-drag" role="group" aria-label={L(lang, 'تخطيط مساحة العمل', 'Workspace layout')}>
+        {([['split', LayoutPanelLeft, L(lang, 'مساحة متكاملة', 'Split view')], ['chat', MessageSquare, L(lang, 'تركيز المحادثة', 'Chat focus')], ['stage', PanelLeft, L(lang, 'تركيز مساحة العمل', 'Workspace focus')] ] as const).map(([m, Icon, label]) => {
+          const chatBlocked = m === 'chat' && mode === 'agent'
+          const fullLabel = chatBlocked ? `${label} — ${L(lang, 'غير متاح في وضع التحكم', 'unavailable in Agent mode')}` : label
+          return (
+            <button key={m} className="icon-btn" data-active={layout === m} aria-pressed={layout === m} aria-label={fullLabel} title={fullLabel} disabled={chatBlocked} onClick={() => onLayout(m)}>
+              <Icon size={15} />
+            </button>
+          )
+        })}
       </div>
       <span className="flex-1" />
       <WindowControls />

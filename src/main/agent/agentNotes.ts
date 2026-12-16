@@ -16,10 +16,13 @@ import {
 } from './agentMemory'
 
 const KEY = 'agentLongTerm'
+const LOAD_RETRY_MS = 60_000
 let cache: LongTermStore | null = null
 let loadFailed = false
+let loadFailedAt = 0
 
 function load(): LongTermStore {
+  if (cache && loadFailed && Date.now() - loadFailedAt >= LOAD_RETRY_MS) cache = null
   if (!cache) {
     let raw: unknown
     try {
@@ -28,7 +31,9 @@ function load(): LongTermStore {
     } catch (e) {
       log.warn('تعذّرت قراءة الذاكرة الدائمة', errMsg(e))
       loadFailed = true
-      return normalizeStore(null)
+      loadFailedAt = Date.now()
+      cache = normalizeStore(null)
+      return cache
     }
     cache = normalizeStore(raw)
   }
@@ -47,16 +52,21 @@ function persist(): void {
   }
 }
 
+export function notesLoadFailed(): boolean {
+  load()
+  return loadFailed
+}
+
 export function rememberNote(kind: NoteKind, text: string, pinned = false): AddNoteResult | null {
   const r = addNote(load(), { kind, text, pinned })
   if (r) persist()
-  return r
+  return loadFailed ? null : r
 }
 
 export function forgetNote(query: string): number {
   const n = forgetNotes(load(), query)
   if (n) persist()
-  return n
+  return loadFailed ? 0 : n
 }
 
 export function recallNotes(query: string, limit = 15): Note[] {

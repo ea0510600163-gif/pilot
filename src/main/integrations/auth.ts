@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { createServer } from 'http'
 import { findFreePort } from '../ports'
 import { pollToken, requestDeviceCode } from '../publish/github'
@@ -18,11 +18,12 @@ export const githubDevicePoll = (device: GithubDevice, signal: AbortSignal): Pro
 
 export async function githubAccount(token: string): Promise<string | null> {
   const res = await fetch(`${GITHUB_API}/user`, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' }
+    headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+    signal: AbortSignal.timeout(30_000)
   })
   if (!res.ok) return null
-  const data = (await res.json()) as { login?: string }
-  return data.login ?? null
+  const data = (await res.json().catch(() => null)) as { login?: string } | null
+  return data?.login ?? null
 }
 
 export interface SupabaseClient {
@@ -55,10 +56,11 @@ export async function registerSupabaseClient(redirectUri: string): Promise<Supab
       token_endpoint_auth_method: 'client_secret_post',
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code']
-    })
+    }),
+    signal: AbortSignal.timeout(30_000)
   })
   if (!res.ok) throw new Error(`تعذّر تسجيل عميل التفويض (${res.status})`)
-  const data = (await res.json()) as { client_id?: string; client_secret?: string }
+  const data = (await res.json().catch(() => ({}))) as { client_id?: string; client_secret?: string }
   if (!data.client_id || !data.client_secret) throw new Error('استجابة تسجيل عميل التفويض غير مكتملة')
   return { clientId: data.client_id, clientSecret: data.client_secret, redirectUri }
 }
@@ -80,11 +82,13 @@ async function tokenRequest(body: Record<string, string>): Promise<SupabaseToken
   const res = await fetch(`${SUPABASE_AS}/v1/oauth/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-    body: new URLSearchParams(body)
+    body: new URLSearchParams(body),
+    signal: AbortSignal.timeout(30_000)
   })
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; error_description?: string }
   if (!res.ok || !data.access_token) throw new Error(data.error_description ?? data.error ?? `فشل تبادل الرمز (${res.status})`)
-  return { accessToken: data.access_token, refreshToken: data.refresh_token ?? null, expiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000 }
+  const secs = Number(data.expires_in)
+  return { accessToken: data.access_token, refreshToken: data.refresh_token ?? null, expiresAt: Date.now() + (Number.isFinite(secs) && secs > 0 ? secs : 3600) * 1000 }
 }
 
 export const exchangeSupabaseCode = (client: SupabaseClient, code: string, verifier: string): Promise<SupabaseTokens> =>
@@ -110,7 +114,7 @@ export const refreshSupabaseToken = async (client: SupabaseClient, refreshToken:
 }
 
 export async function supabaseAccount(token: string): Promise<string | null> {
-  const res = await fetch(`${SUPABASE_AS}/v1/organizations`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' } })
+  const res = await fetch(`${SUPABASE_AS}/v1/organizations`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(30_000) })
   if (!res.ok) return null
   const data = (await res.json().catch(() => null)) as { name?: string }[] | null
   return Array.isArray(data) ? (data[0]?.name ?? null) : null
@@ -118,6 +122,7 @@ export async function supabaseAccount(token: string): Promise<string | null> {
 
 export function waitForAuthCode(port: number, state: string, signal: AbortSignal): Promise<string> {
   if (signal.aborted) return Promise.reject(new Error('أُلغي الربط'))
+  if (!state) return Promise.reject(new Error('حالة تفويض مفقودة'))
   return new Promise<string>((resolve, reject) => {
     let settled = false
     const finish = (fn: () => void) => {
@@ -140,6 +145,10 @@ export function waitForAuthCode(port: number, state: string, signal: AbortSignal
         res.writeHead(404).end()
         return
       }
+      if (req.method !== 'GET' || req.headers.host !== `127.0.0.1:${port}`) {
+        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('طلب غير صالح')
+        return
+      }
       const code = url.searchParams.get('code')
       const error = url.searchParams.get('error')
       const gotState = url.searchParams.get('state')
@@ -147,7 +156,10 @@ export function waitForAuthCode(port: number, state: string, signal: AbortSignal
         res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('طلب غير صالح')
         return
       }
-      if (gotState !== state) {
+      const expectedState = Buffer.from(state)
+      const receivedState = Buffer.from(gotState ?? '')
+      const stateMatches = receivedState.length === expectedState.length && timingSafeEqual(receivedState, expectedState)
+      if (!stateMatches) {
         res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('حالة تفويض غير مطابقة')
         return
       }
@@ -167,7 +179,7 @@ export function waitForAuthCode(port: number, state: string, signal: AbortSignal
 }
 
 export async function gumroadAccount(token: string): Promise<string | null> {
-  const res = await fetch(`${GUMROAD_API}/user`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' } })
+  const res = await fetch(`${GUMROAD_API}/user`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(30_000) })
   if (res.status === 401) throw new Error('التوكن غير صالح أو منتهي الصلاحية')
   if (!res.ok) throw new Error(`Gumroad ${res.status}`)
   const data = (await res.json().catch(() => ({}))) as { user?: { name?: string; email?: string } }

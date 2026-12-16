@@ -30,7 +30,7 @@ export const CATEGORIES: Localized[] = [
   a('البحث والمطورون', 'Search & developer tools')
 ]
 
-export const CONNECTORS: ConnectorInfo[] = [
+export const CONNECTORS = [
   {
     id: 'github', name: a('GitHub', 'GitHub'), category: CATEGORIES[6], url: 'https://api.githubcopilot.com/mcp/',
     description: a('المستودعات، الملفات، الفروع وطلبات السحب على حسابك في GitHub.', 'Repositories, files, branches and pull requests on your GitHub account.'),
@@ -280,4 +280,4 @@ export const CONNECTORS: ConnectorInfo[] = [
     auth: a('مفتوح للبحث', 'Open for search'), authDetail: a('الخادم يسمح initialize وtools/list بدون توثيق للبحث والتقييم.', 'The server allows initialize and tools/list without auth for search and vetting.'),
     authKind: 'none', docsUrl: 'https://www.fiverr.com/mcp', exampleTools: ['search_freelancers', 'get_gig_details'], accent: '#1dbf73'
   }
-]
+] as const

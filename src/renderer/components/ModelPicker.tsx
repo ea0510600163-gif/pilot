@@ -14,6 +14,16 @@ function providerAvatarColor(name: string): string {
   return PROVIDER_AVATAR_COLORS[sum % PROVIDER_AVATAR_COLORS.length]
 }
 
+const PILOT_TIERS: Record<string, { name: string; ar: string; en: string; paid: boolean }> = {
+  "pilot-lite": { name: "Pilot Lite", ar: "مهام بسيطة", en: "Simple tasks", paid: false },
+  pilot: { name: "Pilot", ar: "معظم المهام", en: "Most tasks", paid: true },
+  "pilot-pro": { name: "Pilot Pro", ar: "مهام معقدة", en: "Complex tasks", paid: true }
+}
+
+function modelName(id: string): string {
+  return PILOT_TIERS[id]?.name ?? id
+}
+
 function providerInitial(name: string): string {
   const ch = name.trim().charAt(0)
   return ch ? ch.toUpperCase() : '?'
@@ -34,6 +44,13 @@ export default function ModelPicker({ dropUp = false }: { dropUp?: boolean }) {
   const btn = useRef<HTMLButtonElement>(null)
   const filter = useRef<HTMLInputElement>(null)
   const cur = settings?.defaultModel
+  const curProvider = cur ? providers.find((p) => p.id === cur.providerId) : undefined
+  const curStale = !!cur && !(curProvider?.models.some((m) => m.id === cur.modelId) ?? false)
+  const curTitle = cur
+    ? curStale
+      ? lang === 'ar' ? `النموذج الحالي: ${cur.modelId} — مرجع لم يعد متاحاً، اختر نموذجاً آخر` : `Current model: ${cur.modelId} — no longer available, choose another`
+      : lang === 'ar' ? `النموذج الحالي: ${curProvider?.name ?? cur.providerId} · ${cur.modelId}` : `Current model: ${curProvider?.name ?? cur.providerId} · ${cur.modelId}`
+    : lang === 'ar' ? 'اختر نموذجاً' : 'Choose a model'
 
   const flat = useMemo(() => providers.flatMap((pr) => pr.models.map((m) => ({ providerId: pr.id, modelId: m.id }))), [providers])
   const many = providers.some((pr) => pr.models.length > 12)
@@ -115,12 +132,12 @@ export default function ModelPicker({ dropUp = false }: { dropUp?: boolean }) {
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-activedescendant={activeId}
-        aria-label={cur ? (lang === 'ar' ? `النموذج: ${cur.modelId}` : `Model: ${cur.modelId}`) : lang === 'ar' ? 'اختر نموذجاً' : 'Choose a model'}
-        title={cur ? (lang === 'ar' ? `النموذج الحالي: ${cur.modelId}` : `Current model: ${cur.modelId}`) : lang === 'ar' ? 'اختر نموذجاً' : 'Choose a model'}
+        aria-label={curTitle}
+        title={curTitle}
         onKeyDown={onKey}
       >
         <Sparkles size={12} className="shrink-0 text-brass-hi" />
-        <span className="mono max-w-[150px] truncate t-xs">{cur ? cur.modelId : lang === 'ar' ? 'اختر نموذجاً' : 'Choose a model'}</span>
+        <span className="mono max-w-[150px] truncate t-xs">{cur ? modelName(cur.modelId) : lang === 'ar' ? 'اختر نموذجاً' : 'Choose a model'}</span>
         <ChevronDown size={12} className={`shrink-0 text-faint transition ${open ? 'rotate-180' : ''}`} />
       </button>
 
@@ -176,7 +193,9 @@ export default function ModelPicker({ dropUp = false }: { dropUp?: boolean }) {
                         className="mono menu-item flex w-full items-center gap-2 r-2 px-2 py-1.5 text-start t-xs"
                         dir="ltr"
                       >
-                        <span className={`truncate ${on ? 'font-semibold text-brass-hi' : ''}`}>{m.id}</span>
+                        <span className={`truncate ${on ? 'font-semibold text-brass-hi' : ''}`}>{modelName(m.id)}</span>
+                        {PILOT_TIERS[m.id] && <span className="truncate t-2xs text-faint" dir={lang === 'ar' ? 'rtl' : 'ltr'}>{lang === 'ar' ? PILOT_TIERS[m.id].ar : PILOT_TIERS[m.id].en}</span>}
+                        {PILOT_TIERS[m.id]?.paid && <span className="badge !h-4 !px-1.5 !text-[9.5px]" data-tone="sky">{lang === 'ar' ? 'اشتراك' : 'Subscription'}</span>}
                         {on && <Check size={13} strokeWidth={3} className="ms-auto shrink-0 text-brass-hi" aria-label={lang === 'ar' ? 'الحالي' : 'Current'} />}
                       </button>
                     )

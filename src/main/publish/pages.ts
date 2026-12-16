@@ -7,11 +7,15 @@ export interface SiteFile {
   bytes: Buffer
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.agent'])
+const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.agent'])
 const MAX_FILES = 500
 const MAX_BYTES = 25 * 1024 * 1024
+const EXTRA_SENSITIVE = /(^|\/)\.envrc$|\.(p8|mobileprovision|sql|sqlite|sqlite3|db)$|service[-_]?account|firebase-adminsdk|access[-_]?token|refresh[-_]?token/i
 
-export const pagesUrl = (login: string, repo: string) => `https://${login.toLowerCase()}.github.io/${repo}/`
+export const pagesUrl = (login: string, repo: string): string => {
+  const owner = login.toLowerCase()
+  return repo.toLowerCase() === `${owner}.github.io` ? `https://${owner}.github.io/` : `https://${owner}.github.io/${encodeURIComponent(repo)}/`
+}
 
 export function validateRepoName(name: string): string {
   if (!/^[A-Za-z0-9._-]{1,100}$/.test(name) || /^\.+$/.test(name)) throw new Error('اسم المستودع يقبل الأحرف الإنجليزية والأرقام و . _ - فقط، ولا يكون نقاطاً فقط')
@@ -24,6 +28,7 @@ export function listSiteFiles(root: string): SiteFile[] {
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (SKIP_DIRS.has(entry.name)) continue
+      if (entry.isSymbolicLink()) continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
         walk(full)
@@ -31,7 +36,7 @@ export function listSiteFiles(root: string): SiteFile[] {
       }
       if (!entry.isFile()) continue
       const rel = relative(root, full).split(sep).join('/')
-      if (isSensitivePath(rel)) continue
+      if (isSensitivePath(rel) || EXTRA_SENSITIVE.test(rel)) continue
       total += statSync(full).size
       if (files.length >= MAX_FILES || total > MAX_BYTES) throw new Error('الموقع أكبر من الحد المسموح به للنشر')
       files.push({ path: rel, bytes: readFileSync(full) })

@@ -1,6 +1,10 @@
 import { spawn, type ChildProcess } from 'child_process'
 
 const PROTOCOL = '2025-06-18'
+const DEFAULT_TIMEOUT_MS = 60_000
+const MAX_BODY_BYTES = 16 * 1024 * 1024
+const MAX_BUFFER_BYTES = 16 * 1024 * 1024
+const INHERITED_ENV_DENY = /token|secret|password|passwd|api[_-]?key|authorization|credential|private[_-]?key/i
 
 export interface McpTool {
   name: string
@@ -71,6 +75,26 @@ class HttpTransport implements McpTransport {
 
   async start(): Promise<void> {}
 
+  private async readBody(res: Response, maxBytes: number): Promise<string> {
+    if (!res.body) return (await res.text()).slice(0, maxBytes)
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let total = 0
+    let out = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new McpError('رد خادم MCP كبير جداً')
+      }
+      out += decoder.decode(value, { stream: true })
+    }
+    out += decoder.decode()
+    return out
+  }
+
   private async post(body: RpcMessage, signal?: AbortSignal): Promise<RpcMessage | null> {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
@@ -79,21 +103,32 @@ class HttpTransport implements McpTransport {
     }
     if (this.sessionId) headers['mcp-session-id'] = this.sessionId
     if (this.ready) headers['mcp-protocol-version'] = PROTOCOL
-    const res = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal })
-    const sid = res.headers.get('mcp-session-id')
-    if (sid) this.sessionId = sid
-    if (res.status === 401 || res.status === 403) throw new McpError('انتهت صلاحية التفويض أو رُفض الوصول إلى خادم MCP', true, res.status)
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '')
-      throw new McpError(`خادم MCP أعاد ${res.status}: ${detail.slice(0, 300)}`, false, res.status)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let effectiveSignal = signal
+    if (!effectiveSignal) {
+      const ctl = new AbortController()
+      timer = setTimeout(() => ctl.abort(), DEFAULT_TIMEOUT_MS)
+      effectiveSignal = ctl.signal
     }
-    if (res.status === 202) return null
-    const text = await res.text()
-    if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) return fromEventStream(text, body.id)
     try {
-      return JSON.parse(text) as RpcMessage
-    } catch {
-      throw new McpError('رد غير صالح من خادم MCP')
+      const res = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(body), signal: effectiveSignal })
+      const sid = res.headers.get('mcp-session-id')
+      if (sid) this.sessionId = sid
+      if (res.status === 401 || res.status === 403) throw new McpError('انتهت صلاحية التفويض أو رُفض الوصول إلى خادم MCP', true, res.status)
+      if (!res.ok) {
+        const detail = await this.readBody(res, 65_536).catch(() => '')
+        throw new McpError(`خادم MCP أعاد ${res.status}: ${detail.slice(0, 300)}`, false, res.status)
+      }
+      if (res.status === 202) return null
+      const text = await this.readBody(res, MAX_BODY_BYTES)
+      if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) return fromEventStream(text, body.id)
+      try {
+        return JSON.parse(text) as RpcMessage
+      } catch {
+        throw new McpError('رد غير صالح من خادم MCP')
+      }
+    } finally {
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -123,7 +158,7 @@ class StdioTransport implements McpTransport {
   private readonly command: string
   private readonly args: string[]
   private readonly env: Record<string, string>
-  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
   constructor(command: string, args: string[], env: Record<string, string>) {
     this.command = command
     this.args = args
@@ -131,14 +166,20 @@ class StdioTransport implements McpTransport {
   }
 
   async start(): Promise<void> {
+    const baseEnv: Record<string, string> = {}
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !INHERITED_ENV_DENY.test(key)) baseEnv[key] = value
+    }
     const child = spawn(this.command, this.args, {
-      env: { ...process.env, ...this.env },
+      env: { ...baseEnv, ...this.env },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     })
     this.child = child
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => this.consume(chunk))
+    child.stdout?.on('error', (e) => this.failAll(new McpError(`تعذّرت قراءة خادم MCP: ${e.message}`)))
+    child.stdin?.on('error', (e) => this.failAll(new McpError(`تعذّرت الكتابة إلى خادم MCP: ${e.message}`)))
     child.stderr?.resume()
     child.on('error', (e) => this.failAll(new McpError(`تعذّر تشغيل خادم MCP: ${e.message}`)))
     child.on('exit', (code) => this.failAll(new McpError(`توقف خادم MCP (رمز ${code ?? 0})`)))
@@ -146,6 +187,11 @@ class StdioTransport implements McpTransport {
 
   private consume(chunk: string): void {
     this.buffer += chunk
+    if (this.buffer.length > MAX_BUFFER_BYTES) {
+      this.failAll(new McpError('رد خادم MCP كبير جداً'))
+      this.child?.kill()
+      return
+    }
     for (let nl = this.buffer.indexOf('\n'); nl >= 0; nl = this.buffer.indexOf('\n')) {
       const line = this.buffer.slice(0, nl).trim()
       this.buffer = this.buffer.slice(nl + 1)
@@ -164,31 +210,43 @@ class StdioTransport implements McpTransport {
     const waiter = this.pending.get(msg.id)
     if (!waiter) return
     this.pending.delete(msg.id)
+    if (waiter.timer) clearTimeout(waiter.timer)
     if (msg.error) waiter.reject(new McpError(msg.error.message ?? 'خطأ من خادم MCP'))
     else waiter.resolve(msg.result)
   }
 
   private failAll(e: Error): void {
-    for (const waiter of this.pending.values()) waiter.reject(e)
+    for (const waiter of this.pending.values()) {
+      if (waiter.timer) clearTimeout(waiter.timer)
+      waiter.reject(e)
+    }
     this.pending.clear()
   }
 
   private send(msg: RpcMessage): void {
-    this.child?.stdin?.write(`${JSON.stringify(msg)}\n`)
+    if (!this.child || this.child.killed || this.child.exitCode !== null) return
+    try {
+      this.child.stdin?.write(`${JSON.stringify(msg)}\n`)
+    } catch (e) {
+      this.failAll(e instanceof Error ? e : new McpError('تعذّرت الكتابة إلى خادم MCP'))
+    }
   }
 
   request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     const id = ++this.nextId
     return new Promise<unknown>((resolve, reject) => {
       if (signal?.aborted) return reject(new McpError('أُلغيت العملية'))
-      this.pending.set(id, { resolve, reject })
-      signal?.addEventListener(
-        'abort',
-        () => {
-          if (this.pending.delete(id)) reject(new McpError('أُلغيت العملية'))
-        },
-        { once: true }
-      )
+      if (!this.child || this.child.exitCode !== null) return reject(new McpError('خادم MCP غير مشغّل'))
+      const entry: { resolve: (v: unknown) => void; reject: (e: Error) => void; timer?: ReturnType<typeof setTimeout> } = { resolve, reject }
+      const cancel = (message: string) => {
+        if (!this.pending.delete(id)) return
+        if (entry.timer) clearTimeout(entry.timer)
+        this.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })
+        reject(new McpError(message))
+      }
+      this.pending.set(id, entry)
+      if (!signal) entry.timer = setTimeout(() => cancel('انتهت مهلة طلب خادم MCP'), DEFAULT_TIMEOUT_MS)
+      signal?.addEventListener('abort', () => cancel('أُلغيت العملية'), { once: true })
       this.send({ jsonrpc: '2.0', id, method, params })
     })
   }
@@ -198,11 +256,22 @@ class StdioTransport implements McpTransport {
   }
 
   close(): void {
-    try {
-      this.child?.stdin?.end()
-    } catch {}
-    this.child?.kill()
+    const child = this.child
     this.child = null
+    try {
+      child?.stdin?.end()
+    } catch {}
+    try {
+      child?.kill()
+    } catch {}
+    if (child) {
+      const timer = setTimeout(() => {
+        try {
+          if (child.exitCode === null) child.kill('SIGKILL')
+        } catch {}
+      }, 2_000)
+      timer.unref?.()
+    }
     this.failAll(new McpError('أُغلق خادم MCP'))
   }
 }
@@ -227,10 +296,12 @@ export class McpClient {
   async listTools(signal?: AbortSignal): Promise<McpTool[]> {
     const out: McpTool[] = []
     let cursor: string | undefined
+    const seenCursors = new Set<string>()
     for (let page = 0; page < 10; page++) {
       const res = (await this.transport.request('tools/list', cursor ? { cursor } : {}, signal)) as { tools?: McpTool[]; nextCursor?: string }
-      out.push(...(res?.tools ?? []))
-      if (!res?.nextCursor) break
+      out.push(...(res?.tools ?? []).filter((tool) => typeof tool?.name === 'string' && tool.name.trim().length > 0))
+      if (!res?.nextCursor || seenCursors.has(res.nextCursor)) break
+      seenCursors.add(res.nextCursor)
       cursor = res.nextCursor
     }
     return out
@@ -242,8 +313,10 @@ export class McpClient {
       isError?: boolean
     }
     const text = (res?.content ?? [])
-      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
-      .map((part) => part.text as string)
+      .flatMap((part) => {
+        if (part?.type === 'text' && typeof part.text === 'string') return [part.text]
+        return part?.type ? [`[${part.type} content]`] : []
+      })
       .join('\n')
       .trim()
     return { text: text || '(لا نتيجة نصية من الخادم)', isError: res?.isError === true }

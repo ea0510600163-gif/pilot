@@ -31,7 +31,7 @@ async function verifyLicense(licenseKey: string, products: string[]): Promise<Ve
     if (response.status === 404 || response.status === 422) continue
     if (!response.ok) throw new Error('gumroad_' + response.status)
     const data = await response.json().catch(() => null)
-    if (!data?.success || !data.purchase || data.purchase.refunded) continue
+    if (!data?.success || !data.purchase || data.purchase.refunded || data.purchase.chargedback || (data.purchase.disputed && !data.purchase.dispute_won)) continue
     if (data.purchase.product_id !== product) throw new Error('invalid_gumroad_response')
     return data.purchase as VerifiedPurchase
   }

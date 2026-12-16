@@ -4,5 +4,6 @@ const tips: Readonly<Partial<Record<string, { x: number; y: number }>>> = {
 }
 
 export function robotContact(pose: string) {
-  return Object.hasOwn(tips, pose) ? tips[pose] : undefined
+  const tip = Object.hasOwn(tips, pose) ? tips[pose] : undefined
+  return tip ? { x: tip.x, y: tip.y } : undefined
 }

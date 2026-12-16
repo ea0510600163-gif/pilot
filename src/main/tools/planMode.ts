@@ -1,7 +1,8 @@
 import { createHash } from 'crypto'
-import { mkdirSync, renameSync, writeFileSync } from 'fs'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import type { PermissionMode } from '@shared/types'
+import { parseAskAnswers } from '@shared/ask'
 import { getSession } from '../agent/session'
 import { send } from '../bus'
 import { errMsg } from '../util/index'
@@ -129,7 +130,7 @@ Ensure your plan is complete and unambiguous:
 3. Initial task: "Add a new feature to handle user authentication" - If unsure about auth method (OAuth, JWT, etc.), use ask_user first, then use exit plan mode tool after clarifying the approach.`,
     schema: schema(
       {
-        plan: { type: 'string', description: 'The complete implementation plan for the user to review and approve' },
+        plan: { type: 'string', maxLength: 200000, description: 'The complete implementation plan for the user to review and approve' },
         allowed_prompts: { type: 'array', items: { type: 'string' }, description: 'Shell prompt descriptions the plan expects to need, e.g. "run the test suite"' }
       },
       ['plan']
@@ -137,25 +138,47 @@ Ensure your plan is complete and unambiguous:
     async run(i, ctx) {
       const plan = String(i.plan ?? '').trim()
       if (!plan) return fail('ExitPlanMode plan cannot be empty')
+      if (plan.length > 200000) return fail('ExitPlanMode plan is too large (max 200000 characters) — shorten it and retry.')
       if (enterMode(ctx) !== 'plan')
         return fail('You are not in plan mode. This tool is only for exiting plan mode after writing a plan. If your plan was already approved, continue with implementation.')
       const s = getSession(ctx.sessionId)
+      const prompts = (Array.isArray(i.allowed_prompts) ? i.allowed_prompts : [])
+        .filter((p: unknown): p is string => typeof p === 'string')
+        .map((p: string) => p.trim())
+        .filter(Boolean)
+        .slice(0, 50)
+      const fileContent = prompts.length ? `${plan}\n\n## Allowed prompts\n${prompts.map((p: string) => `- ${p}`).join('\n')}` : plan
       const hash = createHash('sha256').update(ctx.sessionId).digest('hex').slice(0, 16)
       const planDir = join(ctx.cwd(), '.agent', 'plans')
       const planPath = join(planDir, `plan-${hash}.md`)
+      const tmp = `${planPath}.tmp-${process.pid}`
       try {
         mkdirSync(planDir, { recursive: true })
-        const tmp = `${planPath}.tmp-${process.pid}`
-        writeFileSync(tmp, plan.endsWith('\n') ? plan : `${plan}\n`, 'utf8')
+        writeFileSync(tmp, fileContent.endsWith('\n') ? fileContent : `${fileContent}\n`, 'utf8')
         renameSync(tmp, planPath)
       } catch (e) {
+        try { rmSync(tmp, { force: true }) } catch {}
         return fail(`تعذّر حفظ ملف الخطة: ${errMsg(e)}`)
       }
-      const answer = await ctx.ask(`خطة بانتظار اعتمادك (محفوظة في ${planPath}):\n\n${plan}\n\nاعتماد الخطة والبدء بالتنفيذ؟`, ['اعتماد الخطة والتنفيذ', 'رفض الخطة'])
-      if (answer !== 'اعتماد الخطة والتنفيذ') {
-        return fail(`رفض المستخدم الخطة. ابقَ في وضع الخطة، راجع ملاحظاته، وعدّل الخطة ثم استدعِ exit_plan_mode مجدداً إن لزم.`)
+      const promptNote = prompts.length ? `\nأذونات shell متوقعة في الخطة: ${prompts.join('، ')}` : ''
+      const approve = 'اعتماد الخطة والتنفيذ'
+      const reply = await ctx.ask({
+        title: 'اعتماد الخطة',
+        questions: [
+          {
+            id: 'q1',
+            question: `خطة بانتظار اعتمادك (محفوظة في ${planPath}):\n\n${plan}${promptNote}\n\nاعتماد الخطة والبدء بالتنفيذ؟`,
+            options: [{ label: approve }, { label: 'رفض الخطة' }]
+          }
+        ]
+      })
+      const answers = parseAskAnswers(reply)
+      const choice = answers?.[0]?.choices[0] ?? reply.trim()
+      const note = answers?.[0]?.note ? `\nملاحظة المستخدم: ${answers[0].note}` : ''
+      if (choice !== approve) {
+        return fail(`رفض المستخدم الخطة. ابقَ في وضع الخطة، راجع ملاحظاته، وعدّل الخطة ثم استدعِ exit_plan_mode مجدداً إن لزم.${note}`)
       }
-      const previousMode = s?.permissionModePrev ?? 'ask'
+      const restoredMode = s?.permissionModePrev ?? ctx.settings?.().permissionMode ?? 'ask'
       if (s) s.setPermissionOverride(null, null)
       emitMode(ctx.sessionId, null)
       return ok(`User has approved your plan. You can now start coding. Start with updating your todo list if applicable.
@@ -163,7 +186,7 @@ Ensure your plan is complete and unambiguous:
 ## Approved Plan:
 ${plan}
 
-Exited plan mode; current permission mode: ${previousMode}.`)
+Exited plan mode; current permission mode: ${restoredMode}.${restoredMode === 'plan' ? ' Note: the configured permission mode is itself plan, so plan restrictions remain in effect until the mode is changed in settings.' : ''}`)
     }
   }
 ]

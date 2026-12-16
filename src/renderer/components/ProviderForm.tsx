@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { PRESETS, inferModel, type Preset } from '@shared/models'
 import { endpointUrl, isMadarEndpoint, operationForStyle } from '@shared/endpoint'
 import { isLocalBaseUrl } from '@shared/trusted'
-import type { ApiStyle, Lang, ModelInfo, ProviderPublic } from '@shared/types'
+import { DEFAULT_MAX_OUTPUT_TOKENS, type ApiStyle, type Lang, type ModelInfo, type ProviderPublic } from '@shared/types'
 import { L, useLang } from '@/lib/i18n'
 import { useStore } from '@/lib/store'
 import { ProviderIcon } from '@/lib/providerIcons'
@@ -18,7 +18,6 @@ const apiStyles = (lang: Lang): { id: ApiStyle; label: string }[] => [
 const MAX_MODELS = 80
 const CTX = { min: 1024, max: 4_000_000 }
 const OUT = { min: 256, max: 2_000_000 }
-const OUT_DEFAULT = 64_000
 const PRICE = { min: 0, max: 1_000 }
 const errUrl = (lang: Lang): string => (lang === 'ar' ? 'رابط غير صالح — مثال: https://api.example.com/v1' : 'Invalid URL — e.g. https://api.example.com/v1')
 const URL_RE = /^https?:\/\/[a-z0-9.-]+(?::\d+)?(?:[/?#]\S*)?$/i
@@ -28,8 +27,9 @@ const patchCost = (m: ModelInfo, p: { input?: number; output?: number; cacheRead
   cost: { input: m.cost?.input ?? 0, output: m.cost?.output ?? 0, cacheRead: m.cost?.cacheRead, cacheWrite: m.cost?.cacheWrite, ...p }
 })
 
-function CapNum({ label, hint, value, min, max, onCommit, float = false }: { label: string; hint: string; value: number; min: number; max: number; onCommit: (n: number) => void; float?: boolean }) {
+export function CapNum({ label, hint, value, min, max, onCommit, float = false }: { label: string; hint: string; value: number; min: number; max: number; onCommit: (n: number) => void; float?: boolean }) {
   const { lang } = useLang()
+  const inputId = useId()
   const [raw, setRaw] = useState(() => String(value))
   const [dirty, setDirty] = useState(false)
   useEffect(() => { if (!dirty) setRaw(String(value)) }, [value, dirty])
@@ -37,14 +37,15 @@ function CapNum({ label, hint, value, min, max, onCommit, float = false }: { lab
   const bad = raw.trim() === '' || !Number.isFinite(n) || (!float && !Number.isInteger(n)) || n < min || n > max
   const commit = () => {
     setDirty(false)
-    const v = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : min
+    const v = Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : value
     setRaw(String(v))
     onCommit(v)
   }
   return (
     <div>
-      <label className="label">{label}</label>
+      <label className="label" htmlFor={inputId}>{label}</label>
       <input
+        id={inputId}
         dir="ltr"
         type="number"
         step={float ? 'any' : 1}
@@ -64,7 +65,7 @@ function CapNum({ label, hint, value, min, max, onCommit, float = false }: { lab
 
 const presetName = (preset: Preset, lang: Lang) => lang === 'ar' && preset.nameAr ? preset.nameAr : preset.name
 
-export default function ProviderForm({ initial, onDone, onCancel }: { initial?: ProviderPublic; onDone: () => void; onCancel?: () => void }) {
+export default function ProviderForm({ initial, onDone, onCancel, onDirty }: { initial?: ProviderPublic; onDone: () => void; onCancel?: () => void; onDirty?: (dirty: boolean) => void }) {
   const { lang } = useLang()
   const refresh = useStore((s) => s.refreshProviders)
   const notify = useStore((s) => s.notify)
@@ -89,6 +90,10 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
   const preset = selection === 'custom' ? null : selection
   const keyInput = useRef<HTMLInputElement>(null)
   const urlInput = useRef<HTMLInputElement>(null)
+  const snapshotRef = useRef(JSON.stringify([initial?.name ?? '', initial?.baseUrl ?? '', '', false, initial?.apiStyle ?? 'openai', initial?.opencode ?? false, initial?.models ?? []]))
+  const dirtyNow = JSON.stringify([name, baseUrl, apiKey, clearKey, style, opencode, models]) !== snapshotRef.current
+  useEffect(() => { onDirty?.(dirtyNow) }, [dirtyNow, onDirty])
+  useEffect(() => () => onDirty?.(false), [onDirty])
 
   useEffect(() => {
     if (!selection) return
@@ -103,6 +108,7 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
     setStyle(selected?.apiStyle ?? 'openai')
     setOpencode(!!selected?.opencode)
     setModels(selected?.models ?? [])
+    snapshotRef.current = JSON.stringify([selected?.name ?? '', selected?.baseUrl ?? '', '', false, selected?.apiStyle ?? 'openai', !!selected?.opencode, selected?.models ?? []])
     setApiKey('')
     setDraft('')
     setOpen('')
@@ -132,6 +138,7 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
       const merged = [...models]
       for (const m of list) if (!merged.some((x) => x.id === m.id)) merged.push({ ...m, origin: 'catalog' })
       setModels(merged.slice(0, MAX_MODELS))
+      if (merged.length > MAX_MODELS) notify(lang === 'ar' ? `أُضيفت النماذج؛ عُرض أول ${MAX_MODELS} نموذجاً فقط.` : `Models added; only the first ${MAX_MODELS} are kept.`, 'warn')
       if (!list.length) setErr(lang === 'ar' ? 'لم يُرجع المزود قائمة نماذج؛ أضفها يدوياً.' : 'The provider returned no models; add them manually.')
     } catch (e) {
       setErr(lang === 'ar' ? 'تعذّر جلب القائمة (' + errText(e) + '). أضف النماذج يدوياً.' : 'Could not fetch the list (' + errText(e) + '). Add the models manually.')
@@ -153,7 +160,7 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
       onDone()
       if (!isMadarEndpoint(p.baseUrl)) {
         const dm = settings?.defaultModel
-        const target = open || (dm && dm.providerId === p.id ? dm.modelId : '')
+        const target = dm && dm.providerId === p.id && p.models.some((m) => m.id === dm.modelId) ? dm.modelId : (p.models[0]?.id ?? '')
         void window.nt.providers.test(p.id, target || undefined)
           .then((r) => { if (!r.ok) notify(lang === 'ar' ? `تم الحفظ، لكن اختبار الاتصال فشل: ${r.message}` : `Saved, but the connection test failed: ${r.message}`, 'warn') })
           .catch((e) => notify(lang === 'ar' ? `تعذّر اختبار الاتصال: ${errText(e)}` : `Could not test the connection: ${errText(e)}`, 'error'))
@@ -172,14 +179,15 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
             <label className="set-label" htmlFor={keyId}>{L(lang, 'مفتاح API', 'API key')}</label>
             {preset?.keyUrl && <a href={preset.keyUrl} target="_blank" rel="noreferrer noopener">{L(lang, 'إنشاء مفتاح', 'Get a key')} <ExternalLink size={13} /></a>}
           </div>
-          <input id={keyId} ref={keyInput} dir="ltr" type="password" autoComplete="off" className="field mono" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={initial?.hasKey ? '••••••••••••' : 'sk-…'} />
+          <input id={keyId} ref={keyInput} dir="ltr" type="password" autoComplete="off" className="field mono" value={apiKey} onChange={(e) => { setApiKey(e.target.value); if (e.target.value.trim()) setClearKey(false) }} placeholder={initial?.hasKey ? '••••••••••••' : 'sk-…'} />
           {initial?.hasKey && (
             <>
-              <p className="set-hint mt-2">{L(lang, 'اتركه فارغاً للإبقاء على المفتاح المحفوظ.', 'Leave blank to keep the saved key.')}</p>
+              <p className="set-hint mt-2">{L(lang, 'اتركه فارغاً للإبقاء على المفتاح المحفوظ. كتابة مفتاح جديد تلغي خيار المسح.', 'Leave blank to keep the saved key. Typing a new key cancels the clear option.')}</p>
               <label className="mt-2 flex items-center gap-2 t-sm">
                 <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} />
                 {L(lang, 'مسح المفتاح المحفوظ عند الحفظ', 'Clear the saved key on save')}
               </label>
+              {clearKey && !apiKey.trim() && !isLocalBaseUrl(baseUrl) && !madar && <p className="set-hint mt-2">{L(lang, 'بعد المسح لن يكون للمزود مفتاح — لن يعمل حتى تضيف مفتاحاً جديداً (عدا الاتصال المحلي).', 'After clearing, this provider will have no key and will not work until you add one (except local connections).')}</p>}
             </>
           )}
           {isLocalBaseUrl(baseUrl) && <p className="set-hint mt-2">{L(lang, 'المفتاح اختياري للاتصال المحلي.', 'The key is optional for local connections.')}</p>}
@@ -250,8 +258,8 @@ export default function ProviderForm({ initial, onDone, onCancel }: { initial?: 
                             <label className="flex items-center gap-2"><input type="checkbox" checked={m.vision} onChange={(e) => patch(m.id, { vision: e.target.checked })} />{lang === 'ar' ? 'يدعم الصور' : 'Supports images'}</label>
                           </div>
                           <div className="mt-2.5 grid grid-cols-2 gap-3">
-                            <CapNum label={lang === 'ar' ? 'نافذة السياق' : 'Context window'} hint={lang === 'ar' ? 'الحجم الكلّي للسياق — منه يُحسب متى يبدأ التلخيص التلقائي.' : 'Total context size — used to decide when automatic summarization starts.'} value={m.contextWindow} min={CTX.min} max={CTX.max} onCommit={(n) => patch(m.id, { contextWindow: n })} />
-                            <CapNum label={lang === 'ar' ? 'أقصى إخراج' : 'Max output'} hint={lang === 'ar' ? 'ميزانية الكتابة في النداء الواحد — تحدّد حجم ما يكتبه المزوّد دفعة واحدة.' : 'Write budget per call — how much the provider may write at once.'} value={m.maxOutput ?? OUT_DEFAULT} min={OUT.min} max={OUT.max} onCommit={(n) => patch(m.id, { maxOutput: n })} />
+                            <CapNum label={lang === 'ar' ? 'نافذة السياق' : 'Context window'} hint={lang === 'ar' ? 'الحجم الكلّي للسياق — منه يُحسب متى يبدأ التلخيص التلقائي.' : 'Total context size — used to decide when automatic summarization starts.'} value={m.contextWindow > 0 ? m.contextWindow : inferModel(m.id).contextWindow} min={CTX.min} max={CTX.max} onCommit={(n) => patch(m.id, { contextWindow: n })} />
+                            <CapNum label={lang === 'ar' ? 'أقصى إخراج' : 'Max output'} hint={lang === 'ar' ? 'ميزانية الكتابة في النداء الواحد — تحدّد حجم ما يكتبه المزوّد دفعة واحدة.' : 'Write budget per call — how much the provider may write at once.'} value={m.maxOutput ?? inferModel(m.id).maxOutput ?? DEFAULT_MAX_OUTPUT_TOKENS} min={OUT.min} max={OUT.max} onCommit={(n) => patch(m.id, { maxOutput: n })} />
                           </div>
                           <div className="mt-3 grid grid-cols-2 gap-3">
                             <CapNum float label={lang === 'ar' ? 'سعر الإدخال ($/مليون)' : 'Input price ($/million)'} hint={lang === 'ar' ? 'دولار لكل مليون رمز إدخال — من صفحة أسعار المزود.' : 'Dollars per million input tokens — from the provider pricing page.'} value={m.cost?.input ?? 0} min={PRICE.min} max={PRICE.max} onCommit={(n) => patch(m.id, patchCost(m, { input: n }))} />

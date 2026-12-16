@@ -4,7 +4,7 @@ import { StringDecoder } from 'string_decoder'
 import { send } from '../bus'
 import { stripAnsi, underDir } from '../util/index'
 import type { ProcInfo } from '@shared/types'
-import { buildShellPlan } from './psScript'
+import { buildShellPlan, killTree } from './psScript'
 
 const MAX_BUF = 400_000
 
@@ -21,16 +21,6 @@ interface Proc {
   running: boolean
   write(data: string): boolean
   kill(): void
-}
-
-function killTree(pid: number) {
-  if (!pid) return
-  try {
-    if (process.platform === 'win32') cpSpawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).unref()
-    else process.kill(-pid, 'SIGKILL')
-  } catch {
-    try { process.kill(pid, 'SIGKILL') } catch {}
-  }
 }
 
 class ProcessManager {
@@ -64,10 +54,16 @@ class ProcessManager {
       if (p.buf.length > MAX_BUF) p.buf = p.buf.slice(p.buf.length - MAX_BUF)
       send('term:data', { id, data: d })
     }
+    const decOut = new StringDecoder('utf8')
+    const decErr = new StringDecoder('utf8')
     const done = (code: number | null) => {
       if (!p.running) return
       p.running = false
       p.exitCode = code ?? -1
+      const tailOut = decOut.end()
+      if (tailOut) push(tailOut.replace(/\r?\n/g, '\r\n'))
+      const tailErr = decErr.end()
+      if (tailErr) push(tailErr.replace(/\r?\n/g, '\r\n'))
       push(`\r\n\x1b[90m[انتهت العملية برمز ${p.exitCode}]\x1b[0m\r\n`)
       plan.cleanup?.()
       this.pruneFinished()
@@ -102,12 +98,11 @@ class ProcessManager {
       }
     }
     const proc = c!
-    const decOut = new StringDecoder('utf8')
-    const decErr = new StringDecoder('utf8')
     const onOut = (d: Buffer) => push(decOut.write(d).replace(/\r?\n/g, '\r\n'))
     const onErr = (d: Buffer) => push(decErr.write(d).replace(/\r?\n/g, '\r\n'))
     proc.stdout?.on('data', onOut)
     proc.stderr?.on('data', onErr)
+    proc.stdin?.on('error', () => {})
     proc.on('error', (e) => { push(`\r\n[خطأ تشغيل: ${e.message}]\r\n`); done(-1) })
     let exitTimer: ReturnType<typeof setTimeout> | undefined
     proc.on('exit', (code) => {
@@ -119,7 +114,7 @@ class ProcessManager {
     })
     p.write = (d) => {
       try {
-        if (!proc.stdin?.writable) return false
+        if (!p.running || proc.exitCode !== null || proc.signalCode !== null || !proc.stdin?.writable) return false
         proc.stdin.write(d)
         return true
       } catch {

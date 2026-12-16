@@ -52,7 +52,13 @@ function installFetch() {
       for (const id of ids) cloud.delete(`user-1|${id}`)
       return new Response(null, { status: 204 })
     }
-    if (u.includes('/rest/v1/user_chats')) return Response.json([...cloud.values()])
+    if (u.includes('/rest/v1/user_chats')) {
+      const params = new URL(u).searchParams
+      const limit = Number(params.get('limit') ?? 200)
+      const offset = Number(params.get('offset') ?? 0)
+      const rows = [...cloud.values()].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)).slice(offset, offset + limit)
+      return Response.json(rows)
+    }
     throw new Error('unexpected fetch: ' + u)
   }
 }
@@ -109,6 +115,26 @@ test('pull لا يطغى على محلي أحدث من السحابة', async ()
     const result = await sync.pullAccountChats()
     assert.equal(result.applied, 0)
     assert.equal(fakeDb.get('sessions', 'ses_newer').title, 'الأحدث محلياً')
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('pull لا يعيد رفع محادثة موجودة سحابياً بعد الصفحة الأولى', async () => {
+  installFetch()
+  try {
+    for (let i = 0; i < 250; i++) {
+      const id = `ses_cloud_${String(i).padStart(3, '0')}`
+      const at = 1900000000000 - i * 1000
+      cloud.set(`user-1|${id}`, {
+        user_id: 'user-1', chat_id: id, title: `سحابي ${i}`,
+        updated_at: new Date(at).toISOString(),
+        data: { meta: { id, title: `سحابي ${i}`, updatedAt: at }, messages: [] }
+      })
+    }
+    seedLocal('ses_cloud_249', 'نسخة قديمة', 1600000000000, [])
+    await sync.pullAccountChats()
+    const pushedIds = calls.filter((c) => c.method === 'POST').map((c) => JSON.parse(c.body).chat_id)
+    assert.equal(pushedIds.includes('ses_cloud_249'), false, 'لا يُعاد رفع محادثة موجودة سحابياً لمجرد أنها بعد الصفحة الأولى')
+    assert.equal(cloud.get('user-1|ses_cloud_249').title, 'سحابي 249')
   } finally { globalThis.fetch = originalFetch }
 })
 

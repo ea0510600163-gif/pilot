@@ -86,6 +86,28 @@ public class NtDesktopWin32 {
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
 
+    public delegate IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetWindowsHookEx(int idHook, MouseHookProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool TranslateMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -165,14 +187,100 @@ public class NtDesktopWin32 {
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_SHOWWINDOW = 0x0040;
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSG {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public POINT pt;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSLLHOOKSTRUCT {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+
     private static readonly Random rng = new Random();
+
+    private static IntPtr mouseHookHandle = IntPtr.Zero;
+    private static MouseHookProc mouseHookProc;
+    private static volatile bool mouseHookReady = false;
+    private static int hardwareMouseCounter = 0;
+    private static volatile int commandedX = int.MinValue / 2;
+    private static volatile int commandedY = int.MinValue / 2;
+    private static int parkedX = -1;
+    private static int parkedY = -1;
+    private static int parkedHwCounter = 0;
+    private static bool buttonParked = false;
+
+    public static volatile bool LastPlaced = false;
+    public static volatile bool LastInterfered = false;
+    public static volatile bool LastAborted = false;
+    public static volatile bool LastRestored = false;
+    public static volatile int LastFinalX = -1;
+    public static volatile int LastFinalY = -1;
 
     static NtDesktopWin32() {
         try {
             if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();
         } catch { try { SetProcessDPIAware(); } catch {} }
         try { timeBeginPeriod(1); } catch {}
+        try { StartMouseHook(); } catch { mouseHookReady = false; }
     }
+
+    private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam) {
+        try {
+            if (nCode >= 0 && lParam != IntPtr.Zero) {
+                MSLLHOOKSTRUCT data = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                if ((data.flags & 0x1) == 0) {
+                    bool ownEcho = Math.Abs(data.pt.X - commandedX) <= 2 && Math.Abs(data.pt.Y - commandedY) <= 2;
+                    if (!ownEcho) Interlocked.Increment(ref hardwareMouseCounter);
+                }
+            }
+        } catch { }
+        return CallNextHookEx(mouseHookHandle, nCode, wParam, lParam);
+    }
+
+    private static void StartMouseHook() {
+        mouseHookProc = MouseHookCallback;
+        Thread th = new Thread(() => {
+            try {
+                IntPtr hMod = Marshal.GetHINSTANCE(typeof(NtDesktopWin32).Module);
+                mouseHookHandle = SetWindowsHookEx(14, mouseHookProc, hMod, 0);
+                mouseHookReady = mouseHookHandle != IntPtr.Zero;
+                MSG msg;
+                while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
+                    TranslateMessage(ref msg);
+                    DispatchMessage(ref msg);
+                }
+                mouseHookReady = false;
+                if (mouseHookHandle != IntPtr.Zero) UnhookWindowsHookEx(mouseHookHandle);
+            } catch { mouseHookReady = false; }
+        });
+        th.IsBackground = true;
+        th.Name = "NtMouseHook";
+        th.Start();
+    }
+
+    private static int HardwareCounter() { return Volatile.Read(ref hardwareMouseCounter); }
+
+    private static bool UserMovedSince(int counter) {
+        return mouseHookReady && Volatile.Read(ref hardwareMouseCounter) != counter;
+    }
+
+    private static void CommandCursorPos(int x, int y) {
+        commandedX = x;
+        commandedY = y;
+        SetCursorPos(x, y);
+    }
+
+    public static void WarpCursor(int x, int y) { CommandCursorPos(x, y); }
 
     public const uint INPUT_MOUSE = 0;
     public const uint MOUSEEVENTF_MOVE = 0x0001;
@@ -211,10 +319,12 @@ public class NtDesktopWin32 {
 
     private static void RestoreIfStillAt(int targetX, int targetY, int restoreX, int restoreY) {
         if (restoreX < 0 || restoreY < 0) return;
-        if (CursorAt(targetX, targetY, 3)) SetCursorPos(restoreX, restoreY);
+        if (CursorAt(targetX, targetY, 3)) CommandCursorPos(restoreX, restoreY);
     }
 
     private static bool TryMoveTo(int x, int y) {
+        commandedX = x;
+        commandedY = y;
         int ax = AbsCoord(x, 76, 78);
         int ay = AbsCoord(y, 77, 79);
         if (!SendAll(new INPUT[] { MouseInput(ax, ay, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0) })) return false;
@@ -223,6 +333,10 @@ public class NtDesktopWin32 {
 
     public static int ScreenWidth() { return GetSystemMetrics(0); }
     public static int ScreenHeight() { return GetSystemMetrics(1); }
+    public static int VirtualScreenX() { return GetSystemMetrics(76); }
+    public static int VirtualScreenY() { return GetSystemMetrics(77); }
+    public static int VirtualScreenWidth() { return Math.Max(1, GetSystemMetrics(78)); }
+    public static int VirtualScreenHeight() { return Math.Max(1, GetSystemMetrics(79)); }
 
     public static string ActiveWindowTitle() {
         IntPtr h = GetForegroundWindow();
@@ -250,7 +364,7 @@ public class NtDesktopWin32 {
 
     public static bool SettleAt(int x, int y) {
         for (int k = 0; k < 4; k++) {
-            SetCursorPos(x, y);
+            CommandCursorPos(x, y);
             POINT p;
             if (GetCursorPos(out p) && Math.Abs(p.X - x) <= 1 && Math.Abs(p.Y - y) <= 1) return true;
             Thread.Sleep(5);
@@ -259,15 +373,22 @@ public class NtDesktopWin32 {
     }
 
     public static void SmoothMove(int targetX, int targetY, int durationMs, bool straight = false) {
+        LastPlaced = false;
+        LastInterfered = false;
+        LastAborted = false;
+        LastRestored = false;
+        LastFinalX = targetX;
+        LastFinalY = targetY;
+        int hw0 = HardwareCounter();
         POINT start;
-        if (!GetCursorPos(out start)) { SettleAt(targetX, targetY); return; }
+        if (!GetCursorPos(out start)) { SettleAt(targetX, targetY); LastPlaced = CursorAt(targetX, targetY, 3); LastInterfered = UserMovedSince(hw0); return; }
         double dx = targetX - start.X;
         double dy = targetY - start.Y;
         double dist = Math.Sqrt(dx * dx + dy * dy);
-        if (dist < 3) { SettleAt(targetX, targetY); return; }
+        if (dist < 3) { SettleAt(targetX, targetY); LastPlaced = CursorAt(targetX, targetY, 3); LastInterfered = UserMovedSince(hw0); return; }
         if (durationMs < 0) durationMs = AutoDuration(dist);
         if (durationMs > 2500) durationMs = 2500;
-        if (durationMs <= 8) { SettleAt(targetX, targetY); return; }
+        if (durationMs <= 8) { SettleAt(targetX, targetY); LastPlaced = CursorAt(targetX, targetY, 3); LastInterfered = UserMovedSince(hw0); return; }
 
         double nx = -dy / dist;
         double ny = dx / dist;
@@ -279,23 +400,36 @@ public class NtDesktopWin32 {
         Stopwatch sw = Stopwatch.StartNew();
         int lastX = start.X, lastY = start.Y;
         for (int i = 1; i <= steps; i++) {
+            if (UserMovedSince(hw0)) { LastAborted = true; LastInterfered = true; LastFinalX = lastX; LastFinalY = lastY; return; }
             POINT now;
-            if (i > 1 && GetCursorPos(out now) && (Math.Abs(now.X - lastX) > 12 || Math.Abs(now.Y - lastY) > 12)) return;
+            if (i > 1 && GetCursorPos(out now) && (Math.Abs(now.X - lastX) > 12 || Math.Abs(now.Y - lastY) > 12)) { LastAborted = true; LastFinalX = lastX; LastFinalY = lastY; return; }
             double t = Smoother((double)i / steps);
             double u = 1.0 - t;
             double px = u * u * u * start.X + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * targetX;
             double py = u * u * u * start.Y + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * targetY;
             lastX = (int)Math.Round(px);
             lastY = (int)Math.Round(py);
-            SetCursorPos(lastX, lastY);
+            CommandCursorPos(lastX, lastY);
             int due = (int)((long)durationMs * i / steps);
             int wait = due - (int)sw.ElapsedMilliseconds;
             if (wait > 0) Thread.Sleep(wait);
         }
+        LastInterfered = UserMovedSince(hw0);
+        if (LastInterfered) { LastAborted = true; LastFinalX = lastX; LastFinalY = lastY; return; }
         if (CursorAt(lastX, lastY, 6)) SettleAt(targetX, targetY);
+        LastPlaced = CursorAt(targetX, targetY, 3);
+        LastFinalX = targetX;
+        LastFinalY = targetY;
     }
 
     public static void Click(string button, int x, int y, int count, int moveMs) {
+        LastPlaced = false;
+        LastInterfered = false;
+        LastAborted = false;
+        LastRestored = false;
+        LastFinalX = x;
+        LastFinalY = y;
+        int hw0 = HardwareCounter();
         uint down = MOUSEEVENTF_LEFTDOWN;
         uint up = MOUSEEVENTF_LEFTUP;
         if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
@@ -306,65 +440,118 @@ public class NtDesktopWin32 {
             POINT saved;
             if (!GetCursorPos(out saved)) return;
             savedX = saved.X; savedY = saved.Y;
-            if (!TryMoveTo(x, y)) return;
+            if (!TryMoveTo(x, y)) { LastInterfered = UserMovedSince(hw0); return; }
+            LastPlaced = true;
             Thread.Sleep(2);
-        }
+        } else LastPlaced = true;
         try {
             int n = Math.Max(1, Math.Min(3, count));
             for (int i = 0; i < n; i++) {
+                if (UserMovedSince(hw0)) { LastPlaced = false; break; }
                 SendAll(new INPUT[] { MouseInput(0, 0, down, 0) });
                 Thread.Sleep(6);
                 SendAll(new INPUT[] { MouseInput(0, 0, up, 0) });
                 if (i + 1 < n) Thread.Sleep(14);
             }
         } finally {
-            if (haveTarget) RestoreIfStillAt(x, y, savedX, savedY);
+            LastInterfered = UserMovedSince(hw0);
+            if (haveTarget && !LastInterfered) { RestoreIfStillAt(x, y, savedX, savedY); LastRestored = CursorAt(savedX, savedY, 3); }
         }
     }
 
     public static void MouseButton(string button, bool isDown, int x, int y, int moveMs, int restoreX = -1, int restoreY = -1) {
+        LastPlaced = false;
+        LastInterfered = false;
+        LastAborted = false;
+        LastRestored = false;
+        LastFinalX = x;
+        LastFinalY = y;
         uint flag = isDown ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
         if (button == "right") flag = isDown ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
         else if (button == "middle") flag = isDown ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
         bool haveTarget = x >= 0 && y >= 0;
-        bool placed = true;
-        if (haveTarget) {
-            placed = TryMoveTo(x, y);
-            if (placed) Thread.Sleep(2);
+        if (isDown) {
+            int hw0 = HardwareCounter();
+            int sx = -1, sy = -1;
+            POINT cur;
+            if (GetCursorPos(out cur)) { sx = cur.X; sy = cur.Y; }
+            bool placed = true;
+            if (haveTarget) {
+                placed = TryMoveTo(x, y);
+                if (placed) Thread.Sleep(2);
+            }
+            LastPlaced = placed;
+            LastInterfered = UserMovedSince(hw0);
+            if (haveTarget && !placed) return;
+            if (LastInterfered) { LastPlaced = false; return; }
+            if (sx >= 0) { parkedX = sx; parkedY = sy; parkedHwCounter = hw0; buttonParked = true; }
+            SendAll(new INPUT[] { MouseInput(0, 0, flag, 0) });
+            return;
         }
-        if (isDown && haveTarget && !placed) return;
+        bool interfered = buttonParked && UserMovedSince(parkedHwCounter);
+        LastInterfered = interfered;
+        bool upPlaced = true;
+        if (haveTarget && !interfered) {
+            upPlaced = TryMoveTo(x, y);
+            if (upPlaced) Thread.Sleep(2);
+        }
         SendAll(new INPUT[] { MouseInput(0, 0, flag, 0) });
-        if (!isDown && haveTarget && placed) RestoreIfStillAt(x, y, restoreX, restoreY);
+        LastPlaced = upPlaced;
+        if (haveTarget) { LastFinalX = x; LastFinalY = y; }
+        if (!interfered && upPlaced) {
+            if (buttonParked && mouseHookReady) { CommandCursorPos(parkedX, parkedY); LastRestored = true; LastFinalX = parkedX; LastFinalY = parkedY; }
+            else if (haveTarget) { RestoreIfStillAt(x, y, restoreX, restoreY); LastRestored = restoreX >= 0 && CursorAt(restoreX, restoreY, 3); if (LastRestored) { LastFinalX = restoreX; LastFinalY = restoreY; } }
+        }
+        buttonParked = false;
+        parkedX = -1;
+        parkedY = -1;
     }
 
     public static void Scroll(string dir, int amount, int x, int y, int moveMs) {
+        LastPlaced = false;
+        LastInterfered = false;
+        LastAborted = false;
+        LastRestored = false;
+        LastFinalX = x;
+        LastFinalY = y;
+        int hw0 = HardwareCounter();
         bool haveTarget = x >= 0 && y >= 0;
         int savedX = -1, savedY = -1;
         if (haveTarget) {
             POINT saved;
             if (!GetCursorPos(out saved)) return;
             savedX = saved.X; savedY = saved.Y;
-            if (!TryMoveTo(x, y)) return;
+            if (!TryMoveTo(x, y)) { LastInterfered = UserMovedSince(hw0); return; }
+            LastPlaced = true;
             Thread.Sleep(2);
-        }
+        } else LastPlaced = true;
         try {
+            if (UserMovedSince(hw0)) LastPlaced = false;
             int clicks = Math.Max(1, Math.Min(60, amount));
             bool horizontal = (dir == "left" || dir == "right");
             int sign = (dir == "up" || dir == "right") ? 1 : -1;
             uint wheelFlag = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
             INPUT[] batch = new INPUT[clicks];
             for (int i = 0; i < clicks; i++) batch[i] = MouseInput(0, 0, wheelFlag, (uint)(120 * sign));
-            SendAll(batch);
+            if (LastPlaced) SendAll(batch);
         } finally {
-            if (haveTarget) RestoreIfStillAt(x, y, savedX, savedY);
+            LastInterfered = UserMovedSince(hw0);
+            if (haveTarget && !LastInterfered) { RestoreIfStillAt(x, y, savedX, savedY); LastRestored = CursorAt(savedX, savedY, 3); }
         }
     }
 
     public static void DragPath(int startX, int startY, int targetX, int targetY, int durationMs, int restoreX, int restoreY) {
+        LastPlaced = false;
+        LastInterfered = false;
+        LastAborted = false;
+        LastRestored = false;
+        LastFinalX = startX;
+        LastFinalY = startY;
+        int hw0 = HardwareCounter();
         int rx = restoreX, ry = restoreY;
         POINT cur;
         if (rx < 0 && GetCursorPos(out cur)) { rx = cur.X; ry = cur.Y; }
-        if (!TryMoveTo(startX, startY)) return;
+        if (!TryMoveTo(startX, startY)) { LastInterfered = UserMovedSince(hw0); return; }
         Thread.Sleep(4);
         bool aborted = false;
         bool downSent = false;
@@ -376,6 +563,7 @@ public class NtDesktopWin32 {
             int total = Math.Max(40, Math.Min(3000, durationMs));
             Stopwatch sw = Stopwatch.StartNew();
             while (true) {
+                if (UserMovedSince(hw0)) { aborted = true; LastInterfered = true; break; }
                 double t = Math.Min(1.0, (double)sw.ElapsedMilliseconds / total);
                 double e = Smoother(t);
                 int px = (int)Math.Round(startX + (targetX - startX) * e);
@@ -383,7 +571,7 @@ public class NtDesktopWin32 {
                 POINT now;
                 if (GetCursorPos(out now) && (Math.Abs(now.X - lastX) > 14 || Math.Abs(now.Y - lastY) > 14)) { aborted = true; break; }
                 lastX = px; lastY = py;
-                SetCursorPos(px, py);
+                CommandCursorPos(px, py);
                 if (t >= 1.0) break;
                 int due = (int)Math.Round(total * t);
                 int wait = due + 8 - (int)sw.ElapsedMilliseconds;
@@ -392,15 +580,29 @@ public class NtDesktopWin32 {
         } finally {
             if (downSent) SendAll(new INPUT[] { MouseInput(0, 0, MOUSEEVENTF_LEFTUP, 0) });
         }
+        LastFinalX = lastX;
+        LastFinalY = lastY;
+        LastAborted = aborted;
+        LastPlaced = downSent && !aborted;
+        if (!LastInterfered) LastInterfered = UserMovedSince(hw0);
         if (!aborted) RestoreIfStillAt(targetX, targetY, rx, ry);
+        LastRestored = !aborted && rx >= 0 && CursorAt(rx, ry, 3);
+        if (LastRestored) { LastFinalX = rx; LastFinalY = ry; }
     }
 
     public static void DragPathPoints(int[] xs, int[] ys, int durationMs, int restoreX, int restoreY) {
+        LastPlaced = false;
+        LastInterfered = false;
+        LastAborted = false;
+        LastRestored = false;
         if (xs == null || ys == null || xs.Length < 2 || xs.Length != ys.Length) return;
+        LastFinalX = xs[0];
+        LastFinalY = ys[0];
+        int hw0 = HardwareCounter();
         int rx = restoreX, ry = restoreY;
         POINT cur;
         if (rx < 0 && GetCursorPos(out cur)) { rx = cur.X; ry = cur.Y; }
-        if (!TryMoveTo(xs[0], ys[0])) return;
+        if (!TryMoveTo(xs[0], ys[0])) { LastInterfered = UserMovedSince(hw0); return; }
         Thread.Sleep(4);
         double[] cum = new double[xs.Length];
         for (int i = 1; i < xs.Length; i++) {
@@ -418,6 +620,7 @@ public class NtDesktopWin32 {
             int total = Math.Max(40, Math.Min(4000, durationMs));
             Stopwatch sw = Stopwatch.StartNew();
             while (true) {
+                if (UserMovedSince(hw0)) { aborted = true; LastInterfered = true; break; }
                 double t = Math.Min(1.0, (double)sw.ElapsedMilliseconds / total);
                 double e = Smoother(t);
                 double d = e * totalDist;
@@ -430,7 +633,7 @@ public class NtDesktopWin32 {
                 POINT now;
                 if (GetCursorPos(out now) && (Math.Abs(now.X - lastX) > 14 || Math.Abs(now.Y - lastY) > 14)) { aborted = true; break; }
                 lastX = px; lastY = py;
-                SetCursorPos(px, py);
+                CommandCursorPos(px, py);
                 if (t >= 1.0) break;
                 int due = (int)Math.Round(total * t);
                 int wait = due + 8 - (int)sw.ElapsedMilliseconds;
@@ -439,7 +642,14 @@ public class NtDesktopWin32 {
         } finally {
             if (downSent) SendAll(new INPUT[] { MouseInput(0, 0, MOUSEEVENTF_LEFTUP, 0) });
         }
+        LastFinalX = lastX;
+        LastFinalY = lastY;
+        LastAborted = aborted;
+        LastPlaced = downSent && !aborted;
+        if (!LastInterfered) LastInterfered = UserMovedSince(hw0);
         if (!aborted) RestoreIfStillAt(xs[xs.Length - 1], ys[ys.Length - 1], rx, ry);
+        LastRestored = !aborted && rx >= 0 && CursorAt(rx, ry, 3);
+        if (LastRestored) { LastFinalX = rx; LastFinalY = ry; }
     }
 
     private static void FlushUnicode(List<ushort> buf) {
@@ -461,10 +671,12 @@ public class NtDesktopWin32 {
 
     public static void TypeUnicode(string text, int delayMs) {
         if (string.IsNullOrEmpty(text)) return;
+        IntPtr fg0 = GetForegroundWindow();
         bool burst = delayMs <= 0 || text.Length > 70;
         int baseD = delayMs > 0 ? Math.Min(40, delayMs) : 6;
         List<ushort> buf = new List<ushort>();
         for (int idx = 0; idx < text.Length; idx++) {
+            if (fg0 != IntPtr.Zero && GetForegroundWindow() != fg0) return;
             char ch = text[idx];
             if (ch == (char)13) continue;
             if (ch == (char)10 || ch == (char)9) {
@@ -529,7 +741,10 @@ public class NtDesktopWin32 {
             if (attachedTarget) AttachThreadInput(curThread, targetThread, false);
             if (attachedFg) AttachThreadInput(curThread, fgThread, false);
         }
-        Thread.Sleep(90);
+        for (int k = 0; k < 50; k++) {
+            if (IsForeground(hWnd)) return true;
+            Thread.Sleep(5);
+        }
         return IsForeground(hWnd);
     }
 
@@ -716,8 +931,10 @@ public class NtDesktopWin32 {
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Slider),
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Spinner)
         );
-        int sw = ScreenWidth();
-        int sh = ScreenHeight();
+        int vx = VirtualScreenX();
+        int vy = VirtualScreenY();
+        int vw = VirtualScreenWidth();
+        int vh = VirtualScreenHeight();
         AutomationElement best = null;
         int bestScore = 0;
         using (cache.Activate()) {
@@ -734,7 +951,7 @@ public class NtDesktopWin32 {
                     if (r.IsEmpty || double.IsInfinity(r.Left) || r.Width < 6 || r.Height < 6) continue;
                     int cx = (int)Math.Round(r.Left) + (int)Math.Round(r.Width) / 2;
                     int cy = (int)Math.Round(r.Top) + (int)Math.Round(r.Height) / 2;
-                    if (cx < 0 || cy < 0 || cx >= sw || cy >= sh) continue;
+                    if (cx < vx || cy < vy || cx >= vx + vw || cy >= vy + vh) continue;
                     string nl = name.ToLowerInvariant();
                     int score = NameScore(nl, q);
                     if (score == 0) continue;
@@ -808,8 +1025,10 @@ public class NtDesktopWin32 {
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton)
             );
 
-            int sw = ScreenWidth();
-            int sh = ScreenHeight();
+            int vx = VirtualScreenX();
+            int vy = VirtualScreenY();
+            int vw = VirtualScreenWidth();
+            int vh = VirtualScreenHeight();
             List<string> items = new List<string>();
             HashSet<string> seen = new HashSet<string>();
             int seq = 0;
@@ -829,7 +1048,7 @@ public class NtDesktopWin32 {
                         int rh = (int)Math.Round(r.Height);
                         int cx = rx + rw / 2;
                         int cy = ry + rh / 2;
-                        if (cx < 0 || cy < 0 || cx >= sw || cy >= sh) continue;
+                        if (cx < vx || cy < vy || cx >= vx + vw || cy >= vy + vh) continue;
                         if (useRegion && (cx < r1x || cx > r2x || cy < r1y || cy > r2y)) continue;
                         string name = (el.Cached.Name ?? "").Trim();
                         string role = CleanRole(el.Cached.ControlType);
@@ -894,8 +1113,10 @@ public class NtDesktopWin32 {
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)
             );
 
-            int sw = ScreenWidth();
-            int sh = ScreenHeight();
+            int vx = VirtualScreenX();
+            int vy = VirtualScreenY();
+            int vw = VirtualScreenWidth();
+            int vh = VirtualScreenHeight();
             int bestScore = 0;
             string bestJson = "null";
 
@@ -915,7 +1136,7 @@ public class NtDesktopWin32 {
                         int rh = (int)Math.Round(r.Height);
                         int cx = rx + rw / 2;
                         int cy = ry + rh / 2;
-                        if (cx < 0 || cy < 0 || cx >= sw || cy >= sh) continue;
+                        if (cx < vx || cy < vy || cx >= vx + vw || cy >= vy + vh) continue;
 
                         string nl = name.ToLowerInvariant();
                         int score = 0;
@@ -1009,10 +1230,12 @@ public class NtDesktopWin32 {
         if (directBusy) return "{\\"status\\":\\"busy\\"}";
         directBusy = true;
         try {
-            return Bounded(() => {
+            string boundedResult = Bounded(() => {
                 try { return InvokeTargetJson(query, expectedX, expectedY); }
                 finally { directBusy = false; }
-            }, timeoutMs) ?? "{\\"status\\":\\"timeout\\"}";
+            }, timeoutMs);
+            if (boundedResult == null) { directBusy = false; return "{\\"status\\":\\"timeout\\"}"; }
+            return boundedResult;
         } catch {
             directBusy = false;
             return "{\\"status\\":\\"timeout\\"}";
@@ -1061,10 +1284,12 @@ public class NtDesktopWin32 {
         if (directBusy) return "{\\"status\\":\\"busy\\"}";
         directBusy = true;
         try {
-            return Bounded(() => {
+            string boundedResult = Bounded(() => {
                 try { return SetValueTargetJson(query, text, expectedX, expectedY); }
                 finally { directBusy = false; }
-            }, timeoutMs) ?? "{\\"status\\":\\"timeout\\"}";
+            }, timeoutMs);
+            if (boundedResult == null) { directBusy = false; return "{\\"status\\":\\"timeout\\"}"; }
+            return boundedResult;
         } catch {
             directBusy = false;
             return "{\\"status\\":\\"timeout\\"}";
@@ -1146,8 +1371,10 @@ public class NtDesktopWin32 {
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)
         );
 
-        int sw = ScreenWidth();
-        int sh = ScreenHeight();
+        int vx = VirtualScreenX();
+        int vy = VirtualScreenY();
+        int vw = VirtualScreenWidth();
+        int vh = VirtualScreenHeight();
         AutomationElement best = null;
         int bestScore = 0;
 
@@ -1163,7 +1390,7 @@ public class NtDesktopWin32 {
                     if (r.IsEmpty || double.IsInfinity(r.Left) || r.Width < 6 || r.Height < 6) continue;
                     int cx = (int)Math.Round(r.Left) + (int)Math.Round(r.Width) / 2;
                     int cy = (int)Math.Round(r.Top) + (int)Math.Round(r.Height) / 2;
-                    if (cx < 0 || cy < 0 || cx >= sw || cy >= sh) continue;
+                    if (cx < vx || cy < vy || cx >= vx + vw || cy >= vy + vh) continue;
                     string nl = name.ToLowerInvariant();
                     int score = 0;
                     if (nl == q) score = 100;
@@ -1304,15 +1531,16 @@ public class NtDesktopWin32 {
             + PatternsJson(el, enabled) + "}";
     }
 
-    private static void WalkTree(AutomationElement el, int depth, List<string> items, int maxItems, int sw, int sh) {
+    private static void WalkTree(AutomationElement el, int depth, List<string> items, int maxItems, int vx, int vy, int vw, int vh) {
         if (items.Count >= maxItems) return;
+        if (depth > 100) return;
         try {
             if (!el.Current.IsOffscreen) {
                 Rect r = el.Current.BoundingRectangle;
                 if (!r.IsEmpty && !double.IsInfinity(r.Left) && r.Width >= 2 && r.Height >= 2) {
                     int cx = (int)Math.Round(r.Left) + (int)Math.Round(r.Width) / 2;
                     int cy = (int)Math.Round(r.Top) + (int)Math.Round(r.Height) / 2;
-                    if (cx >= 0 && cy >= 0 && cx < sw && cy < sh) items.Add(ElementFullJson(el, depth));
+                    if (cx >= vx && cy >= vy && cx < vx + vw && cy < vy + vh) items.Add(ElementFullJson(el, depth));
                 }
             }
         } catch { }
@@ -1321,7 +1549,7 @@ public class NtDesktopWin32 {
         int guard = 0;
         while (child != null && items.Count < maxItems && guard < 4000) {
             guard++;
-            WalkTree(child, depth + 1, items, maxItems, sw, sh);
+            WalkTree(child, depth + 1, items, maxItems, vx, vy, vw, vh);
             try { child = TreeWalker.ControlViewWalker.GetNextSibling(child); } catch { break; }
         }
     }
@@ -1331,7 +1559,7 @@ public class NtDesktopWin32 {
             AutomationElement root = RootFromHwnd(hwnd);
             if (root == null) return "[]";
             List<string> items = new List<string>();
-            WalkTree(root, 0, items, Math.Max(1, Math.Min(6000, maxItems)), ScreenWidth(), ScreenHeight());
+            WalkTree(root, 0, items, Math.Max(1, Math.Min(6000, maxItems)), VirtualScreenX(), VirtualScreenY(), VirtualScreenWidth(), VirtualScreenHeight());
             return "[" + string.Join(",", items.ToArray()) + "]";
         } catch { return "[]"; }
     }
@@ -1375,6 +1603,51 @@ public class NtDesktopWin32 {
         return best;
     }
 
+    [ComImport]
+    [Guid("618736E0-3C3D-11CF-810C-00AA00389B71")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+    private interface NtIAccessible {
+        void get_accParent(out object ppdispParent);
+        void get_accChildCount(out int pcountChildren);
+        void get_accChild(object varChild, out object ppdispChild);
+        string get_accName(object varChild);
+        void get_accValue(object varChild, out string pszValue);
+        void get_accDescription(object varChild, out string pszAccDesc);
+        void get_accRole(object varChild, out object pvarRole);
+        void get_accState(object varChild, out object pvarState);
+        void get_accHelp(object varChild, out string pszHelp);
+        void get_accHelpTopic(object varChild, out int plHelpTopic);
+        void accSelection(out object ppdispChildren);
+        void accDoDefaultAction(object varChild);
+        void accSelect(int flagsSelect, object varChild);
+        void accLocation(out int pxLeft, out int pyTop, out int pcxWidth, out int pcyHeight, object varChild);
+        void accNext(int dirNext, object varChild, out object ppdispNext);
+        void accNavigate(int navDir, object varChild, out object ppdispNav);
+        object accHitTest(int xLeft, int yTop);
+    }
+
+    [DllImport("oleacc.dll", PreserveSig = true)]
+    private static extern int AccessibleObjectFromWindow(IntPtr hWnd, uint dwObjectID, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppvObject);
+
+    private static bool TryLegacyDefaultAction(long hwnd, int cx, int cy, AutomationElement el) {
+        try {
+            string wantName = (el.Current.Name ?? "").Trim();
+            if (string.IsNullOrEmpty(wantName)) return false;
+            Guid iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+            object pvObject;
+            if (AccessibleObjectFromWindow(new IntPtr(hwnd), 0xFFFFFFFC, ref iid, out pvObject) != 0 || pvObject == null) return false;
+            NtIAccessible acc = pvObject as NtIAccessible;
+            if (acc == null) return false;
+            object child = acc.accHitTest(cx, cy);
+            if (child == null) return false;
+            string gotName = null;
+            try { gotName = acc.get_accName(child); } catch { gotName = null; }
+            if (gotName == null || !string.Equals(gotName.Trim(), wantName, StringComparison.OrdinalIgnoreCase)) return false;
+            acc.accDoDefaultAction(child);
+            return true;
+        } catch { return false; }
+    }
+
     public static string PatternCallJson(long hwnd, string role, string name, int cx, int cy, string rung) {
         try {
             int matches;
@@ -1408,7 +1681,7 @@ public class NtDesktopWin32 {
                     if (ep == null) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
                     ep.Collapse();
                 } else if (rung == "legacy") {
-                    return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
+                    if (!TryLegacyDefaultAction(hwnd, cx, cy, el)) return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
                 } else {
                     return "{\\"result\\":\\"pattern_absent\\",\\"element\\":" + elJson + "}";
                 }
@@ -1426,10 +1699,12 @@ public class NtDesktopWin32 {
         if (directBusy) return "{\\"result\\":\\"busy\\"}";
         directBusy = true;
         try {
-            return Bounded(() => {
+            string boundedResult = Bounded(() => {
                 try { return PatternCallJson(hwnd, role, name, cx, cy, rung); }
                 finally { directBusy = false; }
-            }, timeoutMs) ?? "{\\"result\\":\\"timeout\\"}";
+            }, timeoutMs);
+            if (boundedResult == null) { directBusy = false; return "{\\"result\\":\\"timeout\\"}"; }
+            return boundedResult;
         } catch {
             directBusy = false;
             return "{\\"result\\":\\"timeout\\"}";
@@ -1450,8 +1725,9 @@ public class NtDesktopWin32 {
                 found.Select();
             } else {
                 System.Windows.Automation.Text.TextPatternRange range = tp.DocumentRange.Clone();
+                int docLen = tp.DocumentRange.GetText(-1).Length;
                 range.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.Start, System.Windows.Automation.Text.TextUnit.Character, start);
-                range.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.End, System.Windows.Automation.Text.TextUnit.Character, start + Math.Max(0, length));
+                range.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.End, System.Windows.Automation.Text.TextUnit.Character, start + Math.Max(0, length) - docLen);
                 range.Select();
             }
             Thread.Sleep(30);
@@ -1463,7 +1739,7 @@ public class NtDesktopWin32 {
                     string want = null;
                     if (!string.IsNullOrEmpty(text)) want = text;
                     else if (length == 0) want = "";
-                    if (want != null && got != want) status = "selected";
+                    if (want != null && got != want) status = "mismatch";
                 }
             } catch { }
             return "{\\"status\\":\\"" + status + "\\"}";
@@ -1765,6 +2041,8 @@ Write-Output '{"ready":true}'
                     y = $pt.Y
                     screenW = [NtDesktopWin32]::ScreenWidth()
                     screenH = [NtDesktopWin32]::ScreenHeight()
+                    originX = [NtDesktopWin32]::VirtualScreenX()
+                    originY = [NtDesktopWin32]::VirtualScreenY()
                     activeTitle = [NtDesktopWin32]::ActiveWindowTitle()
                     activeProc = [NtDesktopWin32]::ActiveWindowProcess()
                 }
@@ -1777,7 +2055,10 @@ Write-Output '{"ready":true}'
                 [void][NtDesktopWin32]::GetCursorPos([ref]$pt)
                 $hit = [NtDesktopWin32]::FastHitTestJson($pt.X, $pt.Y)
                 $at = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowTitle())
-                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""activeTitle"":""$at"",""hit"":$hit}")
+                $pl = ([NtDesktopWin32]::LastPlaced).ToString().ToLowerInvariant()
+                $inf = ([NtDesktopWin32]::LastInterfered).ToString().ToLowerInvariant()
+                $ab = ([NtDesktopWin32]::LastAborted).ToString().ToLowerInvariant()
+                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""placed"":$pl,""interfered"":$inf,""aborted"":$ab,""activeTitle"":""$at"",""hit"":$hit}")
             }
             "click" {
                 $btn = if ($req.button) { [string]$req.button } else { "left" }
@@ -1790,7 +2071,9 @@ Write-Output '{"ready":true}'
                 $hy = if ([int]$req.y -ge 0) { [int]$req.y } else { $pt.Y }
                 $hit = [NtDesktopWin32]::FastHitTestJson($hx, $hy)
                 $at = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowTitle())
-                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""tx"":$hx,""ty"":$hy,""activeTitle"":""$at"",""hit"":$hit}")
+                $pl = ([NtDesktopWin32]::LastPlaced).ToString().ToLowerInvariant()
+                $inf = ([NtDesktopWin32]::LastInterfered).ToString().ToLowerInvariant()
+                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""tx"":$hx,""ty"":$hy,""placed"":$pl,""interfered"":$inf,""activeTitle"":""$at"",""hit"":$hit}")
             }
             "mouseButton" {
                 $btn = if ($req.button) { [string]$req.button } else { "left" }
@@ -1798,7 +2081,7 @@ Write-Output '{"ready":true}'
                 $rx2 = if ($null -ne $req.restoreX) { [int]$req.restoreX } else { -1 }
                 $ry2 = if ($null -ne $req.restoreY) { [int]$req.restoreY } else { -1 }
                 [NtDesktopWin32]::MouseButton($btn, [bool]$req.down, [int]$req.x, [int]$req.y, $mv, $rx2, $ry2)
-                Write-Output (@{ id = $id; ok = $true; activeTitle = [NtDesktopWin32]::ActiveWindowTitle() } | ConvertTo-Json -Compress)
+                Write-Output (@{ id = $id; ok = $true; placed = [NtDesktopWin32]::LastPlaced; interfered = [NtDesktopWin32]::LastInterfered; restored = [NtDesktopWin32]::LastRestored; activeTitle = [NtDesktopWin32]::ActiveWindowTitle() } | ConvertTo-Json -Compress)
             }
             "dragPath" {
                 $rx3 = if ($null -ne $req.restoreX) { [int]$req.restoreX } else { -1 }
@@ -1809,7 +2092,10 @@ Write-Output '{"ready":true}'
                 [void][NtDesktopWin32]::GetCursorPos([ref]$pt)
                 $hit = [NtDesktopWin32]::FastHitTestJson([int]$req.x2, [int]$req.y2)
                 $at = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowTitle())
-                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""activeTitle"":""$at"",""hit"":$hit}")
+                $pl = ([NtDesktopWin32]::LastPlaced).ToString().ToLowerInvariant()
+                $inf = ([NtDesktopWin32]::LastInterfered).ToString().ToLowerInvariant()
+                $ab = ([NtDesktopWin32]::LastAborted).ToString().ToLowerInvariant()
+                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""placed"":$pl,""interfered"":$inf,""aborted"":$ab,""activeTitle"":""$at"",""hit"":$hit}")
             }
             "dragPathPoints" {
                 $rx4 = if ($null -ne $req.restoreX) { [int]$req.restoreX } else { -1 }
@@ -1822,10 +2108,13 @@ Write-Output '{"ready":true}'
                 $lastY = [int]$req.ys[$req.ys.Length - 1]
                 $hit = [NtDesktopWin32]::FastHitTestJson($lastX, $lastY)
                 $at = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowTitle())
-                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""activeTitle"":""$at"",""hit"":$hit}")
+                $pl = ([NtDesktopWin32]::LastPlaced).ToString().ToLowerInvariant()
+                $inf = ([NtDesktopWin32]::LastInterfered).ToString().ToLowerInvariant()
+                $ab = ([NtDesktopWin32]::LastAborted).ToString().ToLowerInvariant()
+                Write-Output ("{""id"":$id,""ok"":true,""x"":$($pt.X),""y"":$($pt.Y),""placed"":$pl,""interfered"":$inf,""aborted"":$ab,""activeTitle"":""$at"",""hit"":$hit}")
             }
             "restoreCursor" {
-                [void][NtDesktopWin32]::SetCursorPos([int]$req.x, [int]$req.y)
+                [NtDesktopWin32]::WarpCursor([int]$req.x, [int]$req.y)
                 Write-Output (@{ id = $id; ok = $true } | ConvertTo-Json -Compress)
             }
             "scroll" {
@@ -1835,7 +2124,7 @@ Write-Output '{"ready":true}'
                 $sy = if ($null -ne $req.y) { [int]$req.y } else { -1 }
                 $mv2 = if ($null -ne $req.moveMs) { [int]$req.moveMs } else { -1 }
                 [NtDesktopWin32]::Scroll($dir, $amt, $sx, $sy, $mv2)
-                Write-Output (@{ id = $id; ok = $true; activeTitle = [NtDesktopWin32]::ActiveWindowTitle() } | ConvertTo-Json -Compress)
+                Write-Output (@{ id = $id; ok = $true; placed = [NtDesktopWin32]::LastPlaced; interfered = [NtDesktopWin32]::LastInterfered; activeTitle = [NtDesktopWin32]::ActiveWindowTitle() } | ConvertTo-Json -Compress)
             }
             "type" {
                 if ([bool]$req.clear) {
@@ -1909,7 +2198,9 @@ Write-Output '{"ready":true}'
             "elementState" {
                 $ex = if ($null -ne $req.expectedX) { [int]$req.expectedX } else { -1 }
                 $ey = if ($null -ne $req.expectedY) { [int]$req.expectedY } else { -1 }
-                $st = [NtDesktopWin32]::ElementStateBounded([string]$req.query, $ex, $ey, 3000)
+                $to = if ($null -ne $req.timeoutMs) { $req.timeoutMs -as [int] }
+                if ($null -eq $to) { $to = 3000 } elseif ($to -lt 250) { $to = 250 } elseif ($to -gt 3000) { $to = 3000 }
+                $st = [NtDesktopWin32]::ElementStateBounded([string]$req.query, $ex, $ey, $to)
                 Write-Output ("{""id"":$id,""ok"":true,""state"":$st}")
             }
             "invokeTarget" {

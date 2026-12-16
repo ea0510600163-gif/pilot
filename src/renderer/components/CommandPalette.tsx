@@ -1,10 +1,11 @@
-import { Bot, CircleStop, Code2, FolderPlus, MessageSquare, MessageSquarePlus, MonitorPlay, Moon, OctagonX, Plug, ScrollText, Search, Settings, Sparkles, Sun, TerminalSquare } from 'lucide-react'
+import { Bot, CircleStop, Clapperboard, Code2, FolderPlus, MessageSquare, MessageSquarePlus, MonitorPlay, Moon, OctagonX, Plug, ScrollText, Search, Settings, Sparkles, Sun, TerminalSquare } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { Lang } from '@shared/types'
 import { useLang } from '@/lib/i18n'
 import { useOverlayHold } from '@/lib/overlay'
 import { useStore } from '@/lib/store'
 import { useTheme } from '@/lib/theme'
+import { confirmAction } from './ConfirmDialog'
 
 interface Entry {
   id: string
@@ -95,7 +96,8 @@ export default function CommandPalette({ onClose, onNavigate }: { onClose: () =>
       { id: 'tab-preview', g: 'nav', label: lang === 'ar' ? 'تبديل إلى المعاينة / الإيجنت' : 'Switch to preview / agent', kw: 'معاينة preview بروزر browser متصفح إيجنت', icon: <MonitorPlay size={16} />, run: () => s.focusTab('preview') },
       { id: 'tab-code', g: 'nav', label: lang === 'ar' ? 'تبديل إلى الكود' : 'Switch to code', kw: 'كود code محرر editor ملفات files', icon: <Code2 size={16} />, run: () => s.focusTab('code') },
       { id: 'tab-terminal', g: 'nav', label: lang === 'ar' ? 'تبديل إلى الطرفية' : 'Switch to terminal', kw: 'طرفية terminal أوامر shell cmd', icon: <TerminalSquare size={16} />, run: () => s.focusTab('terminal') },
-      { id: 'tab-log', g: 'nav', label: lang === 'ar' ? 'تبديل إلى سجل الوكيل' : 'Switch to agent log', kw: 'سجل log وكيل agent notices', icon: <ScrollText size={16} />, run: () => s.focusTab('log') }
+      { id: 'tab-log', g: 'nav', label: lang === 'ar' ? 'تبديل إلى سجل الوكيل' : 'Switch to agent log', kw: 'سجل log وكيل agent notices', icon: <ScrollText size={16} />, run: () => s.focusTab('log') },
+      { id: 'tab-workbench', g: 'nav', label: lang === 'ar' ? 'تبديل إلى بيئة العمل' : 'Switch to workbench', hint: lang === 'ar' ? 'خط الإنتاج والمونتاج والتدقيق' : 'Pipeline, montage, and audits', kw: 'بيئة عمل workbench خط إنتاج مونتاج تدقيق pipeline montage audits', icon: <Clapperboard size={16} />, run: () => s.focusTab('workbench') }
     ]
     const others = sessions.filter((x) => x.running && x.id !== s.sessionId)
     if (running || others.length) {
@@ -109,13 +111,13 @@ export default function CommandPalette({ onClose, onNavigate }: { onClose: () =>
           icon: <CircleStop size={16} />,
           run: () => {
             void window.nt.agent.stop(x.id)
-              .catch(() => {})
+              .catch((e) => s.notify(lang === 'ar' ? `تعذّر إيقاف الجلسة: ${e instanceof Error ? e.message : String(e)}` : `Could not stop the session: ${e instanceof Error ? e.message : String(e)}`, 'error'))
               .finally(() => void useStore.getState().refreshSessions().catch(() => {}))
           }
         })
-      list.push({ id: 'emergency', g: 'cmd', label: lang === 'ar' ? 'إيقاف طارئ' : 'Emergency stop', kw: 'إيقاف طارئ قتل كل العمليات emergency kill', icon: <OctagonX size={16} />, run: () => void window.nt.agent.emergencyStop() })
+      list.push({ id: 'emergency', g: 'cmd', label: lang === 'ar' ? 'إيقاف طارئ' : 'Emergency stop', kw: 'إيقاف طارئ قتل كل العمليات emergency kill', icon: <OctagonX size={16} />, run: () => { onClose(); void (async () => { const ok = await confirmAction({ title: lang === 'ar' ? 'إيقاف طارئ؟' : 'Emergency stop?', message: lang === 'ar' ? 'سيُقتل كل العمليات الجارية في كل الجلسات فوراً. هذا الإجراء لا يمكن التراجع عنه.' : 'All running processes in every session will be killed immediately. This cannot be undone.', confirmLabel: lang === 'ar' ? 'إيقاف طارئ' : 'Emergency stop', tone: 'coral' }); if (!ok) return; await window.nt.agent.emergencyStop().catch((e) => s.notify(lang === 'ar' ? `تعذّر الإيقاف الطارئ: ${e instanceof Error ? e.message : String(e)}` : `Emergency stop failed: ${e instanceof Error ? e.message : String(e)}`, 'error')) })() } })
     }
-    for (const ss of [...s.sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20)) {
+    for (const ss of [...s.sessions].sort((a, b) => b.updatedAt - a.updatedAt)) {
       list.push({
         id: `s-${ss.id}`,
         g: 'sess',
@@ -131,7 +133,10 @@ export default function CommandPalette({ onClose, onNavigate }: { onClose: () =>
 
   const shown = useMemo(() => {
     const t = norm(q)
-    if (!t) return entries
+    if (!t) {
+      let sessShown = 0
+      return entries.filter((e) => e.g !== 'sess' || ++sessShown <= 20)
+    }
     return entries.filter((e) => norm(e.label).includes(t) || norm(e.kw ?? '').includes(t) || norm(e.id).includes(t))
   }, [entries, q])
 
@@ -192,7 +197,7 @@ export default function CommandPalette({ onClose, onNavigate }: { onClose: () =>
             if (!items.length) return null
             return (
               <div key={k} role="group" aria-label={name}>
-                <p className="px-3 pb-1 pt-2 t-2xs text-faint">{name}</p>
+                <p className="px-3 pb-1 pt-2 t-2xs text-faint">{name}{k === 'sess' && !q.trim() && sessions.length > 20 ? (lang === 'ar' ? ' — أحدث 20؛ ابحث للوصول إلى أي جلسة' : ' — 20 most recent; search to reach any session') : ''}</p>
                 {items.map(({ e, i }) => {
                   const on = i === idx
                   const tv = e.id.startsWith('tab-') ? (e.id.slice(4) as typeof tab) : null

@@ -1,6 +1,7 @@
 import { app } from 'electron'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
+import { open as openAsync, unlink as unlinkAsync } from 'fs/promises'
+import { basename, dirname, join } from 'path'
 import { log } from '../logger'
 
 export interface Db {
@@ -14,6 +15,7 @@ export interface Db {
   msgAppend(sessionId: string, items: unknown[]): void
   msgReplace(sessionId: string, items: unknown[]): void
   msgDelete(sessionId: string): void
+  sweepOrphans(): number
   flushNow(): void
 }
 
@@ -27,6 +29,7 @@ class SqliteDb implements Db {
     try {
       this.d.pragma('journal_mode = WAL')
       this.d.pragma('synchronous = NORMAL')
+      this.d.pragma('busy_timeout = 5000')
       this.d.exec(`
         CREATE TABLE IF NOT EXISTS docs (coll TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (coll, id));
         CREATE TABLE IF NOT EXISTS messages (session_id TEXT NOT NULL, seq INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (session_id, seq));
@@ -102,14 +105,27 @@ class SqliteDb implements Db {
     this.stmt('DELETE FROM messages WHERE session_id=?').run(sid)
     this.sequences.delete(sid)
   }
-  flushNow() {}
+  sweepOrphans(): number {
+    const orphans = this.stmt("SELECT DISTINCT session_id AS sid FROM messages WHERE session_id NOT IN (SELECT id FROM docs WHERE coll='sessions')").all() as { sid: string }[]
+    if (!orphans.length) return 0
+    this.stmt("DELETE FROM messages WHERE session_id NOT IN (SELECT id FROM docs WHERE coll='sessions')").run()
+    for (const o of orphans) this.sequences.delete(o.sid)
+    return orphans.length
+  }
+  flushNow() {
+    try {
+      this.d.pragma('wal_checkpoint(TRUNCATE)')
+    } catch (e) {
+      log.warn('تعذّر إغلاق سجل قاعدة البيانات', String(e))
+    }
+  }
 }
 
 type JsonStore = { docs: Record<string, Record<string, unknown>>; msgs: Record<string, unknown[]> }
 
 function parseStore(text: string): JsonStore {
   const v = JSON.parse(text)
-  if (!v || typeof v !== 'object' || !v.docs || typeof v.docs !== 'object' || !v.msgs || typeof v.msgs !== 'object') {
+  if (!v || typeof v !== 'object' || Array.isArray(v) || !v.docs || typeof v.docs !== 'object' || Array.isArray(v.docs) || !v.msgs || typeof v.msgs !== 'object' || Array.isArray(v.msgs)) {
     throw new Error('شكل ملف البيانات غير صالح')
   }
   return v as JsonStore
@@ -122,14 +138,25 @@ function backupPath(file: string) {
   return candidate
 }
 
+function cloneJson<T>(v: T): T {
+  return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T)
+}
+
+const STALE_TMP_MS = 60_000
+
 class JsonDb implements Db {
   kind = 'json' as const
   private data: JsonStore = { docs: {}, msgs: {} }
   private timer: NodeJS.Timeout | null = null
   private file: string
   private corrupt = false
+  private writeGen = 0
+  private tmpSeq = 0
+  private inflightWrite: Promise<void> | null = null
+  private writeQueued = false
   constructor(file: string) {
     this.file = file
+    this.sweepStaleTmp()
     if (!existsSync(file)) return
     try {
       this.data = parseStore(readFileSync(file, 'utf8'))
@@ -142,16 +169,54 @@ class JsonDb implements Db {
     if (this.timer) return
     this.timer = setTimeout(() => {
       this.timer = null
-      this.write()
+      this.writeSoon()
     }, 250)
   }
+  private writeSoon() {
+    if (this.inflightWrite) {
+      this.writeQueued = true
+      return
+    }
+    const gen = this.writeGen
+    this.inflightWrite = (async () => {
+      try {
+        if (this.corrupt) {
+          if (existsSync(this.file)) renameSync(this.file, backupPath(this.file))
+          this.corrupt = false
+        }
+        const text = JSON.stringify(this.data)
+        const tmp = `${this.file}.tmp-${gen}-${++this.tmpSeq}`
+        const handle = await openAsync(tmp, 'w')
+        try {
+          await handle.writeFile(text, 'utf8')
+          await handle.sync()
+        } finally {
+          await handle.close()
+        }
+        if (gen !== this.writeGen) {
+          await unlinkAsync(tmp).catch(() => {})
+          return
+        }
+        renameSync(tmp, this.file)
+      } catch (e) {
+        log.error('فشل حفظ ملف البيانات', String(e))
+      }
+    })().finally(() => {
+      this.inflightWrite = null
+      if (this.writeQueued) {
+        this.writeQueued = false
+        this.writeSoon()
+      }
+    })
+  }
   private write() {
+    this.writeGen++
     try {
       if (this.corrupt) {
         if (existsSync(this.file)) renameSync(this.file, backupPath(this.file))
         this.corrupt = false
       }
-      const tmp = this.file + '.tmp'
+      const tmp = `${this.file}.tmp-${this.writeGen}-${++this.tmpSeq}`
       const fd = openSync(tmp, 'w')
       try {
         writeFileSync(fd, JSON.stringify(this.data))
@@ -160,8 +225,25 @@ class JsonDb implements Db {
         closeSync(fd)
       }
       renameSync(tmp, this.file)
+      this.sweepStaleTmp()
     } catch (e) {
       log.error('فشل حفظ ملف البيانات', String(e))
+    }
+  }
+  private sweepStaleTmp(): void {
+    try {
+      const dir = dirname(this.file)
+      const prefix = `${basename(this.file)}.tmp-`
+      const now = Date.now()
+      for (const name of readdirSync(dir)) {
+        if (!name.startsWith(prefix)) continue
+        const p = join(dir, name)
+        try {
+          if (now - statSync(p).mtimeMs >= STALE_TMP_MS) unlinkSync(p)
+        } catch {}
+      }
+    } catch (e) {
+      log.warn('تعذّر مسح الملفات المؤقتة القديمة', String(e))
     }
   }
   flushNow() {
@@ -170,10 +252,10 @@ class JsonDb implements Db {
   }
   get<T>(c: string, id: string) {
     const v = this.data.docs[c]?.[id]
-    return v === undefined ? undefined : (structuredClone(v) as T)
+    return v === undefined ? undefined : cloneJson(v) as T
   }
   put(c: string, id: string, v: unknown) {
-    ;(this.data.docs[c] ??= {})[id] = structuredClone(v)
+    ;(this.data.docs[c] ??= {})[id] = cloneJson(v)
     this.flush()
   }
   del(c: string, id: string) {
@@ -181,25 +263,37 @@ class JsonDb implements Db {
     this.flush()
   }
   all<T>(c: string) {
-    return structuredClone(Object.values(this.data.docs[c] ?? {})) as T[]
+    return cloneJson(Object.values(this.data.docs[c] ?? {})) as T[]
   }
   msgs<T>(sid: string) {
-    return structuredClone(this.data.msgs[sid] ?? []) as T[]
+    return cloneJson(this.data.msgs[sid] ?? []) as T[]
   }
   msgCount(sid: string) {
     return (this.data.msgs[sid] ?? []).length
   }
   msgAppend(sid: string, items: unknown[]) {
-    ;(this.data.msgs[sid] ??= []).push(...structuredClone(items))
+    ;(this.data.msgs[sid] ??= []).push(...cloneJson(items))
     this.flush()
   }
   msgReplace(sid: string, items: unknown[]) {
-    this.data.msgs[sid] = structuredClone(items)
+    this.data.msgs[sid] = cloneJson(items)
     this.flush()
   }
   msgDelete(sid: string) {
     delete this.data.msgs[sid]
     this.flush()
+  }
+  sweepOrphans(): number {
+    const sessions = this.data.docs['sessions'] ?? {}
+    let removed = 0
+    for (const sid of Object.keys(this.data.msgs)) {
+      if (!(sid in sessions)) {
+        delete this.data.msgs[sid]
+        removed++
+      }
+    }
+    if (removed) this.flush()
+    return removed
   }
 }
 

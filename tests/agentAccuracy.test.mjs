@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { imageDimensions } from '../src/main/tools/imageMeta.ts'
@@ -51,7 +51,13 @@ test('الموجّه يعرّف الأدوات الميدانية بدل أن ي
 test('نظام المهارات: مهارة Skill Creator واحدة بالإنجليزية ويدعم الإنشاء والحذف', () => {
   assert.ok(DEFAULT_SKILL_FILES['skill-creator'])
   assert.ok(DEFAULT_SKILL_FILES['dynamic-workflows'])
-  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 2)
+  assert.ok(DEFAULT_SKILL_FILES['best-execution'])
+  assert.ok(DEFAULT_SKILL_FILES['game-3d-pro'])
+  assert.ok(DEFAULT_SKILL_FILES['interactive-website'])
+  assert.ok(DEFAULT_SKILL_FILES['app-builder'])
+  assert.ok(DEFAULT_SKILL_FILES['video-montage-pro'])
+  assert.ok(DEFAULT_SKILL_FILES['innovation-engine'])
+  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 8)
   const dir = mkdtempSync(join(tmpdir(), 'nt-skills-'))
   try {
     ensureSkillsDir(dir)
@@ -59,6 +65,26 @@ test('نظام المهارات: مهارة Skill Creator واحدة بالإن�
     assert.ok(list.length >= 1)
     assert.equal(list[0].id, 'skill-creator')
     assert.match(list[0].label, /Skill Creator/)
+    const innovation = list.find((s) => s.id === 'innovation-engine')
+    assert.ok(innovation, 'مهارة الابتكار تُزرع افتراضياً')
+    assert.equal(innovation.labelAr, 'التفكير والابتكار')
+    assert.match(innovation.description, /improve, develop, upgrade/)
+    assert.match(innovation.description, /حسّن، طوّر، شوف شي أفضل\)\.$/, 'كلمات التفعيل تبقى كاملة داخل حد الفهرس')
+
+    writeFileSync(join(dir, 'video-montage-pro.md'), 'تعديل المستخدم الخاص', 'utf8')
+    ensureSkillsDir(dir)
+    assert.ok(readFileSync(join(dir, 'video-montage-pro.md'), 'utf8').includes('تعديل المستخدم الخاص'), 'تعديل المستخدم على مهارة افتراضية يجب ألا يُمحى عند إعادة البذر')
+    rmSync(join(dir, '.skills-seed.json'))
+    const preExisting = 'ملف المستخدم الموجود قبل أي مانيفيست'
+    writeFileSync(join(dir, 'video-montage-pro.md'), preExisting, 'utf8')
+    ensureSkillsDir(dir)
+    assert.equal(readFileSync(join(dir, 'video-montage-pro.md'), 'utf8'), preExisting, 'ملف موجود بلا مانيفيست موثوق ملك للمستخدم ولا يُستبدل أبداً عند إعادة البذر')
+    assert.equal(JSON.parse(readFileSync(join(dir, '.skills-seed.json'), 'utf8')).v, 2, 'الترحيل يكتب مانيفيست v2 موثوقاً بلا علامات للملفات المحفوظة')
+
+    const upgradedDefault = 'محتوى افتراضي جديد — ترقية التطبيق'
+    ensureSkillsDir(dir, { ...DEFAULT_SKILL_FILES, 'best-execution': upgradedDefault })
+    assert.equal(readFileSync(join(dir, 'best-execution.md'), 'utf8'), upgradedDefault, 'الافتراضي غير الممسوس يترقّى مرة واحدة حين يتطابق مع علامة المانيفيست الموثوق')
+    assert.equal(readFileSync(join(dir, 'video-montage-pro.md'), 'utf8'), preExisting, 'الملف المحفوظ بلا علامة يبقى سليماً حتى بعد ترقية غيره')
 
     const created = saveSkill(dir, {
       id: 'custom-pro',

@@ -24,15 +24,25 @@ export default function WorkspaceRail({ onLayout }: {
   const [sq, setSq] = useState('')
   const [hits, setHits] = useState<SessionSearchHit[] | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
+  const renamingRef = useRef<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const searchSeq = useRef(0)
+
+  const setRenaming = (id: string | null) => {
+    renamingRef.current = id
+    setRenamingId(id)
+  }
 
   useEffect(() => {
-    if (!sq.trim()) {
+    const q = sq.trim()
+    if (!q) {
+      searchSeq.current += 1
       setHits(null)
       return
     }
+    const seq = ++searchSeq.current
     const t = setTimeout(() => {
-      void useStore.getState().searchSessions(sq.trim()).then(setHits).catch(() => setHits([]))
+      void useStore.getState().searchSessions(q).then((r) => { if (searchSeq.current === seq) setHits(r) }).catch(() => { if (searchSeq.current === seq) setHits([]) })
     }, 350)
     return () => clearTimeout(t)
   }, [sq])
@@ -57,8 +67,13 @@ export default function WorkspaceRail({ onLayout }: {
     return () => { window.removeEventListener('keydown', key); previous?.focus() }
   }, [history, setOverlay])
 
-  const act = async (action: () => Promise<void>) => {
+  const act = async (action: () => Promise<void>, targetId?: string) => {
     if (busy || (running && mode === 'agent')) return
+    const target = targetId ? sessions.find((x) => x.id === targetId) : undefined
+    if (target && (target.mode ?? 'studio') === 'agent' && agentBusy && !target.running) {
+      useStore.getState().notify(lang === 'ar' ? 'أوقف مهمة التحكم الجارية أولاً ثم بدّل الجلسة' : 'Stop the running computer-control task first, then switch session', 'warn')
+      return
+    }
     setBusy(true)
     try { await action(); setHistory(false); onLayout('split') }
     catch (e) { useStore.getState().notify(lang === 'ar' ? `تعذّر فتح المحادثة: ${e instanceof Error ? e.message : String(e)}` : `Could not open the chat: ${e instanceof Error ? e.message : String(e)}`, 'error') }
@@ -89,8 +104,9 @@ export default function WorkspaceRail({ onLayout }: {
   }
 
   const commitRename = (id: string) => {
+    if (renamingRef.current !== id) return
     const t = renameDraft.trim()
-    setRenamingId(null)
+    setRenaming(null)
     if (t) void guarded(() => useStore.getState().renameSession(id, t))
   }
 
@@ -103,7 +119,11 @@ export default function WorkspaceRail({ onLayout }: {
         tone: 'coral'
       })
       if (!ok) return
-      await guarded(() => useStore.getState().deleteSessionPermanent(s.id))
+      await guarded(async () => {
+        const wasCurrent = useStore.getState().sessionId === s.id
+        await useStore.getState().deleteSessionPermanent(s.id)
+        if (wasCurrent) await useStore.getState().newSession()
+      })
     })()
   }
 
@@ -125,21 +145,21 @@ export default function WorkspaceRail({ onLayout }: {
             onBlur={() => commitRename(s.id)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') { e.preventDefault(); commitRename(s.id) }
-              if (e.key === 'Escape') { e.preventDefault(); setRenamingId(null) }
+              if (e.key === 'Escape') { e.preventDefault(); setRenaming(null) }
             }}
             aria-label={lang === 'ar' ? 'عنوان المحادثة' : 'Chat title'}
           />
         ) : (
-          <button type="button" className="history-main" disabled={disabledMain} onClick={() => void act(() => useStore.getState().loadSession(s.id))} onDoubleClick={() => { setRenameDraft(s.title); setRenamingId(s.id) }}>
+          <button type="button" className="history-main" disabled={disabledMain} onClick={() => void act(() => useStore.getState().loadSession(s.id), s.id)}>
             <MessageSquare size={16} className="shrink-0" />
-            <span className="history-title"><bdi>{s.title || (lang === 'ar' ? 'محادثة بلا عنوان' : 'Untitled chat')}</bdi>{s.pinned && <Pin size={11} className="history-pin" />}<small dir="auto">{new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(s.updatedAt))}</small></span>
+            <span className="history-title"><bdi>{s.title || (lang === 'ar' ? 'محادثة بلا عنوان' : 'Untitled chat')}</bdi>{s.pinned && <Pin size={11} className="history-pin" />}<small dir="auto">{Number.isFinite(s.updatedAt) && s.updatedAt > 0 ? new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(s.updatedAt)) : ''}</small></span>
             {s.mode === 'agent' && <span className="badge" data-tone="sky">{lang === 'ar' ? 'تحكم' : 'Control'}</span>}
             {s.running ? <span className="status-dot" /> : unread && <span className="unread-dot" />}
           </button>
         )}
         <div className="history-actions">
-          <button type="button" className="icon-btn" data-active={s.pinned || undefined} title={s.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت' : 'Pin')} aria-label={lang === 'ar' ? 'تثبيت المحادثة' : 'Pin chat'} onClick={() => void guarded(() => useStore.getState().setSessionPinned(s.id, !s.pinned))}><Pin size={14} /></button>
-          <button type="button" className="icon-btn" title={lang === 'ar' ? 'إعادة تسمية' : 'Rename'} aria-label={lang === 'ar' ? 'إعادة تسمية' : 'Rename'} onClick={() => { setRenameDraft(s.title); setRenamingId(s.id) }}><Pencil size={14} /></button>
+          <button type="button" className="icon-btn" data-active={s.pinned || undefined} title={s.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت' : 'Pin')} aria-label={s.pinned ? (lang === 'ar' ? 'إلغاء تثبيت المحادثة' : 'Unpin chat') : (lang === 'ar' ? 'تثبيت المحادثة' : 'Pin chat')} onClick={() => void guarded(() => useStore.getState().setSessionPinned(s.id, !s.pinned))}><Pin size={14} /></button>
+          <button type="button" className="icon-btn" title={lang === 'ar' ? 'إعادة تسمية' : 'Rename'} aria-label={lang === 'ar' ? 'إعادة تسمية' : 'Rename'} onClick={() => { setRenameDraft(s.title); setRenaming(s.id) }}><Pencil size={14} /></button>
           <button type="button" className="icon-btn" title={lang === 'ar' ? 'تفرع من هذه المحادثة' : 'Fork this chat'} aria-label={lang === 'ar' ? 'تفرع' : 'Fork'} onClick={() => void act(() => useStore.getState().forkSession(s.id))}><GitFork size={14} /></button>
           {archived ? (
             <>
@@ -163,7 +183,7 @@ export default function WorkspaceRail({ onLayout }: {
       <div className="rail-history-wrap">
         <button className="rail-action" data-active={history} aria-label={lang === 'ar' ? 'المحادثات المحفوظة' : 'Saved chats'} aria-expanded={history} onClick={() => { setHistory(!history); if (!history) void useStore.getState().refreshSessions().catch(() => useStore.getState().notify(lang === 'ar' ? 'تعذّر تحديث المحادثات' : 'Could not refresh chats', 'error')) }}><History size={18} /><span>{lang === 'ar' ? 'السجل' : 'History'}</span></button>
       </div>
-      <button className="rail-action" aria-label={lang === 'ar' ? 'الاشتراك' : 'Subscription'} title={lang === 'ar' ? 'الاشتراك والرصيد' : 'Subscription & credits'} onClick={() => { void window.nt.account.openCheckout(null).catch(() => {}) }}><CreditCard size={18} /><span>{lang === 'ar' ? 'الاشتراك' : 'Subscription'}</span></button>
+      <button className="rail-action" aria-label={lang === 'ar' ? 'الاشتراك' : 'Subscription'} title={lang === 'ar' ? 'الاشتراك والرصيد' : 'Subscription & credits'} onClick={() => { void window.nt.account.openCheckout(null).catch((e) => useStore.getState().notify(lang === 'ar' ? `تعذّر فتح صفحة الدفع: ${e instanceof Error ? e.message : String(e)}` : `Could not open checkout: ${e instanceof Error ? e.message : String(e)}`, 'error')) }}><CreditCard size={18} /><span>{lang === 'ar' ? 'الاشتراك' : 'Subscription'}</span></button>
       <button className="rail-action" aria-label={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} title={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} onClick={toggle}>{effective === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
       <button className="rail-action" aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'} title={lang === 'ar' ? 'الإعدادات' : 'Settings'} onClick={() => openSettingsTab('providers')}><Settings2 size={18} /></button>
       <AccountChip rail />
@@ -184,7 +204,7 @@ export default function WorkspaceRail({ onLayout }: {
                   <p className="text-mute t-sm">{lang === 'ar' ? `لا نتائج تطابق «${sq.trim()}».` : `No results matching "${sq.trim()}".`}</p>
                 ) : (
                   hits.map((h) => (
-                    <button key={h.sessionId} type="button" className="history-main w-full" data-active={h.sessionId === sessionId || undefined} onClick={() => void act(() => useStore.getState().loadSession(h.sessionId))}>
+                    <button key={h.sessionId} type="button" className="history-main w-full" data-active={h.sessionId === sessionId || undefined} onClick={() => void act(() => useStore.getState().loadSession(h.sessionId), h.sessionId)}>
                       <MessageSquare size={16} className="shrink-0" />
                       <span className="history-title"><bdi>{h.title}</bdi><small><bdi>{h.snippet}</bdi></small></span>
                       {h.archived && <span className="badge" data-tone="mute">{lang === 'ar' ? 'مؤرشفة' : 'Archived'}</span>}

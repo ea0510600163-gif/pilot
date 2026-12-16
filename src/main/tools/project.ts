@@ -1,9 +1,10 @@
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs'
+import { writeFileSync, readFileSync, existsSync, mkdirSync, lstatSync, statSync, openSync, readSync, closeSync, renameSync, unlinkSync } from 'fs'
 import { join } from 'path'
-import type { TodoItem } from '@shared/types'
+import type { AskOption, AskQuestion, TodoItem } from '@shared/types'
+import { askAnswerSummary, parseAskAnswers } from '@shared/ask'
 import { readGlobalMemory, writeGlobalPreference } from '../store/globalMemory'
 import { checkpoint, createProject, detectStackText, findBySlug, gitPromptSnapshot, listProjects, readAgentFile, writeTodoFile, type GitOutcome } from '../workspace/projects'
-import { clip, exec, resolvePath } from '../util/index'
+import { clip, errMsg, exec, resolvePath } from '../util/index'
 import { Tool, ToolContext, fail, gitResult, ok, schema } from './types'
 
 async function repoDirFor(ctx: ToolContext, pathInput: unknown): Promise<string> {
@@ -11,6 +12,40 @@ async function repoDirFor(ctx: ToolContext, pathInput: unknown): Promise<string>
   const top = await exec('git', ['rev-parse', '--show-toplevel'], { cwd: base, timeout: 4000 })
   return top.code === 0 && top.stdout.trim() ? top.stdout.trim() : base
 }
+
+async function gitDirFor(ctx: ToolContext): Promise<string> {
+  return repoDirFor(ctx, undefined)
+}
+
+async function agentDirFor(ctx: ToolContext): Promise<string> {
+  const p = ctx.project()
+  return p ? p.dir : repoDirFor(ctx, undefined)
+}
+
+const isSymlinkPath = (p: string): boolean => {
+  try {
+    return lstatSync(p).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+const agentLinkBlocked = (dir: string): boolean => isSymlinkPath(join(dir, '.agent'))
+
+function readTailLines(file: string, maxBytes = 262144): string[] {
+  const size = statSync(file).size
+  if (size <= maxBytes) return readFileSync(file, 'utf8').split('\n')
+  const fd = openSync(file, 'r')
+  try {
+    const buf = Buffer.alloc(maxBytes)
+    const n = readSync(fd, buf, 0, maxBytes, size - maxBytes)
+    return buf.subarray(0, n).toString('utf8').split('\n').slice(1)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+const TODO_STATUSES: TodoItem['status'][] = ['pending', 'doing', 'done', 'blocked']
 
 export const projectTools: Tool[] = [
   {
@@ -26,9 +61,13 @@ export const projectTools: Tool[] = [
       ['name', 'slug', 'description', 'stack']
     ),
     async run(i, ctx) {
-      const { project, git } = await createProject({ name: i.name, slug: i.slug, description: i.description, stack: i.stack })
-      ctx.bind(project)
-      return ok(`أُنشئ المشروع: ${project.dir}\nGit: ${git ? 'مفعّل' : 'غير متاح'}\nجميع المسارات النسبية تبدأ الآن من مجلد المشروع.`)
+      try {
+        const { project, git } = await createProject({ name: i.name, slug: i.slug, description: i.description, stack: i.stack })
+        ctx.bind(project)
+        return ok(`أُنشئ المشروع: ${project.dir}\nGit: ${git ? 'مفعّل' : 'غير متاح'}\nجميع المسارات النسبية تبدأ الآن من مجلد المشروع.`)
+      } catch (e) {
+        return fail(`تعذّر إنشاء المشروع: ${errMsg(e)} — تحقق من اسم/مسار مساحة العمل في الإعدادات ثم أعد المحاولة.`)
+      }
     }
   },
   {
@@ -49,7 +88,10 @@ export const projectTools: Tool[] = [
     schema: schema({}),
     async run() {
       const l = listProjects()
-      return ok(l.length ? l.map((p) => `${p.slug} — ${p.name} (${p.stack}): ${p.description.slice(0, 100)}`).join('\n') : 'لا مشاريع بعد.')
+      if (!l.length) return ok('لا مشاريع بعد.')
+      const shown = l.slice(0, 100)
+      const rest = l.length > shown.length ? `\n… و${l.length - shown.length} مشروع آخر (افتح مشروعاً محدداً بـ open_project)` : ''
+      return ok(shown.map((p) => `${p.slug} — ${p.name} (${p.stack}): ${p.description.slice(0, 100)}`).join('\n') + rest)
     }
   },
   {
@@ -59,11 +101,13 @@ export const projectTools: Tool[] = [
       {
         items: {
           type: 'array',
+          maxItems: 200,
           items: {
             type: 'object',
             properties: {
               text: { type: 'string', description: 'Task milestone description' },
-              status: { type: 'string', enum: ['pending', 'doing', 'done', 'blocked'], description: 'One of pending/doing/done/blocked (in_progress is accepted as an alias for doing)' }
+              status: { type: 'string', enum: ['pending', 'doing', 'done', 'blocked'], description: 'One of pending/doing/done/blocked (in_progress is accepted as an alias for doing)' },
+              priority: { type: 'string', enum: ['high', 'medium', 'low'], description: 'Optional priority of this milestone' }
             },
             required: ['text', 'status'],
             additionalProperties: false
@@ -75,13 +119,29 @@ export const projectTools: Tool[] = [
     async run(i, ctx) {
       if (!Array.isArray(i.items) || i.items.length === 0)
         return fail('todo_write يحتاج قائمة عناصر غير فارغة، مثل: {"items":[{"text":"...","status":"doing"},{"text":"...","status":"pending"}]} — أرسل الخطة الكاملة في نداء واحد.')
+      if (i.items.length > 200)
+        return fail(`الخطة تتجاوز 200 بنداً (${i.items.length}) — اختصرها في بنود مجمّعة ثم أعد الإرسال.`)
+      const items: TodoItem[] = []
+      for (let k = 0; k < i.items.length; k++) {
+        const x = i.items[k] as { text?: unknown; status?: unknown }
+        const text = typeof x?.text === 'string' ? x.text.trim() : ''
+        if (!text || text.length > 500)
+          return fail(`البند ${k + 1} يحتاج نصاً غير فارغ لا يتجاوز 500 حرف — صحّح الخطة وأعد الإرسال كاملة.`)
+        const rawStatus = String(x?.status ?? '')
+        const status = (rawStatus === 'in_progress' ? 'doing' : rawStatus) as TodoItem['status']
+        if (!TODO_STATUSES.includes(status))
+          return fail(`البند ${k + 1}: الحالة "${rawStatus}" غير صالحة — المسموح: pending/doing/done/blocked (أو in_progress كمرادف لـ doing).`)
+        const rawPriority = (x as { priority?: unknown })?.priority
+        const priority = rawPriority === 'high' || rawPriority === 'medium' || rawPriority === 'low' ? rawPriority : undefined
+        if (rawPriority !== undefined && !priority)
+          return fail(`البند ${k + 1}: الأولوية "${String(rawPriority)}" غير صالحة — المسموح: high/medium/low أو غائبة.`)
+        items.push(priority ? { id: String(k + 1), text, status, priority } : { id: String(k + 1), text, status })
+      }
       const cur = ctx.plan()
-      const same = cur.length === i.items.length && i.items.every((x: TodoItem, k: number) => cur[k].text === x.text && cur[k].status === x.status)
+      const same = cur.length === items.length && items.every((x, k) => cur[k].text === x.text && cur[k].status === x.status && cur[k].priority === x.priority)
       if (same)
         return fail('الخطة المُرسلة مطابقة للحالية بلا أي تغيير.')
       const prev = new Set<string>()
-      const normalizeStatus = (s: string): TodoItem['status'] => (s === 'in_progress' ? 'doing' : s) as TodoItem['status']
-      const items: TodoItem[] = (i.items as { text: string; status: TodoItem['status'] }[]).map((x, k) => ({ id: String(k + 1), text: x.text, status: normalizeStatus(String(x.status)) }))
       const p = ctx.project()
       ctx.plan().filter((x) => x.status === 'done').forEach((x) => prev.add(x.text))
       if (p && !writeTodoFile(p.dir, items)) return fail('تعذّر حفظ TODO.md في مجلد المشروع — لم تُحدَّث الخطة.')
@@ -89,7 +149,7 @@ export const projectTools: Tool[] = [
       let cp: GitOutcome | null = null
       if (p) {
         const newlyDone = items.filter((x) => x.status === 'done' && !prev.has(x.text))
-        if (newlyDone.length) cp = await checkpoint(p.dir, `أُنجز: ${newlyDone[newlyDone.length - 1].text}`)
+        if (newlyDone.length) cp = await checkpoint(await gitDirFor(ctx), `أُنجز: ${newlyDone[newlyDone.length - 1].text}`)
       }
       const done = items.filter((x) => x.status === 'done').length
       const summary = `الخطة محدّثة: ${done}/${items.length} منجز.`
@@ -106,7 +166,7 @@ export const projectTools: Tool[] = [
       const items = ctx.plan()
       if (!items.length) return ok('لا خطة حالياً. أنشئها بـ todo_write قبل مهمة متعددة الخطوات.')
       const done = items.filter((x) => x.status === 'done').length
-      return ok(`الخطة الحالية (${done}/${items.length} منجز):\n${items.map((x) => `[${x.status}] ${x.text}`).join('\n')}`)
+      return ok(`الخطة الحالية (${done}/${items.length} منجز):\n${items.map((x) => `[${x.status}] ${x.text}${x.priority ? ` (priority: ${x.priority})` : ''}`).join('\n')}`)
     }
   },
   {
@@ -115,21 +175,26 @@ export const projectTools: Tool[] = [
     description: 'Read the current session/project working context in one call: the live plan, .agent/PROJECT.md + TODO.md + memory.json, detected stack/scripts, Git snapshot, and the tail of the .agent tool-call log (recent tool calls with success and duration). Read-only; useful after context summarization or when re-orienting mid-task.',
     schema: schema({}),
     async run(_i, ctx) {
-      const dir = ctx.project()?.dir ?? ctx.cwd()
+      const gitDir = await gitDirFor(ctx)
+      const dir = ctx.project()?.dir ?? gitDir
       const plan = ctx.plan()
       const parts: string[] = []
       parts.push(plan.length ? `الخطة الحية:\n${plan.map((x) => `[${x.status}] ${x.text}`).join('\n')}` : 'الخطة الحية: (لا خطة)')
       const stack = detectStackText(dir)
       if (stack) parts.push(`المكدس المكتشف:\n${stack}`)
-      const git = await gitPromptSnapshot(dir)
+      const git = await gitPromptSnapshot(gitDir)
       if (git) parts.push(`Git:\n${git}`)
+      if (agentLinkBlocked(dir)) {
+        parts.push('--- ملفات .agent ---\nمجلد .agent رابط رمزي — لم تُقرأ ملفاته (أزله أو حوّله إلى مجلد عادي إن كان مقصوداً).')
+        return ok(parts.join('\n\n'))
+      }
       parts.push(`--- PROJECT.md ---\n${readAgentFile(dir, 'PROJECT.md', 3500) || '(فارغ)'}`)
       parts.push(`--- TODO.md ---\n${readAgentFile(dir, 'TODO.md', 2000) || '(فارغ)'}`)
       parts.push(`--- memory.json ---\n${readAgentFile(dir, 'memory.json', 1200) || '(فارغ)'}`)
       try {
         const logPath = join(dir, '.agent', 'log.jsonl')
         if (existsSync(logPath)) {
-          const rows = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).slice(-25)
+          const rows = readTailLines(logPath).filter(Boolean).slice(-25)
           const calls = rows.map((r) => {
             try {
               const j = JSON.parse(r) as { tool?: string; ok?: boolean; ms?: number; input?: string }
@@ -140,7 +205,9 @@ export const projectTools: Tool[] = [
           }).filter(Boolean)
           if (calls.length) parts.push(`آخر ${calls.length} نداء أداة مسجلاً:\n${calls.join('\n')}`)
         }
-      } catch {}
+      } catch {
+        parts.push('تعذّرت قراءة سجل الأدوات (.agent/log.jsonl).')
+      }
       return ok(parts.join('\n\n'))
     }
   },
@@ -149,8 +216,8 @@ export const projectTools: Tool[] = [
     description: 'Create a Git commit restore point in the active project. Commits every dirty file (git add -A) — same semantics as the auto-checkpoint when a plan item is marked done.',
     schema: schema({ message: { type: 'string', description: 'Commit message' } }, ['message']),
     async run(i, ctx) {
-      const dir = ctx.project()?.dir ?? ctx.cwd()
-      return gitResult(await checkpoint(dir, String(i.message)))
+      const dir = await gitDirFor(ctx)
+      return gitResult(await checkpoint(dir, String(i.message), { allowHooks: true }))
     }
   },
   {
@@ -192,8 +259,9 @@ export const projectTools: Tool[] = [
     description: 'Read project memory (.agent/PROJECT.md, TODO.md, memory.json key-value facts) or global key-value preferences. Different store from the memory notebook tool (cross-session notes).',
     schema: schema({ scope: { type: 'string', enum: ['project', 'global'], description: 'Memory scope' } }, ['scope']),
     async run(i, ctx) {
-      if (i.scope === 'global') return ok(JSON.stringify(readGlobalMemory().prefs, null, 2))
-      const dir = ctx.project()?.dir ?? ctx.cwd()
+      if (i.scope === 'global') return ok(clip(JSON.stringify(readGlobalMemory().prefs, null, 2), 24000))
+      const dir = await agentDirFor(ctx)
+      if (agentLinkBlocked(dir)) return fail('مجلد .agent رابط رمزي — لم تُقرأ ذاكرة المشروع. حوّله إلى مجلد عادي أولاً.')
       return ok(`--- PROJECT.md ---\n${readAgentFile(dir, 'PROJECT.md', 12000)}\n--- TODO.md ---\n${readAgentFile(dir, 'TODO.md')}\n--- memory.json ---\n${readAgentFile(dir, 'memory.json')}`)
     }
   },
@@ -209,43 +277,150 @@ export const projectTools: Tool[] = [
       ['scope', 'key', 'value']
     ),
     async run(i, ctx) {
+      const key = String(i.key ?? '').trim()
+      if (!key || key.length > 200 || key === '__proto__')
+        return fail('مفتاح الذاكرة يحتاج نصاً غير فارغ لا يتجاوز 200 حرف (وغير محفوظ "__proto__").')
+      const value = String(i.value ?? '')
+      if (value.length > 4000)
+        return fail(`قيمة الذاكرة تتجاوز 4000 حرف (${value.length}) — اختصرها في حقيقة واحدة قصيرة أو قسّمها على مفاتيح.`)
       if (i.scope === 'global') {
-        writeGlobalPreference(String(i.key), String(i.value))
+        try {
+          writeGlobalPreference(key, value)
+        } catch (e) {
+          return fail(`تعذّر الحفظ في الذاكرة العامة: ${errMsg(e)}`)
+        }
         return ok('حُفظ في الذاكرة العامة.')
       }
-      const dir = ctx.project()?.dir ?? ctx.cwd()
+      const dir = await agentDirFor(ctx)
+      if (agentLinkBlocked(dir)) return fail('مجلد .agent رابط رمزي — لم تُكتب ذاكرة المشروع خارجه. حوّله إلى مجلد عادي أولاً.')
       const agentDir = join(dir, '.agent')
-      mkdirSync(agentDir, { recursive: true })
+      try {
+        mkdirSync(agentDir, { recursive: true })
+      } catch (e) {
+        return fail(`تعذّر إنشاء مجلد .agent: ${errMsg(e)}`)
+      }
       const f = join(agentDir, 'memory.json')
+      if (isSymlinkPath(f)) return fail(`ملف ذاكرة المشروع رابط رمزي ولا يُكتب فوقه: ${f} — حوّله إلى ملف عادي أولاً.`)
       let j: { facts: Record<string, string> } = { facts: {} }
       try {
         if (existsSync(f)) {
           const raw = JSON.parse(readFileSync(f, 'utf8')) as unknown
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('بنية غير صالحة')
-          j = { facts: ((raw as { facts?: unknown }).facts && typeof (raw as { facts?: unknown }).facts === 'object' ? (raw as { facts: Record<string, string> }).facts : {}) }
+          const facts = (raw as { facts?: unknown }).facts
+          if (facts !== undefined && (facts === null || typeof facts !== 'object' || Array.isArray(facts))) throw new Error('facts ليست كائناً')
+          j = { facts: { ...((facts as Record<string, string> | undefined) ?? {}) } }
         }
       } catch {
         return fail(`ملف ذاكرة المشروع تالف ولا يمكن الكتابة فوقه: ${f} — افحصه بـ read_file وأصلحه أولاً.`)
       }
-      j.facts[String(i.key)] = String(i.value)
-      writeFileSync(f, JSON.stringify(j, null, 2))
+      j.facts[key] = value
+      const tmp = `${f}.tmp-${process.pid}`
+      try {
+        writeFileSync(tmp, JSON.stringify(j, null, 2))
+        renameSync(tmp, f)
+      } catch (e) {
+        try {
+          unlinkSync(tmp)
+        } catch {}
+        return fail(`تعذّر حفظ ذاكرة المشروع: ${errMsg(e)}`)
+      }
       return ok('حُفظ في ذاكرة المشروع.')
     }
   },
   {
     name: 'ask_user',
     phase: 'waiting',
-    description: 'Ask the user a clarifying question with optional multiple-choice answers and wait for their reply.',
+    description: `Ask the user one or more questions and wait for the reply. The questions arrive as one numbered list the user answers in place: each question shows its options as selectable rows, and carries its own note box for a free-text answer or an addition to the choice.
+
+Use it whenever a decision changes the work and only the user can make it — scope, target, approach, naming, data, permissions. Ask several questions in one call when they belong to the same decision round; ask a second round only after reading the first answers.
+
+Each question is one sentence, concrete, and answerable. Give 2–4 options when the choices are known, with the recommended one first and a one-line description of what each choice means; leave options empty when the answer is genuinely open text. Mark multi:true only when several options can be true at once. The user may also answer with a note alone, so never force a choice that does not fit.
+
+Do not ask what a file, a search or a sensible default already answers. Wait for the reply; the tool returns the user's answers as text.`,
     schema: schema(
       {
-        question: { type: 'string', description: 'Question to ask the user' },
-        options: { type: 'array', items: { type: 'string' }, description: 'Optional 2–4 quick-reply choices' }
+        title: { type: 'string', description: 'Short heading over the list, e.g. "قبل أن أبدأ: أربعة قرارات"' },
+        questions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            type: 'object',
+            properties: {
+              header: { type: 'string', description: 'One or two word label for the question, e.g. "النطاق"' },
+              question: { type: 'string', description: 'The question itself, one sentence' },
+              options: {
+                type: 'array',
+                maxItems: 6,
+                items: {
+                  type: 'object',
+                  properties: {
+                    label: { type: 'string', description: 'The choice, short' },
+                    description: { type: 'string', description: 'Optional one line: what choosing this means or costs' }
+                  },
+                  required: ['label'],
+                  additionalProperties: false
+                },
+                description: 'Selectable answers, recommended first; omit for an open question'
+              },
+              multi: { type: 'boolean', description: 'True when more than one option may be selected' }
+            },
+            required: ['question'],
+            additionalProperties: false
+          },
+          description: 'The questions, in the order the user should answer them'
+        },
+        question: { type: 'string', description: 'Legacy single question; use questions instead' },
+        options: { type: 'array', items: { type: 'string' }, description: 'Legacy options for the single question' }
       },
-      ['question']
+      []
     ),
     async run(i, ctx) {
-      const a = await ctx.ask(String(i.question), Array.isArray(i.options) ? i.options.slice(0, 4).map(String) : undefined)
-      return ok(`إجابة المستخدم: ${a || '(لا إجابة)'}`)
+      const text = (v: unknown) => String(v ?? '').trim()
+      const optionsOf = (raw: unknown): AskOption[] => {
+        const list = Array.isArray(raw) ? raw : []
+        const out: AskOption[] = []
+        for (const item of list) {
+          if (typeof item === 'string') {
+            const label = item.trim()
+            if (label) out.push({ label })
+          } else if (item && typeof item === 'object') {
+            const o = item as Record<string, unknown>
+            const label = text(o.label) || text(o.title) || text(o.value)
+            if (label) out.push({ label: label.slice(0, 160), description: text(o.description) || undefined })
+          }
+          if (out.length >= 6) break
+        }
+        const seen = new Set<string>()
+        return out.filter((o) => (seen.has(o.label) ? false : (seen.add(o.label), true)))
+      }
+      const questions: AskQuestion[] = []
+      for (const raw of Array.isArray(i.questions) ? i.questions : []) {
+        if (questions.length >= 6) break
+        const src = (raw ?? {}) as Record<string, unknown>
+        const body = text(src.question)
+        if (!body) continue
+        const options = optionsOf(src.options)
+        questions.push({
+          id: `q${questions.length + 1}`,
+          question: body.slice(0, 400),
+          header: text(src.header).slice(0, 40) || undefined,
+          options: options.length ? options : undefined,
+          multi: src.multi === true
+        })
+      }
+      if (!questions.length) {
+        const single = text(i.question)
+        if (!single) return fail('لا يوجد سؤال — مرّر questions كقائمة أسئلة، أو question لسؤال واحد.')
+        const options = optionsOf(i.options)
+        questions.push({ id: 'q1', question: single.slice(0, 400), options: options.length ? options : undefined })
+      }
+      const title = text(i.title).slice(0, 120) || undefined
+      const reply = await ctx.ask({ title, questions })
+      const answers = parseAskAnswers(reply)
+      if (!answers) return ok(`إجابة المستخدم: ${reply || '(لا إجابة — أُلغي انتظار الرد)'}`)
+      const label = questions.length > 1 ? `إجابات المستخدم على ${questions.length} أسئلة:` : 'إجابة المستخدم:'
+      return ok(`${label}\n${askAnswerSummary(answers, questions)}`)
     }
   },
   {
@@ -292,7 +467,7 @@ export const projectTools: Tool[] = [
           .slice(0, 4000)
         return `--- ${m.role} ---\n${body}`
       })
-      return ok(`الجلسة ${s.id} «${s.title}» (${s.running ? 'running' : 'idle'}) — آخر ${msgs.length} رسالة:\n${lines.join('\n')}`)
+      return ok(clip(`الجلسة ${s.id} «${s.title}» (${s.running ? 'running' : 'idle'}) — آخر ${msgs.length} رسالة:\n${lines.join('\n')}`, 24000))
     }
   },
   {
@@ -309,16 +484,19 @@ export const projectTools: Tool[] = [
       const targetId = String(i.session_id ?? '')
       const message = String(i.message ?? '').trim()
       if (!message) return fail('حقل message مطلوب.')
+      if (message.length > 8000) return fail(`الرسالة تتجاوز 8000 حرف (${message.length}) — اختصرها أو قسّمها على رسائل.`)
       if (targetId === ctx.sessionId) return fail('لا يمكن إرسال رسالة إلى جلستك الحالية عبر هذه الأداة — اكتب مباشرة في ردّك.')
       const { getSession } = await import('../agent/session')
       const target = getSession(targetId)
       if (!target) return fail(`لا توجد جلسة بالمعرّف "${targetId}".`)
-      if (target.running) {
-        target.pending.push({ text: message })
-        return ok(`Accepted — queued to session ${targetId} «${target.title}» (running), will be delivered at its next step.`)
-      }
+      if (target.archived) return fail(`الجلسة «${target.title}» مؤرشفة — ألغِ أرشفتها من الواجهة قبل إرسال رسالة إليها.`)
+      const wasRunning = target.running
       const { runAgent } = await import('../agent/loop')
       void runAgent(target, { userText: message }).catch(() => {})
+      if (wasRunning)
+        return ok(`Accepted — queued to session ${targetId} «${target.title}» (running), will be delivered at its next step.`)
+      if (!target.running)
+        return fail(`لم تبدأ الجلسة ${targetId} «${target.title}» فعلياً (قد تكون مقفلة بتراجع جارٍ، أو جلسة تحكم أخرى تعمل الآن، أو بلا نموذج متاح) — الرسالة لم تُسلَّم. تحقق بـ read_session ثم أعد المحاولة بعد معالجة السبب.`)
       return ok(`Accepted — started a run in session ${targetId} «${target.title}» with your message. Track it with read_session or wait_sessions.`)
     }
   },
@@ -333,9 +511,13 @@ export const projectTools: Tool[] = [
       ['session_ids']
     ),
     async run(i, ctx) {
-      const ids: string[] = (Array.isArray(i.session_ids) ? i.session_ids.map((x: unknown) => String(x)) : []).filter((x: string) => Boolean(x))
+      const rawIds: unknown[] = Array.isArray(i.session_ids) ? i.session_ids : []
+      const ids: string[] = [...new Set(rawIds.map((x: unknown): string => String(x)).filter((x: string) => Boolean(x)))]
       if (!ids.length) return fail('حقل session_ids مطلوب بقائمة غير فارغة.')
-      const budget = Math.min(Math.max(0, Number(i.timeout_ms) || 120_000), 1_800_000)
+      if (ids.includes(ctx.sessionId))
+        return fail('لا يمكن انتظار جلستك الحالية — انتظارها يعني انتظار هذا النداء نفسه حتى المهلة. أدرج جلسات أخرى فقط.')
+      const rawBudget = i.timeout_ms === undefined || i.timeout_ms === null ? 120_000 : Number(i.timeout_ms)
+      const budget = Math.min(Math.max(0, Number.isFinite(rawBudget) ? rawBudget : 120_000), 1_800_000)
       const { getSession } = await import('../agent/session')
       const deadline = Date.now() + budget
       let endedByTimeout = false

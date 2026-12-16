@@ -8,6 +8,8 @@ import { ProviderIcon } from '@/lib/providerIcons'
 import { confirmAction } from '@/components/ConfirmDialog'
 import { errText, SectionCard } from '@/components/settingsShared'
 
+const KILO_TOOL_AGENT_ID = 'kilo:tool'
+
 export default function ProvidersTab({ onEdit }: { onEdit: (id: string) => void }) {
   const providers = useStore((s) => s.providers)
   const settings = useStore((s) => s.settings)
@@ -16,6 +18,7 @@ export default function ProvidersTab({ onEdit }: { onEdit: (id: string) => void 
   const notify = useStore((s) => s.notify)
   const { lang } = useLang()
   const [agents, setAgents] = useState<LocalAgentInfo[] | null>(null)
+  const [scanFailed, setScanFailed] = useState(false)
   const [openAgent, setOpenAgent] = useState('')
   const [picked, setPicked] = useState<string[]>([])
   const [linking, setLinking] = useState('')
@@ -23,8 +26,8 @@ export default function ProvidersTab({ onEdit }: { onEdit: (id: string) => void 
   const scan = () => {
     void window.nt.agents
       .scan()
-      .then(setAgents)
-      .catch(() => setAgents([]))
+      .then((list) => { setAgents(list); setScanFailed(false) })
+      .catch(() => { setAgents([]); setScanFailed(true) })
   }
   useEffect(() => {
     scan()
@@ -34,6 +37,9 @@ export default function ProvidersTab({ onEdit }: { onEdit: (id: string) => void 
   const models = providers.flatMap((p) => p.models.map((m) => ({ providerId: p.id, modelId: m.id, label: `${p.name} · ${m.id}` })))
   const key = (r: { providerId: string; modelId: string } | null) => (r ? `${r.providerId}::${r.modelId}` : '')
   const pick = (v: string) => { const [providerId, ...rest] = v.split('::'); return v ? { providerId, modelId: rest.join('::') } : null }
+  const staleRef = (r: { providerId: string; modelId: string } | null) => !!r && !models.some((m) => m.providerId === r.providerId && m.modelId === r.modelId)
+  const staleDefault = staleRef(settings.defaultModel)
+  const staleFallback = staleRef(settings.fallbackModel)
 
   const remove = (p: { id: string; name: string }) => {
     void (async () => {
@@ -84,8 +90,12 @@ export default function ProvidersTab({ onEdit }: { onEdit: (id: string) => void 
 
   const agentStatus = (a: LocalAgentInfo) => {
     if (a.providerId) return { tone: 'jade', text: lang === 'ar' ? 'مربوطة' : 'Linked' }
-    if (a.signedIn) return { tone: 'sky', text: lang === 'ar' ? `${a.models.length} نموذج` : `${a.models.length} models` }
+    if (a.signedIn) {
+      if (a.id === KILO_TOOL_AGENT_ID && a.models.length === 0) return { tone: 'mute', text: lang === 'ar' ? 'لا نماذج مجانية في الكتالوج' : 'No free models in catalog' }
+      return { tone: 'sky', text: lang === 'ar' ? `${a.models.length} نموذج` : `${a.models.length} models` }
+    }
     if (a.installed) return { tone: 'mute', text: lang === 'ar' ? 'غير مسجّلة الدخول' : 'Not signed in' }
+    if (a.id === KILO_TOOL_AGENT_ID) return { tone: 'mute', text: lang === 'ar' ? 'كتالوج Kilo غير متاح — تحقق من الاتصال' : 'Kilo catalog unavailable — check your connection' }
     return { tone: 'mute', text: lang === 'ar' ? 'غير مثبّتة' : 'Not installed' }
   }
 
@@ -94,6 +104,11 @@ export default function ProvidersTab({ onEdit }: { onEdit: (id: string) => void 
       <SectionCard icon={Laptop} title={lang === 'ar' ? 'الأدوات على الجهاز' : 'Tools on this device'}>
         {!agents ? (
           <p className="set-hint">{lang === 'ar' ? 'يجري فحص الجهاز…' : 'Scanning this device…'}</p>
+        ) : scanFailed ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="set-hint">{lang === 'ar' ? 'تعذّر فحص الأدوات على الجهاز — قد تكون القائمة فارغة خطأً.' : 'Could not scan tools on this device — the list may be wrongly empty.'}</p>
+            <button type="button" className="chip" onClick={scan}>{lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}</button>
+          </div>
         ) : (
           <div className="int-rows">
             {agents.map((a) => {
@@ -178,17 +193,23 @@ export default function ProvidersTab({ onEdit }: { onEdit: (id: string) => void 
           <div>
             <label className="set-label" htmlFor="settings-default-model">{lang === 'ar' ? 'النموذج الافتراضي' : 'Default model'}</label>
             <select id="settings-default-model" className="field" value={key(settings.defaultModel)} onChange={(e) => void setSettings({ defaultModel: pick(e.target.value) })}>
-              <option value="">{lang === 'ar' ? '— اختر —' : '— Select —'}</option>{models.map((m) => <option key={key(m)} value={key(m)}>{m.label}</option>)}
+              <option value="">{lang === 'ar' ? '— اختر —' : '— Select —'}</option>
+              {staleDefault && settings.defaultModel && <option value={key(settings.defaultModel)}>{`${settings.defaultModel.modelId} (${lang === 'ar' ? 'غير متاح' : 'unavailable'})`}</option>}
+              {models.map((m) => <option key={key(m)} value={key(m)}>{m.label}</option>)}
             </select>
+            {staleDefault && <p className="set-hint mt-1 text-coral">{lang === 'ar' ? 'النموذج الافتراضي المحفوظ لم يعد موجوداً في أي مزوّد — اختر نموذجاً جديداً.' : 'The saved default model no longer exists in any provider — pick a new one.'}</p>}
           </div>
           <div>
             <label className="set-label" htmlFor="settings-fallback-model">{lang === 'ar' ? 'النموذج الاحتياطي (عند تكرار الفشل)' : 'Fallback model (on repeated failure)'}</label>
             <select id="settings-fallback-model" className="field" value={key(settings.fallbackModel)} onChange={(e) => void setSettings({ fallbackModel: pick(e.target.value) })}>
-              <option value="">{lang === 'ar' ? '— بلا —' : '— None —'}</option>{models.map((m) => <option key={key(m)} value={key(m)}>{m.label}</option>)}
+              <option value="">{lang === 'ar' ? '— بلا —' : '— None —'}</option>
+              {staleFallback && settings.fallbackModel && <option value={key(settings.fallbackModel)}>{`${settings.fallbackModel.modelId} (${lang === 'ar' ? 'غير متاح' : 'unavailable'})`}</option>}
+              {models.map((m) => <option key={key(m)} value={key(m)}>{m.label}</option>)}
             </select>
+            {staleFallback && <p className="set-hint mt-1 text-coral">{lang === 'ar' ? 'النموذج الاحتياطي المحفوظ لم يعد موجوداً — اختر بديلاً أو اتركه بلا احتياطي.' : 'The saved fallback model no longer exists — pick another or leave it unset.'}</p>}
           </div>
         </div>
-        <p className="set-hint">{lang === 'ar' ? 'الاحتياطي يعمل فقط بعد تكرار فشل النموذج الافتراضي.' : 'The fallback engages only after the default model fails repeatedly.'}</p>
+        {!staleDefault && !staleFallback && <p className="set-hint">{lang === 'ar' ? 'الاحتياطي يعمل فقط بعد تكرار فشل النموذج الافتراضي.' : 'The fallback engages only after the default model fails repeatedly.'}</p>}
       </SectionCard>
     </div>
   )

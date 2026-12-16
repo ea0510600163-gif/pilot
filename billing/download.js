@@ -1,8 +1,8 @@
-import { siteLanguage } from './site-language.js?v=2'
+import { siteLanguage } from './site-language.js?v=4'
 import './effects.js?v=2'
 
 siteLanguage({
-  title: ['تحميل Pilot لنظام Windows', 'Download Pilot for Windows'],
+  title: ['تحميل Pilot لنظام Windows — وكيل ذكاء اصطناعي لسطح المكتب', 'Download Pilot for Windows — Desktop AI Agent'],
   nav: ['التنقل الرئيسي', 'Main navigation'],
   home: ['الرئيسية', 'Home'],
   plans: ['الباقات', 'Plans'],

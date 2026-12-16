@@ -1,5 +1,6 @@
 import { execFile } from 'child_process'
-import { writeFileSync, unlinkSync, existsSync } from 'fs'
+import { randomBytes } from 'crypto'
+import { realpathSync, writeFileSync, unlinkSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { isAbsolute, join, resolve } from 'path'
 
@@ -51,10 +52,49 @@ export function resolvePath(base: string, p: string): string {
   return isAbsolute(clean) ? resolve(clean) : resolve(base, clean)
 }
 
+function canonSegments(p: string): string[] | null {
+  const out: string[] = []
+  for (const raw of p.replace(/\\/g, '/').split('/')) {
+    if (!raw) continue
+    let seg = raw
+    try { seg = decodeURIComponent(raw) } catch {}
+    if (seg.includes('/') || seg.includes('\\') || seg.includes('\u0000')) return null
+    for (;;) {
+      const t = seg.replace(/ +$/, '')
+      if (t === '..') return null
+      const u = t.replace(/\.+$/, '').replace(/ +$/, '')
+      if (u === '..') return null
+      if (u === seg) break
+      seg = u
+    }
+    if (!seg) continue
+    out.push(seg)
+  }
+  return out
+}
+
+function canonPath(p: string): string | null {
+  const segs = canonSegments(p)
+  if (segs === null) return null
+  const prefix = p.replace(/\\/g, '/').startsWith('/') ? '/' : ''
+  const joined = prefix + segs.join('/')
+  const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() || '/'
+  if (!isAbsolute(p)) return norm(joined)
+  const rootFixed = (s: string) => (/^[a-z]:$/i.test(s) ? `${s}/` : s)
+  try { return norm(realpathSync(rootFixed(joined))) } catch {}
+  for (let i = segs.length - 1; i >= 1; i--) {
+    try {
+      const head = norm(realpathSync(rootFixed(prefix + segs.slice(0, i).join('/'))))
+      return `${head}/${segs.slice(i).join('/').toLowerCase()}`
+    } catch {}
+  }
+  return norm(joined)
+}
+
 export function underDir(dir: string, cwd: string): boolean {
-  const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  const base = norm(dir)
-  const c = norm(cwd)
+  const base = canonPath(dir)
+  const c = canonPath(cwd)
+  if (base === null || c === null) return false
   return c === base || c.startsWith(`${base}/`)
 }
 
@@ -115,7 +155,7 @@ export function exec(
   })
 }
 
-export const uid = (p = '') => p + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
+export const uid = (p = '') => p + randomBytes(9).toString('hex')
 
 export function slugify(s: string): string {
   const x = s
@@ -141,7 +181,7 @@ export function safeCommitMessage(s: string, max = 120): string {
 export function commitMessageArgs(s: string, max = 200): { args: string[]; cleanup?: () => void } {
   const trimmed = [...s.trim()].slice(0, max).join('') || 'checkpoint'
   try {
-    const f = join(tmpdir(), `nt-commit-${process.pid}-${Date.now()}.txt`)
+    const f = join(tmpdir(), `${uid('nt-commit-')}.txt`)
     writeFileSync(f, trimmed, 'utf8')
     return {
       args: ['-F', f],

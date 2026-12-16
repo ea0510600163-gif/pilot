@@ -1,17 +1,18 @@
 import type { ApiStyle, ModelInfo } from './types'
-import { CODECRAFT, OPENCODE_GO } from './catalogs'
+import { CODECRAFT, OPENCODE_GO, makeModelInfo as m } from './catalogs'
 import { MADAR_ENDPOINT } from './accountService'
 
 export function inferModel(id: string): ModelInfo {
-  const s = id.toLowerCase()
-  if (/^subq-savant/.test(s)) return { id, tools: true, vision: true, contextWindow: 4_000_000, maxOutput: 2_000_000 }
+  const rawId = typeof id === 'string' ? id : ''
+  const s = rawId.toLowerCase()
+  if (/^subq-savant/.test(s)) return { id: rawId, tools: true, vision: true, contextWindow: 4_000_000, maxOutput: 2_000_000 }
   const vision = /vision|-vl|vl-|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|pixtral|llava|omni|gemma-3|llama-4|grok-4/.test(s)
   let contextWindow = 128000
   if (/claude/.test(s)) contextWindow = 200000
   else if (/gemini|gpt-4\.1|llama-4/.test(s)) contextWindow = 1000000
   else if (/gpt-4-turbo|gpt-4o|gpt-5|deepseek|qwen|kimi|glm|mistral|grok/.test(s)) contextWindow = 128000
   else if (/gpt-3\.5/.test(s)) contextWindow = 16000
-  return { id, tools: !/instruct-v0|base$|embed|whisper|tts|dall/.test(s), vision, contextWindow, maxOutput: 64_000 }
+  return { id: rawId, tools: !/instruct-v0|base$|embed|whisper|tts|dall/.test(s), vision, contextWindow, maxOutput: Math.min(64_000, contextWindow) }
 }
 
 export interface Preset {
@@ -25,23 +26,7 @@ export interface Preset {
   docsUrl?: string
 }
 
-const O = 'openai' as const
 const A = 'anthropic' as const
-
-const m = (
-  id: string,
-  contextWindow: number,
-  maxOutput: number,
-  opts: { tools?: boolean; vision?: boolean; apiStyle?: ApiStyle; cost?: ModelInfo['cost'] } = {}
-): ModelInfo => ({
-  id,
-  tools: opts.tools ?? true,
-  vision: opts.vision ?? false,
-  contextWindow,
-  apiStyle: opts.apiStyle ?? O,
-  maxOutput,
-  cost: opts.cost
-})
 
 const DEEPSEEK_MODELS = [
   m('deepseek-flash', 1_000_000, 384_000, { vision: true, cost: { input: 0.3, output: 1.2, cacheRead: 0.006 } }),
@@ -49,13 +34,21 @@ const DEEPSEEK_MODELS = [
 ]
 const DEEPSEEK_ANTHROPIC_MODELS = DEEPSEEK_MODELS.map((model) => ({ ...model, apiStyle: 'anthropic' as const }))
 
+const MADAR_COST = { input: 0.07, output: 0.35, cacheRead: 0.002 }
+
+export const MADAR_MODELS: ModelInfo[] = [
+  m('pilot-lite', 1_000_000, 32_000, { vision: true, cost: MADAR_COST, effort: 'medium' }),
+  m('pilot', 1_000_000, 32_000, { vision: true, cost: MADAR_COST, effort: 'high' }),
+  m('pilot-pro', 1_000_000, 32_000, { vision: true, cost: MADAR_COST, effort: 'xhigh' })
+]
+
 export const PRESETS: Preset[] = [
   {
     name: 'Madar',
     nameAr: 'مدار',
     baseUrl: MADAR_ENDPOINT,
     apiStyle: 'openai',
-    models: [m('nt-studio-madar', 128_000, 20_000, { vision: true })]
+    models: MADAR_MODELS
   },
   {
     name: 'OpenAI',

@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Check, Copy } from 'lucide-react'
 import { highlightCode, loadHljs, type Hljs } from '@/lib/highlight'
+import { copyText } from '@/lib/clipboard'
+import { useStore } from '@/lib/store'
+import { L, useLang } from '@/lib/i18n'
 
 function inline(text: string, keyBase: string): ReactNode[] {
   const out: ReactNode[] = []
@@ -31,12 +35,42 @@ function repairJoined(text: string): string {
 }
 
 function CodeBlock({ src, lang, hl }: { src: string; lang: string; hl: Hljs | null }) {
+  const { lang: ui } = useLang()
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 1600)
+    return () => clearTimeout(t)
+  }, [copied])
   const html = useMemo(() => (hl && src ? highlightCode(hl, src, lang).html : null), [hl, src, lang])
-  if (!html) return <pre><code>{src}</code></pre>
+  const copy = async () => {
+    if (await copyText(src)) setCopied(true)
+    else useStore.getState().notify(L(ui, 'تعذّر النسخ إلى الحافظة', 'Could not copy to clipboard'), 'error')
+  }
   return (
-    <pre>
-      <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
-    </pre>
+    <div className="code-block" dir="ltr">
+      {src && (
+        <button
+          type="button"
+          className="code-copy"
+          data-copied={copied}
+          onClick={() => void copy()}
+          title={copied ? L(ui, 'تم النسخ', 'Copied') : L(ui, 'نسخ الكود', 'Copy code')}
+          aria-label={copied ? L(ui, 'تم النسخ', 'Copied') : L(ui, 'نسخ الكود', 'Copy code')}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+        </button>
+      )}
+      {html ? (
+        <pre>
+          <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+        </pre>
+      ) : (
+        <pre>
+          <code>{src}</code>
+        </pre>
+      )}
+    </div>
   )
 }
 
@@ -44,11 +78,18 @@ export function Md({ text }: { text: string }) {
   const [hl, setHl] = useState<Hljs | null>(null)
   useEffect(() => {
     let alive = true
-    void loadHljs().then((m) => alive && setHl(() => m))
+    void loadHljs()
+      .then((m) => alive && setHl(() => m))
+      .catch(() => {})
     return () => {
       alive = false
     }
   }, [])
+  const blocks = useMemo<ReactNode[]>(() => parseMdBlocks(text, hl), [text, hl])
+  return <div className="prose-nt">{blocks}</div>
+}
+
+function parseMdBlocks(text: string, hl: Hljs | null): ReactNode[] {
   const blocks: ReactNode[] = []
   const lines = text.replace(/\r/g, '').split('\n')
   let i = 0
@@ -65,8 +106,22 @@ export function Md({ text }: { text: string }) {
     } else if (/^#{1,3}\s/.test(line)) {
       const lvl = line.match(/^#+/)![0].length
       const Tag = (`h${lvl}`) as 'h1' | 'h2' | 'h3'
-      blocks.push(<Tag key={key++} dir="auto">{inline(line.replace(/^#+\s/, ''), `h${key}`)}</Tag>)
+      blocks.push(<Tag key={key++} dir="auto">{inline(repairJoined(line.replace(/^#+\s/, '')), `h${key}`)}</Tag>)
       i++
+    } else if (/^\s*(-{3,}|_{3,}|\*{3,})\s*$/.test(line)) {
+      blocks.push(<hr key={key++} />)
+      i++
+    } else if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = []
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''))
+        i++
+      }
+      blocks.push(
+        <blockquote key={key++} dir="auto">
+          {inline(repairJoined(quoteLines.join(' ')), `q${key}`)}
+        </blockquote>
+      )
     } else if (/^\s*([-*•]|\d+[.)])\s+/.test(line)) {
       const ordered = /^\s*\d+[.)]\s/.test(line)
       const itemTexts: string[] = []
@@ -85,13 +140,18 @@ export function Md({ text }: { text: string }) {
     } else if (!line.trim()) i++
     else {
       const buf: string[] = []
-      while (i < lines.length && lines[i].trim() && !/^```|^#{1,3}\s|^\s*([-*•]|\d+[.)])\s+/.test(lines[i])) buf.push(lines[i++])
+      while (i < lines.length && lines[i].trim() && !/^```|^#{1,3}\s|^\s*([-*•]|\d+[.)])\s+|^\s*>|^\s*(-{3,}|_{3,}|\*{3,})\s*$/.test(lines[i])) buf.push(lines[i++])
+      const parts: ReactNode[] = []
+      buf.forEach((raw, idx) => {
+        if (idx > 0) parts.push(<br key={`br${key}_${idx}`} />)
+        parts.push(...inline(repairJoined(raw.trim()), `p${key}_${idx}_`))
+      })
       blocks.push(
         <p key={key++} dir="auto">
-          {inline(repairJoined(buf.join(' ')), `p${key}`)}
+          {parts}
         </p>
       )
     }
   }
-  return <div className="prose-nt">{blocks}</div>
+  return blocks
 }

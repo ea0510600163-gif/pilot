@@ -38,12 +38,12 @@ test('المستخدم الجديد يحصل على نموذج مدار مضاف
   assert.equal(list[0].id, 'madar')
   assert.equal(list[0].name, 'Madar')
   assert.match(list[0].baseUrl, /functions\/v1\/nt-chat$/)
-  assert.equal(list[0].models[0].id, 'nt-studio-madar')
+  assert.equal(list[0].models[0].id, 'pilot-lite')
   assert.equal(list[0].models[0].vision, true)
-  assert.deepEqual(providers.getSettings().defaultModel, { providerId: 'madar', modelId: 'nt-studio-madar' })
+  assert.deepEqual(providers.getSettings().defaultModel, { providerId: 'madar', modelId: 'pilot-lite' })
   const resolved = providers.resolveModel(providers.getSettings().defaultModel)
   assert.equal(resolved.provider.baseUrl, list[0].baseUrl)
-  assert.equal(resolved.model.id, 'nt-studio-madar')
+  assert.equal(resolved.model.id, 'pilot-lite')
 })
 
 test('الزرع مرة واحدة فقط: لا تكرار عند إعادة التشغيل ولا عودة بعد حذف المستخدم', () => {
@@ -57,7 +57,19 @@ test('الزرع مرة واحدة فقط: لا تكرار عند إعادة ا�
 
 test('نموذج مدار في الإعدادات الجاهزة مطابق للزرع الافتراضي', () => {
   const preset = PRESETS.find((p) => p.name === 'Madar')
-  assert.equal(preset.models[0].id, 'nt-studio-madar')
+  assert.equal(preset.models[0].id, 'pilot-lite')
   assert.equal(preset.models[0].vision, true)
-  assert.equal(preset.models[0].maxOutput, 20_000)
+  assert.deepEqual(preset.models.map((x) => [x.id, x.effort]), [['pilot-lite', 'medium'], ['pilot', 'high'], ['pilot-pro', 'xhigh']])
+  assert.equal(preset.models[0].maxOutput, 32_000)
+})
+
+test("ترقية مثبّت قديم: تُستبدل نماذج مدار بالمستويات الثلاثة والافتراضي يعود لنموذج صالح", () => {
+  tables.clear()
+  providers.saveProvider({ id: "madar", name: "Madar", baseUrl: providers.getProvider("madar")?.baseUrl ?? PRESETS.find((p) => p.name === "Madar").baseUrl, apiStyle: "openai", models: [{ id: "nt-studio-madar", tools: true, vision: true, contextWindow: 128000 }] })
+  assert.equal(providers.getSettings().defaultModel.modelId, "nt-studio-madar")
+  assert.equal(providers.ensureMadarProvider(), true)
+  const madar = providers.getProvider("madar")
+  assert.deepEqual(madar.models.map((x) => x.id), ["pilot-lite", "pilot", "pilot-pro"])
+  assert.deepEqual(madar.models.map((x) => x.effort), ["medium", "high", "xhigh"])
+  assert.equal(providers.getSettings().defaultModel.modelId, "pilot-lite")
 })

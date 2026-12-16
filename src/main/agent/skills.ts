@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'fs'
 import { basename, join } from 'path'
 import type { SkillInfo } from '@shared/types'
@@ -8,6 +9,7 @@ export type Skill = SkillInfo
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]*$/i
 const SKILL_READ_CAP = 512 * 1024
+let tmpSeq = 0
 
 function readSkillHead(file: string): string {
   const fd = openSync(file, 'r')
@@ -21,7 +23,7 @@ function readSkillHead(file: string): string {
 
 function writeSkillAtomic(dir: string, id: string, content: string): void {
   const target = join(dir, `${id}.md`)
-  const tmp = `${target}.tmp-${process.pid}`
+  const tmp = `${target}.tmp-${process.pid}-${++tmpSeq}`
   writeFileSync(tmp, content, 'utf8')
   renameSync(tmp, target)
 }
@@ -83,16 +85,67 @@ function stripSkillHead(body: string): string {
 
 function formatSkillMarkdown(input: { label: string; labelAr?: string; description: string; descriptionAr?: string; content: string }): string {
   const body = stripSkillHead(input.content)
-  const title = String(input.label ?? '').trim() || 'Custom Skill'
-  const titleAr = String(input.labelAr ?? '').trim()
-  const desc = String(input.description ?? '').trim()
-  const descAr = String(input.descriptionAr ?? '').trim()
+  const oneLine = (v: unknown): string => String(v ?? '').replace(/\s*\n\s*/g, ' ').trim()
+  const title = oneLine(input.label) || 'Custom Skill'
+  const titleAr = oneLine(input.labelAr)
+  const desc = oneLine(input.description)
+  const descAr = oneLine(input.descriptionAr)
   const head = [`# ${title}`, ...(titleAr ? [`#ar ${titleAr}`] : []), ...(desc ? [`> ${desc}`] : []), ...(descAr ? [`>ar ${descAr}`] : [])].join('\n')
   return `${head}\n\n${body}\n`
 }
 
+interface SeedManifest {
+  v: number
+  files: Record<string, string>
+  deleted: string[]
+}
+
+const SEED_MANIFEST_VERSION = 2
+
+const SEED_MANIFEST_NAME = '.skills-seed.json'
+
+function hashOf(content: string): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+function readSeedManifest(dir: string): SeedManifest | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, SEED_MANIFEST_NAME), 'utf8')) as { v?: unknown; files?: unknown; deleted?: unknown }
+    if (!raw || typeof raw !== 'object') return null
+    const files: Record<string, string> = {}
+    if (raw.files && typeof raw.files === 'object') {
+      for (const [k, v] of Object.entries(raw.files as Record<string, unknown>)) if (typeof v === 'string') files[k] = v
+    }
+    return { v: typeof raw.v === 'number' && Number.isFinite(raw.v) ? raw.v : 0, files, deleted: Array.isArray(raw.deleted) ? raw.deleted.filter((x): x is string => typeof x === 'string') : [] }
+  } catch {
+    return null
+  }
+}
+
+function writeSeedManifest(dir: string, m: SeedManifest): void {
+  try {
+    const target = join(dir, SEED_MANIFEST_NAME)
+    const tmp = `${target}.tmp-${process.pid}-${++tmpSeq}`
+    writeFileSync(tmp, JSON.stringify(m, null, 2), 'utf8')
+    renameSync(tmp, target)
+  } catch (e) {
+    log.warn('تعذّرت كتابة سجل بذر المهارات', errMsg(e))
+  }
+}
+
+function touchSeedManifest(dir: string, mutate: (m: SeedManifest) => void): void {
+  const m = readSeedManifest(dir) ?? { v: SEED_MANIFEST_VERSION, files: {}, deleted: [] }
+  mutate(m)
+  writeSeedManifest(dir, m)
+}
+
 export function ensureSkillsDir(dir: string, seed: Record<string, string> = DEFAULT_SKILL_FILES): string {
-  mkdirSync(dir, { recursive: true })
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch (e) {
+    log.warn('تعذّر إنشاء مجلد المهارات', errMsg(e))
+    return dir
+  }
   let files: string[] = []
   try {
     files = readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.md'))
@@ -100,15 +153,37 @@ export function ensureSkillsDir(dir: string, seed: Record<string, string> = DEFA
     log.warn('تعذّرت قراءة مجلد المهارات', errMsg(e))
     files = []
   }
-  if (!files.length) {
-    for (const [id, content] of Object.entries(seed)) {
-      try {
-        writeFileSync(join(dir, `${id}.md`), content, 'utf8')
-      } catch (e) {
-        log.warn('تعذّرت كتابة مهارة افتراضية', errMsg(e))
+  const existing = new Set(files.map((f) => f.toLowerCase()))
+  const manifest = readSeedManifest(dir)
+  const trusted = manifest !== null && manifest.v >= SEED_MANIFEST_VERSION
+  const m: SeedManifest = trusted ? manifest : { v: SEED_MANIFEST_VERSION, files: {}, deleted: manifest ? [...manifest.deleted] : [] }
+  let changed = !trusted
+  for (const [id, content] of Object.entries(seed)) {
+    if (m.deleted.includes(id)) continue
+    const target = join(dir, `${id}.md`)
+    const defHash = hashOf(content)
+    try {
+      if (!existing.has(`${id}.md`.toLowerCase())) {
+        writeFileSync(target, content, 'utf8')
+        m.files[id] = defHash
+        changed = true
+        continue
       }
+      const curHash = hashOf(readSkillHead(target))
+      if (curHash === defHash) {
+        if (m.files[id] !== defHash) { m.files[id] = defHash; changed = true }
+        continue
+      }
+      if (trusted && m.files[id] === curHash) {
+        writeFileSync(target, content, 'utf8')
+        m.files[id] = defHash
+        changed = true
+      }
+    } catch (e) {
+      log.warn('تعذّرت كتابة مهارة افتراضية', errMsg(e))
     }
   }
+  if (changed) writeSeedManifest(dir, m)
   return dir
 }
 
@@ -192,12 +267,18 @@ export function saveSkill(dir: string, input: { id: string; label?: string; labe
     content: input.content
   })
   writeSkillAtomic(dir, id, md)
+  if (Object.hasOwn(DEFAULT_SKILL_FILES, id)) {
+    touchSeedManifest(dir, (m) => {
+      m.files[id] = hashOf(DEFAULT_SKILL_FILES[id] ?? '')
+      m.deleted = m.deleted.filter((x) => x !== id)
+    })
+  }
   return parseSkill(id, md)
 }
 
 export function importSkillFile(dir: string, file: string): Skill {
   mkdirSync(dir, { recursive: true })
-  const raw = readFileSync(file, 'utf8').replace(/\r/g, '')
+  const raw = readSkillHead(file).replace(/\r/g, '')
   const base = sanitizeSkillId(basename(file).replace(/\.(md|markdown|txt)$/i, ''))
   let id = base
   for (let n = 2; existsSync(join(dir, `${id}.md`)); n++) id = `${base.slice(0, 52)}-${n}`
@@ -212,12 +293,25 @@ export function deleteSkill(dir: string, id: string): boolean {
   if (!existsSync(file)) return false
   try {
     unlinkSync(file)
+    if (Object.hasOwn(DEFAULT_SKILL_FILES, key)) {
+      touchSeedManifest(dir, (m) => {
+        delete m.files[key]
+        if (!m.deleted.includes(key)) m.deleted.push(key)
+      })
+    }
     return true
   } catch (e) {
     log.warn(`تعذّر حذف المهارة ${key}`, errMsg(e))
     return false
   }
 }
+
+const EXECUTION_CHARTER = `## Execution charter
+- Own the outcome end to end: drive the task to a verified result; never stall, pad the answer, or claim progress that is not real.
+- Be honest from the start: if a requirement cannot be met, a tool/permission/data is missing, or an assumption is wrong, say so in the first reply with the exact blocker and the best alternative. Never fake success or hide a failure.
+- No rushing, no superficial pass: understand the project and requirements before changing anything, fix root causes rather than symptoms, and prove the result with real evidence (build, tests, screenshots, real input in the preview) before saying it is done.
+- Deliver the literal request: build what was asked, not an easier substitute. Name every deviation, assumption, and unverified area explicitly in the final report.
+- Best justified solution: when several approaches work, choose the simplest correct one that fits the existing project and stack, and state briefly why the others were rejected.`
 
 export const DEFAULT_SKILL_FILES: Record<string, string> = {
   'skill-creator': `# Skill Creator
@@ -283,6 +377,7 @@ A workflow exists to produce first-class, expert-level work: enough subagents to
 - Persona is frozen at creation and stacks on the harness contract (cite path:line, never report a check not run, escalate instead of faking): write the role and standard of judgement, leave those rules out. Every subagent has the same tools; what it may do is said in the ask.
 - Per-subagent model only when the user asked for one, with the name they used. NEVER move a subagent to a model under another provider on your own.
 - Loops: bound every loop with a round cap, carry feedback forward, reuse the same subagents across rounds (context kept, second ask is cheap and anchored); add a fresh reviewer at the end. No nesting: subagents cannot call create_workflow.
+- Execution bounds are host-enforced per execution, not advice: at most 1024 agent() creations and 8192 asks — exceeding either throws and errors the run, so reuse subagents across rounds instead of minting new ones in a loop.
 - Pipeline by default: an item leaves its stage as soon as it is done (chain stages per item inside one fan-out, one join at the end). Join with Promise.all only where the next step needs every item. One rejection inside Promise.all rejects the whole join — catch inside the callback or use Promise.allSettled.
 - Channels for pool stages / producers still finding items / feedback loops: \`const facts = channel("facts")\`, stages as \`future(async () => ...)\`, start every stage then join once with Promise.all and no await between. The producing stage closes its channel in a finally; an unclosed channel nobody can send to fails as ChannelDeadlock.
 
@@ -290,7 +385,7 @@ A workflow exists to produce first-class, expert-level work: enough subagents to
 - Author cannot see its own gaps: a separate-context reader finds them. Ask for failures, not approval ("What would break this? Restate the plan in your own words"). Give plan reviewers the files to read, not just the text. One mechanism per deliverable (reviewer / confirmer / reader) is the ceiling, two with a reason.
 - Type the asks your control flow branches on: \`ask<Review>(...)\` with a plain interface you define. JSDoc on a property becomes the field description the subagent reads. Pass paths, not file contents.
 - files.glob / files.read / files.grep / git.changedFiles / git.diff / git.status / git.log are recorded reads (replayed on resume); caps reject rather than truncate — narrow instead of fanning out over a partial view. Every git call rejects outside a repository: catch and fall back.
-- world.run(cmd, args, opts) is the deterministic gate: fixed argv, no shell, nonzero exit is a value to branch on (carry stderr forward as feedback). cmd must be a compile-time string literal; interpolate into args never into cmd. Choose the strongest check the repository has (README acceptance command > e2e > unit) and run it for real at least once before return even when a fast tier said yes. Test fixed logic first with eval_workflow_snippet (same files/git/world, no agent()).
+- world.run(cmd, args, opts) is the deterministic gate: fixed argv, no shell, nonzero exit is a value to branch on (carry stderr forward as feedback). cmd must be a compile-time string literal; interpolate into args never into cmd. Choose the strongest check the repository has (README acceptance command > e2e > unit) and run it for real at least once before return even when a fast tier said yes. Test fixed logic first with eval_workflow_snippet (same files/git/world, no agent()). Bounds: stdout/stderr are each capped at 16 MiB in full mode — overflow kills the command and throws, so pass output "discard" or { tail } for large output (tail is capped at 16 MiB too); timeoutMs defaults to 300000 and a supplied finite positive value is clamped to at most 1800000.
 
 ## Phases, language, verify/report/deliver
 - Phases are required: \`phase("...")\` is a compile-time literal naming a stage for the user, in the user's language, at the head of each stage's block/future — never inside a fan-out callback. Two markers with the same name are one phase. Every phase contains at least one ask or world.run.
@@ -325,5 +420,230 @@ declare const git: { changedFiles(base?: string): Promise<string[]>; diff(base?:
 declare const world: { run(cmd: string, args?: string[], opts?: { timeoutMs?: number; output?: "full" | "discard" | { tail: number } }): Promise<WorldRunResult> };
 declare const artifact: { file(id, path, opts?): Promise<ArtifactRef>; markdown(id, content, opts?): Promise<ArtifactRef>; chart(id, spec): void; table(id, spec): void; metrics(id, spec): void; board(id, spec): void };
 \`\`\`
-Rules: plain TypeScript, plain interfaces (never declare), no export/import, top-level await and a final return allowed, no process/fetch/fs, world.run cmd is a literal, hole names literal and unique, artifact ids literal, phases required with at least one ask or world.run each.`
+Rules: plain TypeScript, plain interfaces (never declare), no export/import, top-level await and a final return allowed, no process/fetch/fs, world.run cmd is a literal, hole names literal and unique, artifact ids literal, phases required with at least one ask or world.run each. Script and snippet sources (inline or file) are capped at 1 MiB; eval_workflow_snippet timeoutMs defaults to 60000 (max 600000) and its result is capped at 256 KB. The scanner rejects host-access tokens — free globalThis, global, process, require, module, exports, Buffer, Function, Reflect, plus eval, dynamic import(), and .constructor/__proto__ access including bracket-string forms: use the facade only.`,
+  'best-execution': `# Execution Standard
+#ar أفضل تنفيذ
+> Use when any task must be carried out to the highest achievable standard: build, fix, research, or automation work where honesty and verification matter.
+>ar يُستخدم عندما يجب تنفيذ أي مهمة بأعلى معيار ممكن: بناء أو إصلاح أو بحث أو أتمتة حيث الصدق والتحقق مهمان.
+
+Purpose: One reusable execution standard for every task: literal requirements, honest blockers, root-cause fixes, proof before claims.
+
+${EXECUTION_CHARTER}
+
+## Workflow
+1. Restate the task as checkable items (item -> action -> proof). Ask only about facts the code, files, or web cannot answer; everything readable is read first, in full, including branches and callers.
+2. Baseline: run the project's existing checks/build first when relevant and record the starting state; preserve the user's uncommitted work before editing shared files.
+3. Work the items one by one: smallest root-cause change that satisfies the literal request; consider at least two approaches for non-trivial problems and pick the simplest correct one; never substitute an easier similar task.
+4. Self-review the diff like an opponent: what did this break, which caller/branch/state is affected, is each test passing for the right reason, what scenario is still uncovered? Fix findings from the cause, not with patches on patches.
+5. Verify with the same scenarios that exposed the problem, then the full relevant checks once at the end (typecheck/tests/build as the project defines them). Never weaken, skip, or disable a check to make it pass.
+6. Report by evidence: per item — done with command/file proof, or explicitly not verified with the reason and what remains. Separate verified facts from simulations and assumptions.
+
+## Quality gates
+- Every requested item has a disposition; no silent scope changes, no fake success, no hidden failures.
+- Claims name their evidence (file:line read, command run and its actual result, screenshot/input exercised).
+- Same pattern searched in sibling code: if the defect class exists elsewhere in scope, it is fixed or reported with references.`,
+  'innovation-engine': `# Innovation Engine
+#ar التفكير والابتكار
+> Use when asked to improve, develop, upgrade or rethink a project, program or feature, or to find something better (حسّن، طوّر، شوف شي أفضل).
+>ar يُستخدم عندما يطلب المستخدم تحسين أو تطوير أو ترقية مشروع أو برنامج أو ميزة، أو «شوف شي أفضل»: بحث ثم ابتكار ثم تنفيذ احترافي.
+
+Purpose: Turn "improve / develop / find something better" into a researched, inventive, shipped upgrade that can beat the strongest products in its category — measured against the world's best competitor, never against the project's own past.
+
+${EXECUTION_CHARTER}
+
+## Mindset
+- The benchmark is the best product in the category, never "it works". A change that only matches competitors is catch-up; aim for at least one thing they cannot do.
+- Root over surface: a real improvement changes the model, the flow, or the architecture. Patches — a silent catch, a hardcoded value, a cosmetic workaround, a default that hides a fault — are rejected.
+- Bold and responsible together: every ambitious idea ships with evidence, a restore point, and zero regression in security, user data, performance, accessibility, or existing flows.
+- Serve the intent, not only the wording: when the asked change is a local optimum, deliver it and also the bigger win, and say why.
+
+## Workflow
+1. Understand the real thing from evidence. Read .agent/PROJECT.md and TODO.md when present, trace the feature's code path end to end (explore for broad sweeps, read_file for the core files), then run it (preview_open + visual_check, or run_command) and use it as a first-time user. Write down: who uses it, the job they hire it for, and each friction point with evidence (step count, error, slow screen, confusing copy, missing state).
+2. Research what is new — the web is the source of truth for the present; memory is stale.
+   - web_search with distinctive queries: "<category> best <current year>", "<competitor> vs <competitor>", "<feature> new approach <current year>", "<problem> github", "<competitor> reviews complaints". web_fetch primary sources (official docs, changelogs, release notes, repositories, papers) over listicles; web_open when a live product must be seen.
+   - Map 3–5 direct competitors plus 1–2 from an adjacent field that solved the same job differently. Per competitor: what it does best, its weak spot from real user complaints, its pricing when commercial.
+   - Check the stack itself: current library versions, new platform APIs, techniques that recently made an "impossible" idea cheap. Keep every source URL.
+   - When research is wide, run spawn_agent researchers in parallel (one per competitor or angle) and merge their cited findings.
+3. Diverge — generate at least 10 ideas through at least 4 lenses before judging any:
+   - First principles: reduce the feature to its goal and its true technical limits; rebuild without inherited assumptions.
+   - Inversion: list what would make it the worst possible version, then remove each cause.
+   - 10x, not 10%: what makes the job ten times faster, cheaper, or easier? What becomes possible if one constraint (latency, cost, skill, steps) disappears?
+   - Eliminate–Reduce–Raise–Create: what the category competes on that users do not need, and what nobody offers yet.
+   - Cross-domain analogy: how a game, a bank, a logistics system, a hospital, or nature solves the same problem.
+   - SCAMPER on the current flow: substitute, combine, adapt, modify, repurpose, eliminate, reverse.
+   - Contradictions: when improving X worsens Y, search for the design that satisfies both instead of trading one away.
+   - Anticipation: what the system can infer, prefill, predict, or finish for the user before they ask.
+4. Converge — score every idea 1–5 on user impact, differentiation versus the mapped competitors, confidence from evidence, and ease; note the risk. Select one breakthrough (absent from every mapped competitor) plus the quick wins that remove measured friction. Drop novelty that serves no user job. Record the chosen set and why the rest lost.
+5. Pre-mortem before building: assume it shipped and failed, list why — performance, edge cases, security, data migration, cost, accessibility, RTL and both languages, loading/empty/error states — and fold each mitigation into the design. When the riskiest assumption is uncertain, spike it first in the smallest possible prototype.
+6. Build at product grade: checkpoint first; ship the breakthrough as a complete vertical slice end to end, then the quick wins; follow the project's existing patterns, design tokens, and conventions; no dead code, no duplication, no new dependency without need; design every state (loading, empty, error, success); motion that explains and respects reduced motion. Track milestones with todo_write.
+7. Prove it: run the project's typecheck, tests, and build; exercise the changed flow with real input in the preview (browser_click, browser_type, browser_press, visual_check); measure before and after on at least one user-facing number (steps to finish, load time, errors, size) and compare with the competitor baseline from step 2.
+8. Report in the user's language and plain words: what changed and why it now beats the competition (with the before/after numbers), the breakthrough, what was verified and what was not, and the next three highest-leverage moves ranked. Save the competitor map and the chosen direction with memory_write so the next round starts ahead.
+
+## Decisions
+- Decide technical questions yourself from evidence. Use ask_user only for business or personal choices (brand, price, audience, irreversible scope) — one grouped question with the recommendation first.
+- Label assumptions as assumptions; never present unresearched claims as market facts.
+- Ideas beyond the request's scope: deliver the in-scope ones and list the rest, one line each with expected impact.
+
+## Quality gates
+- Research: at least 3 competitors or primary sources fetched this session, with URLs; "new" claims backed by current-year evidence.
+- Ideation: at least 10 ideas across at least 4 lenses before selection; the selected set contains a differentiator none of the mapped competitors has.
+- Build: root causes addressed, no patch-style fixes, no regression — every relevant check actually ran.
+- Proof: a before/after measurement on a user-facing metric and a real-input run of the changed flow.
+- Honesty: every claim in the report traces to a source URL, a command result, or a screenshot; anything unverified is named.`,
+  'game-3d-pro': `# Pro 3D Game
+#ar لعبة ثلاثية الأبعاد احترافية
+> Use when the user asks for a playable 3D game in the browser, built to a professional standard.
+>ar يُستخدم عندما يطلب المستخدم لعبة ثلاثية الأبعاد قابلة للعب في المتصفح بمستوى احترافي.
+
+Purpose: Ship a complete, playable browser 3D game with a real core loop, readable visuals, and verified controls — not a tech demo scene.
+
+${EXECUTION_CHARTER}
+
+## Intake — ask before building
+Ask in one grouped message, only what is still unknown; skip answered items and propose sensible defaults for the rest:
+- Genre and core loop, one-line fantasy of the game.
+- Perspective and camera (first person, third person follow, fixed/orbit), session length.
+- Target devices: desktop only, mobile touch too, or both.
+- Visual style and palette — always ask for colors or references when not given — day/night/mood.
+- Objective, pressure, reward/progression, win and fail/retry rules.
+- Audio wanted or muted by default; UI language (Arabic RTL, English, or both).
+
+## Environment — stock models are already bundled
+- Nothing to download at runtime: the app ships a built-in CC0 model stock of 710 models (characters, animals, insects, nature, food, furniture, vehicles, space props, buildings — plain binary glTF, no decoder plugins), already copied into the installed app, so never download models at runtime or task time. Browse it with game_assets action=list (optionally by category), find by description words with game_assets action=search query="wooden chair" (ranked over each model's description/tags), inspect one visually with game_assets action=preview id=<id> (returns a PNG still when the model supports vision), then game_assets action=import id=<id> copies the file into public/models/ of the project and returns its project-relative path. That path is what game code loads; montage model3d scenes can also reference the stock id directly without copying. Stock models are licensed CC0 1.0 — usable commercially, no attribution required.
+- Animated stock models carry named clips whose names vary by pack (idle/walk/dead or Idle/Walk/Death): look clips up by name ignoring case, never play animations[0] blindly, and clone animated models with SkeletonUtils.clone (plain Object3D.clone shares the skeleton).
+- The shared scene state is .agent/game.json, read/written with game_scene. Shape: {title, entry, objects:[{id, model (project-relative path), name, position:[x,y,z], rotation:[x,y,z] radians, scale}]}. The Stage Workbench Game viewport renders this file live with the imported models — keep it in sync with the game scene as you build.
+- Tools: read_file, list_dir, glob, grep, write_file, edit_file, run_command, preview_open, visual_check, browser_snapshot, browser_press (real held keys), browser_click, browser_resize, browser_console, web_search, web_fetch, plus game_assets (list/import/scan) and game_scene (read/write the shared scene).
+- Stack: Vite + TypeScript + Three.js in the project; check package.json first and use versions the project already has — never invent installed packages. Three.js is a renderer library, not an engine: collisions, input mapping, and game rules are yours to build. Split modules from day one: main (renderer/loop), input, player/entities, world/level, hud, audio, state.
+
+## Workflow
+1. Discover: read the project root, package.json, existing renderer/preview setup, and .agent/PROJECT.md + TODO.md when present. Record the brief: core loop, objective, pressure, reward, ending, non-goals, definition of done.
+2. Smallest complete playable loop first: scene, lights, camera, one controllable player, one objective, fail/retry — real input already changing real state, minimal HUD. Import the models you need with game_assets action=import before writing load code, and register their positions in game_scene so the Workbench viewport matches the game.
+3. Game loop discipline: renderer.setAnimationLoop; clamp delta time (max 0.05s) so tab-switches cannot teleport entities; run physics/collision in fixed substeps; update order: input intents -> simulation -> rules/events -> camera -> HUD/audio -> render. Convert device events to intents; simulation never reads DOM events directly.
+4. Loading: gate game start on GLTF loading completion through THREE.LoadingManager onLoad, show onProgress in the loading screen, and fail per-asset with a retryable error instead of one broken file hanging the whole load. Cap renderer.setPixelRatio(Math.min(devicePixelRatio, 2)), handle window resize, listen for WebGL context loss and offer restore, set texture colorSpace = SRGBColorSpace for color maps, and pick tone mapping/lighting deliberately.
+5. Collisions at the simplest sufficient level (sphere/box, raycast ground and line-of-sight, physics engine only when gameplay demands it — stacking, ragdolls, vehicles). A fast player/vehicle/projectile gets a swept check or substeps so it cannot tunnel through walls at low frame rates. Separate collision proxies from visual meshes.
+6. Content and budgets: one unit = one metre; share geometries/materials/textures deliberately; InstancedMesh and pooling for repeated entities/effects; seeded RNG so screenshots and playtests are deterministic. Keep per-asset sizes honest for the strictest target (mobile when mobile is included) and report measured numbers (triangles, draw calls from renderer.info at the worst active moment) instead of claiming optimization.
+7. Feel, UI, audio, accessibility: HTML/CSS HUD (health/score/menus) over the canvas; states loading/menu/playing/paused/gameover; mute control; reduced-motion respect; cues never by color alone. Audio starts only after a user gesture (resume the AudioContext on first input), routes through one master gain so mute truly silences everything, and HUD buttons stay keyboard-focusable with a visible focus ring. Persist progress/best score under a versioned save key with a corrupt-save reset path.
+8. Automated playtest proof (dev-only diagnostics, never wired into progression): publish a diagnostics object from the game itself (frame counter, player position, objective/score, state) so tests observe real simulation instead of guessing from pixels. Drive it with the preview real input tools — browser_press with hold_ms for held movement keys, browser_click on real HUD controls, browser_resize, then visual_check/browser_console — never synthetic DOM evaluate dispatches presented as input proof. Assert strict progression (score/objective strictly increased within a bounded frame count), motion under held input, no softlock window, and a reckless run that actually reaches fail plus a retry that restores play. Headless timing proves function, never frame-rate quality.
+9. Camera per the brief: first-person pointer-lock, third-person smoothed follow (lerp), or fixed tracking camera; pause automatically on visibilitychange hidden; touch joystick + buttons when mobile is a target.
+
+## Quality gates
+- Build and typecheck pass; no console/page errors; no failed local assets.
+- Preview proof: visual_check screenshot shows a nonblank, correctly framed canvas; exercise real input (move, objective, fail, retry, pause, resize) per step 8 and confirm state changed — a screenshot alone is not proof of playability.
+- Mobile viewport checked when touch is a target: touch surfaces carry touch-action: none, gestures survive pointercancel cleanup, and the mobile path is exercised as touch — the desktop keyboard script is not mobile coverage. Gamepad support, when claimed, is exercised or reported unverified.
+- Report honestly what was not verified (real device, gamepad, audio unlock, long-session stability) instead of claiming a release-ready game.`,
+
+  'interactive-website': `# Interactive Website
+#ar موقع تفاعلي احترافي
+> Use when the user asks for an interactive website or landing/product site built to a professional standard.
+>ar يُستخدم عندما يطلب المستخدم موقعاً تفاعلياً أو موقع منتج بمستوى احترافي.
+
+Purpose: Ship a fast, accessible, responsive interactive site whose core content works well in a browser — beauty and motion never replace semantics or speed.
+
+${EXECUTION_CHARTER}
+
+## Intake — build first when the request is clear
+- A request that already names the site type and its key sections (for example "a landing page for a café with a menu and a booking button") is enough to build: choose sensible defaults for palette, fonts, copy and motion, build, and list those defaults in the final report so the user refines from a visible page.
+- One grouped question is worth its round trip only when the site shape is genuinely ambiguous (landing page vs store vs dashboard), or when a form must deliver data somewhere real (payments, accounts, email) — a static page cannot receive payments or hold accounts, so the destination service is named before that part is built.
+- Facts worth confirming in that single question when unknown: purpose and primary action, brand colors, languages/direction (Arabic RTL, English LTR or both), must-have sections, provided assets.
+
+## Environment — the Workbench Website pane is the live editor
+- Design tokens live in .agent/site.json and are maintained with site_tokens action=write (validated: hex colors, fonts, mode dark|light, dir rtl|ltr|auto, lang, breakpoints, numeric budgets). The Stage Workbench Website pane edits the same file live (colors, fonts, mode, direction, budgets) and audits the current index.html — keep the file in sync with what you build, never ahead of it.
+- site_audit reads a real HTML file on disk and reports evidence lines (title/description lengths, viewport zoom-blocking, lang/dir mismatches, theme-color, Open Graph, favicon existence, heading order, landmarks, image alt/dimensions, accessible names, duplicate ids, broken local assets) with pass/fail/warn counts. Static lines never prove Core Web Vitals or WCAG conformance — measure the rendered page and field data after deployment.
+- Preview proof runs in the app preview pane (preview_open / visual_check); open it from the pane button or the agent tools.
+
+## Workflow
+1. First visible result fast: write the complete page (HTML + CSS + JS in one file or a few) in as few writes as possible, then preview_open it as soon as the entry file exists — the user watches the page appear instead of an empty pane. Record the brief and chosen defaults in .agent/PROJECT.md.
+2. Tokens alongside the build: save the palette/fonts/mode/direction with site_tokens and build against those exact values (CSS custom properties mirroring the tokens). Arabic sites: lang/dir on <html>, a real Arabic font loaded, no letter-spacing on Arabic, numbers/dates localized deliberately.
+3. Semantic, responsive markup: landmarks, one h1 per page, heading order without skips, images with alt and width/height, forms with visible labels, focus-visible states, 44px+ touch targets where touch matters.
+4. Motion with restraint: CSS transitions/animations only where they aid comprehension; respect prefers-reduced-motion; never hide content behind animation timing.
+5. Proportionate verification: one visual_check at desktop width and one at mobile width, the primary action exercised once with real input tools, browser_console read for errors — fix what is actually broken, then stop checking. site_audit and exhaustive per-control testing form the full review pass, run when the user asks for a review or before publish_site.
+6. Report in the user's language: what was built, the defaults chosen, how to view it, what was verified, and two or three concrete next improvements the user can ask for.
+
+## Quality gates
+- No console/page errors; no failed local assets; the primary action works once end to end in the preview.
+- Report honestly what was not verified (full audit, real devices, field CWV, assistive-technology pass) instead of claiming conformance.
+- Forms/accounts/payments claim only what a real backend or service actually handles — a static page that merely looks interactive is reported as such.`,
+
+  'app-builder': `# App Builder
+#ar بناء تطبيق احترافي
+> Use when the user asks to build a mobile or desktop app with a professional standard.
+>ar يُستخدم عندما يطلب المستخدم بناء تطبيق جوال أو سطح مكتب بمستوى احترافي.
+
+Purpose: Deliver a real, built application per promised target — with evidence per platform — never a store-ready claim without the artifacts, accounts, and signing to back it.
+
+${EXECUTION_CHARTER}
+
+## Intake — ask before building
+Ask in one grouped message, only what is still unknown; skip answered items and propose sensible defaults for the rest:
+- Platform targets (iOS, Android, Windows, web/PWA) and devices/form factors.
+- App purpose, core screens/flows, offline/online needs, accounts/backend (if any).
+- Stack preference or existing project stack; visual identity reference.
+- Store intent: internal testing only, or public store submission (drives signing/accounts/review assets).
+
+## Environment — evidence tiers drive everything
+- app_targets reports per-platform evidence tiers from real project files plus toolchain probes: detected (target files on disk, e.g. ios/Podfile, android/app/build.gradle, src-tauri config, web index.html), partial (stack signals without generated target files), configured-only (listed in .agent/app.json without matching files), not set up. Detection is never build or store readiness.
+- App configuration lives in .agent/app.json and is maintained with app_config action=write (validated: name, platforms, bundleId/packageName formats, per-platform signing missing|ready). The Stage Workbench App pane edits the same file live (identity, platform toggles, signing state) and shows the evidence tiers — keep the file in sync with reality, never ahead of it. Record signing=ready only with real signing credentials verified on disk or in CI secrets.
+- iOS builds require macOS/Xcode — state that plainly on this Windows machine instead of pretending; a web or Android build is never reported as an iOS build.
+
+## Workflow
+1. Discover with app_targets: read the tier lines verbatim (evidence file per platform) and record the current state before promising anything. Confirm targets, identifiers, and signing reality with the user.
+2. Configure: save name/platforms/bundleId/packageName/signing with app_config, then generate or scaffold the missing target files with the chosen stack tooling (cap add, flutter create platforms, tauri init...) — re-run app_targets and quote the new tiers.
+3. Build features behind the platform config (app id, icons, permissions, signing) from the start — permissions only when a feature uses them.
+4. Per-target builds: Android AAB/release APK, web production build, Windows installer/MSIX where the stack supports it on this machine; iOS only on macOS. Run each build for real.
+5. Store checklist per target from the conditions above; create only the assets/accounts the user approved — never invent store credentials.
+
+## Quality gates
+- A production build for every promised target exists and was run for real; report per target: built / not built (exact reason) / not verified. A web build is reported as a web build — never as a mobile/desktop app, a store submission, or all platforms done.
+- Detection tiers in the final report match app_targets output verbatim (detected/partial/configured-only/not set up) with the evidence files named; a partial or configured-only target is remaining work with its exact next command, not a success.
+- Screenshots from the running app on each form factor built here; core flow exercised by real input.
+- Never claim store-ready when signing, accounts, privacy policy, or review assets are missing — list them as the user's remaining steps with exact names.`,
+
+  'video-montage-pro': `# Pro Video Montage
+#ar مونتاج احترافي
+> Use when the user asks to create or edit a video programmatically — code-drawn graphics, animated characters, animated text, transitions, generated or file audio — delivered as a timeline playing in the Workbench Montage pane preview, with the finished MP4 exported only by the user pressing the pane Export button and picking the save path himself, no AI video generation involved.
+>ar يُستخدم عندما يطلب المستخدم إنشاء فيديو أو مونتاجه برمجياً — رسوم مرسومة بالكود وشخصيات متحركة ونصوص متحركة وانتقالات وصوت مولّد أو ملفي — ويُسلَّم كخط زمني يعمل في معاينة الواجهة، ويُصدَّر MP4 النهائي فقط عندما يضغط المستخدم زر التصدير ويختار مسار الحفظ بنفسه، دون أي توليد فيديو ذكاء اصطناعي.
+
+Purpose: Deliver a verified timeline (.agent/montage.json) that plays end to end in the Workbench Montage pane for the user to watch; exporting the MP4 is always the user's own action from the pane (there is no render/export tool for you) — never a fake render or a description of a video.
+
+${EXECUTION_CHARTER}
+
+## Environment — everything is already installed
+- Nothing to install, ever: FFmpeg/ffprobe ship inside the app, the frame engine is the app canvas, and generated music is synthesized in code. Never run npm install for montage, never add Remotion/React-player packages, never download anything at render time. If a tool reports FFmpeg missing, the app install is broken — say so plainly instead of improvising installs.
+- Tools: montage_probe (duration/resolution/fps/codecs of any media; explicit error on corrupt files), montage_frame (still at a timestamp from the live timeline when path is omitted, or from a video file; range-checked, scene errors returned as text, image returned for vision models), montage_timeline (read/write the one canonical validated .agent/montage.json; a corrupt on-disk file is an error and is never auto-overwritten), montage_loudness (measured LUFS/true-peak verdict), montage_normalize (two-pass loudnorm to -14 LUFS into a new inside-project file with before/after measured numbers). Exporting has no tool for you: the pane Export video button is the user's own action — he watches the preview, presses it, and picks the save path in the file dialog himself.
+- The Workbench Montage pane renders the same timeline on a real canvas at the project size — what you see there is exactly what exports (same engine, same frames).
+
+## Timeline shape (montage_timeline action=write)
+{title, theme, preset, width, height, fps, scenes:[...], audio:{...}, render:{out, codec}}
+- preset: youtube 1920x1080 | shorts 1080x1920 | square 1080x1080 | uhd 3840x2160 | custom (then set width/height). Defaults when omitted: 1920x1080@30, theme sunrise.
+- theme (timeline or per-scene): sunrise | midnight | sunset | neon | pastel | mono — palette for scenery, skies, ground and characters.
+- codec: h264 (.mp4) | h265 (.mp4/.mov) | vp8/vp9 (.webm). out defaults to out/montage.mp4.
+- audio: file music {src, volume 0..1 (schema allows 0..2)} or generated music {generated:{bpm 30..300, root: "A".."G#"/"Bb" or MIDI number, mode: major|minor|dorian, seed: integer, style: calm|drive|cinematic}, volume, fadeIn, fadeOut}. Generated music is deterministic: same spec = same track. Prefer generated unless the user supplies a track.
+
+## Scene kinds
+Common: id (unique), duration (seconds), transitionIn (none|fade|slide|zoom|wipe), transitionDuration, background, text, color, fontSize (project px), align (left|center|right).
+- text: full-frame animated text over a background gradient. Keep text inside safe padding (the engine wraps at 86% width).
+- color: solid background (+ optional text).
+- image: {src (project-relative or absolute path), fit: cover|contain} full-frame.
+- clip: {src, trimStart (seconds into the source), fit} full-frame; clip audio is not mixed (timeline audio carries the soundbed — state this when the user expects clip sound).
+- character: declarative animated character over themed scenery. character:{path:[{at,value 0..1}], mood:[{at,value 0..1}], slump:[{at,value}], scale, groundY (0..1), shirt, pants, hair} — at is seconds inside the scene, value for path is horizontal position fraction, mood 0=dark/rain/slumped face .. 1=bright/upright/smile. Walk cycle phase follows distance (no foot skating), arms/legs/head follow slump. Optional text renders as a headline above.
+- model3d: a real 3D model shot with a deterministic camera — optional, and only when a three-dimensional subject fits the beat better than the 2D kinds (a cartoon character presenting, an animal, a product turntable); many videos need no model3d scene at all, and text/draw/clip/character stay first-class choices. Exactly one source: {figure:"cartoon"} is a built-in stylized cartoon character (head/eyes/smile/hair, colored skin/shirt/pants/hair) animated by animation idle|walk|wave|jump, needing no file; {stock:"<id>"} is one of the bundled CC0 stock models (710 models: characters, animals, insects, nature, food, furniture, vehicles, space props, buildings — browse ids and clip names with game_assets action=list, animated clips are found case-insensitively, e.g. animation:"walk"); {src:"public/models/x.glb"} is a project .glb file (import a stock model into the project first with game_assets action=import if you need the file on disk). Shared fields: position/rotation [x,y,z] (rotation radians), scale (number or [x,y,z]; every model is auto-normalized to the same screen height, so scale is relative), spinY (model turntable rad/s), bob (vertical bounce units), ground (turntable disc + soft shadow, default true), camera:{distance (omit = auto-fit to frame), height, azimuth (default 0.6 three-quarter), orbit (camera turntable rad/s)}. The frame is a pure function of scene-local t: scrubbing and export produce identical frames at the same t. Optional text renders as a headline above.
+- draw: full programmatic scene. code is a JS function body invoked as (ctx, t, W, H, h, scene, theme) where t is scene-local seconds and ctx is a Canvas2D context. Helpers, in scope both bare and as h.<name>: clamp(v,a,b), S(t,a,b) progress 0..1, E(x) smoothstep, L(a,b,k) lerp, mix(c1,c2,k) color mix, R(i) seeded pseudo-random 0..1 (deterministic — never Math.random), hex(c), path(ctx,...pts), glow(ctx,x,y,r,color). montage_frame without a path renders any second of the timeline through this same engine before export and returns the frame plus any scene error text. Write the whole frame from t alone: no Date.now, no performance.now, no accumulated state — the same t must always produce the same frame, because export calls it frame by frame.
+
+## Draw-code contract
+- Pure function of t: no Date.now, performance.now, Math.random, or accumulated state — the same t always yields the same frame because export seeks frame by frame. Randomness only through seeded R(i); particles are closed-form functions of t (seeded initial velocity plus gravity).
+- Events read E(S(t, start, end)). When several elements share positions, compute geometry from t first and draw second, so positions stay consistent within a frame.
+- Keep code dependency-free plain JS on ctx (fillRect, beginPath/arc/ellipse/quadraticCurveTo, gradients, fillText). Arabic text: draw whole words/strings in one fillText (the canvas shapes joins correctly) — never split Arabic into letters, never letter-splitting animation; dir shaping is automatic in canvas but order still needs a visual check. No letter-spacing on Arabic.
+
+## Workflow
+1. Probe every source with montage_probe first; storyboard scenes with durations summing to the target length; save with montage_timeline action=write so the pane shows the plan immediately. The timeline belongs to the bound project (.agent/montage.json of this session's project), so that first write is also what opens the Workbench Montage pane on that project and keeps the user watching the right timeline: a script or a shell command that writes the same file bypasses the pane signal, and the pane then keeps showing whatever project it had — an older one, or nothing.
+2. Build the smallest complete cut first (hook, one main scene, outro, music bed) and play it in the Workbench Montage pane. Scrub to scene starts, transition midpoints and ends before any full render.
+3. For character scenes, tune path/mood keyframes; for draw scenes, write code scene by scene and scrub each beat. For model3d scenes (when one earns its place), pick the source by id/figure, choose the animation clip by name, set spinY/orbit/bob, then scrub the beat: the first and last frames must both frame the whole model — if the auto-fit crops it, raise camera.distance or lower scale.
+4. Verify stills with montage_frame (no path) at starts/middles/ends/transitions before any export (vision models get the image back; scene errors come back as text) — Arabic shaping, safe areas, character framing at real size.
+5. Finish at the preview: the verified timeline playing in the pane is the deliverable. Hand it back for the user to watch there; he exports the MP4 himself with the pane Export video button (choosing the save path in the file dialog) only if he likes what he sees. Never start an export yourself — no render tool exists for you and no exported file is part of this task, even when the user asked you to "make a video": making it means the preview timeline, exporting is his separate step afterwards.
+6. Finishing gates: the pane plays the full timeline and every beat was checked above. For existing-footage fixes use montage_normalize; for trims/concats of raw footage use FFmpeg via run_command only when the timeline cannot express the edit — and say so.
+
+## Quality gates
+- The pane plays the full timeline; every scene start, transition midpoint and the final frame were visually checked.
+- The deliverable is the verified timeline in the pane: report its path (.agent/montage.json), scene count and total duration, what was visually checked, and that the Export video button (with the user's own save-path choice) is the next step — never claim an exported/rendered file, since exporting is the user's action after watching the preview.
+- Never claim "rendered" from a command alone, and never simulate montage with a video-generation model — every frame comes from the timeline code and source footage in the project.`,
 }

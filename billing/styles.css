@@ -57,6 +57,7 @@
   --l-brass: #2b2b2e;
   --ok: #8fce9e;
   --bad: #eda3a3;
+  --warn: #e6c88f;
   --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
   --s1: .5rem;
   --s2: .75rem;
@@ -94,7 +95,7 @@ a, button, summary { -webkit-tap-highlight-color: transparent; }
 
 /* ── Header ─────────────────────────────────────────────── */
 .bar {
-  display: flex; gap: var(--s4); align-items: center; min-height: 4rem;
+  display: flex; gap: var(--s4); align-items: center; min-height: 4rem; padding-inline: var(--s4);
   border-block-end: 1px solid var(--line-soft);
   position: sticky; top: 0; z-index: 50;
   background: color-mix(in srgb, var(--bg) 84%, transparent);
@@ -151,6 +152,8 @@ h3 { font-size: 1.05rem; line-height: 1.55; }
 .status { color: var(--mute); margin-block: var(--s3); }
 .status[data-state="sent"], .status[data-state="signedIn"], .status[data-state="alreadySignedIn"], .status[data-state="desktopReady"] { color: var(--ok); }
 .status[data-state="failed"], .status[data-state="planError"] { color: var(--bad); }
+.status[data-state="warn"], .status[data-state="rateLimited"], .status[data-state="invalidEmail"], .status[data-state="sameBrowser"] { color: var(--warn); }
+.fine { color: var(--faint); font-size: .85rem; line-height: 1.75; }
 .site-actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .button {
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
@@ -297,7 +300,6 @@ h3 { font-size: 1.05rem; line-height: 1.55; }
 }
 .footer a { transition: color var(--ease); }
 .footer a:hover { color: var(--ink); }
-.sticky-cta { display: none; }
 
 /* ── Plans ──────────────────────────────────────────────── */
 .plans { scroll-margin-block-start: var(--s4); }
@@ -439,6 +441,67 @@ h3 { font-size: 1.05rem; line-height: 1.55; }
 .email-form input:focus { border-color: var(--brass); box-shadow: 0 0 0 3px rgba(214, 214, 214, .18); outline: none; }
 .auth-card .status { text-align: center; margin-block: 0; }
 .auth-card .site-actions { justify-content: center; }
+.auth-fine { display: flex; align-items: center; justify-content: center; gap: .45rem; text-align: start; margin-block-start: calc(-1 * var(--s1)); }
+.auth-fine svg { flex: 0 0 auto; color: var(--mute); }
+
+/* ── Account ────────────────────────────────────────────── */
+.account-card { width: min(30rem, 100%); }
+.account-identity {
+  display: flex; align-items: center; gap: var(--s3); padding: var(--s3);
+  border: 1px solid var(--line-soft); border-radius: var(--r); background: var(--bg-deep);
+}
+.account-avatar {
+  display: grid; place-items: center; flex: 0 0 auto; inline-size: 2.7rem; block-size: 2.7rem;
+  border-radius: 50%; border: 1px solid var(--line); background: var(--raised);
+  font-weight: 700; text-transform: uppercase;
+}
+.account-who { display: grid; gap: .1rem; flex: 1; min-inline-size: 0; }
+.account-email { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.account-state { color: var(--mute); font-size: .86rem; }
+.account-identity .button { min-block-size: 2.3rem; padding-inline: var(--s2); font-size: .88rem; }
+.account-wallet { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.account-figure {
+  display: grid; gap: .15rem; padding: var(--s3);
+  border: 1px solid var(--line-soft); border-radius: var(--r); background: var(--raised);
+}
+.account-label { color: var(--faint); font-size: .8rem; }
+.account-amount { font-family: var(--mono); font-size: 1.9rem; line-height: 1.2; text-align: start; }
+.account-amount.small { font-size: 1.15rem; color: var(--mute); }
+.account-meta { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.account-meta > div { display: grid; gap: .15rem; min-inline-size: 0; }
+.account-meta > div > span:last-child { font-weight: 600; overflow-wrap: anywhere; }
+.account-sub { font-size: .98rem; }
+.ledger { list-style: none; margin: 0; padding: 0; display: grid; border-block-start: 1px solid var(--line-soft); }
+.ledger li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: var(--s2);
+  padding-block: .55rem; border-block-end: 1px solid var(--line-soft); font-size: .9rem;
+}
+.ledger .amount { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-family: var(--mono); font-weight: 600; text-align: end; }
+.ledger .amount.credit { color: var(--ok); }
+.ledger .amount.debit { color: var(--mute); }
+.ledger time { grid-column: 1; color: var(--faint); font-size: .78rem; }
+.ledger li.empty { display: block; color: var(--faint); }
+.danger {
+  padding: var(--s3); border: 1px solid var(--line-soft); border-radius: var(--r); background: var(--bg-deep);
+}
+.danger summary { cursor: pointer; color: var(--mute); font-weight: 600; }
+.danger[open] summary { color: var(--bad); margin-block-end: var(--s2); }
+.danger > p { margin-block-end: var(--s2); }
+.danger label { display: block; margin-block-end: var(--s1); font-weight: 600; font-size: .9rem; }
+.danger input {
+  inline-size: 100%; min-block-size: 2.9rem; padding-inline: var(--s2);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  color: var(--ink); background: var(--surface); font: inherit; font-family: var(--mono); letter-spacing: .12em;
+  transition: border-color var(--ease), box-shadow var(--ease);
+}
+.danger input:focus { border-color: var(--brass); box-shadow: 0 0 0 3px rgba(214, 214, 214, .18); outline: none; }
+.danger .button { margin-block-start: var(--s2); inline-size: 100%; }
+.danger-button { background: transparent; border-color: rgba(237, 163, 163, .5); color: var(--bad); }
+.danger-button:not(:disabled):hover { background: rgba(237, 163, 163, .08); border-color: var(--bad); }
+.danger-button:disabled { background: transparent; border-color: var(--line-soft); color: var(--faint); }
+@media (max-width: 30rem) {
+  .account-wallet, .account-meta { grid-template-columns: 1fr; }
+}
 
 /* ── Reveal ─────────────────────────────────────────────── */
 .js .reveal { opacity: 0; transform: translateY(22px); transition: opacity .65s ease, transform .65s cubic-bezier(.2, .7, .3, 1); transition-delay: var(--reveal-delay, 0ms); }
@@ -450,6 +513,7 @@ h3 { font-size: 1.05rem; line-height: 1.55; }
 }
 @media (max-width: 760px) {
   .wrap { width: min(var(--max), calc(100% - 2 * var(--s3))); }
+  .bar { padding-inline: var(--s3); }
   .hero, .questions, .welcome-panel, .feature-grid { grid-template-columns: 1fr; }
   .hero { padding-block: var(--s5); }
   .home-hero { min-block-size: 0; }
@@ -457,17 +521,10 @@ h3 { font-size: 1.05rem; line-height: 1.55; }
   .plan-desc { min-block-size: 0; }
   .welcome-panel > img { height: 13rem; }
   .questions { padding-block: var(--s6); }
-  body { padding-block-end: 4.75rem; }
-  .sticky-cta {
-    display: flex; position: fixed; z-index: 40;
-    inset-inline: 1rem; inset-block-end: calc(.75rem + env(safe-area-inset-bottom));
-    box-shadow: 0 1rem 2.5rem rgba(0, 0, 0, .5);
-  }
 }
 @media (max-width: 430px) {
-  .bar { gap: var(--s2); justify-content: space-between; }
-  nav { display: none; }
-  .bar .nav-account { margin-inline-start: auto; }
+  .bar { gap: var(--s2); justify-content: space-between; padding-inline: var(--s2); }
+
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::after, *::before { transition: none !important; animation: none !important; }
@@ -476,4 +533,29 @@ h3 { font-size: 1.05rem; line-height: 1.55; }
 html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+}
+
+@media (max-width: 900px) {
+  .bar { flex-wrap: wrap; gap: var(--s2); padding-block: var(--s2); }
+  .bar .brand { margin-inline-end: auto; }
+  .bar nav {
+    display: flex; order: 1; width: 100%; justify-content: space-evenly;
+    gap: var(--s1); flex-wrap: wrap; font-size: .84rem;
+  }
+  html { scroll-padding-block-start: 8rem; }
+}
+.home-hero, .auth-card, .agent-window {
+  background-image: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--brass) 10%, transparent), transparent 68%);
+}
+.auth-card, .agent-window { box-shadow: inset 0 1px var(--hair), 0 1rem 3rem var(--bg-deep); }
+:focus-visible { outline: 2px solid currentColor; outline-offset: .25rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .home-hero h1, .auth-card h1, dialog[open] { animation: focus-in .62s cubic-bezier(.22,1,.36,1) both; }
+  .agent-window { animation: present .95s cubic-bezier(.22,1,.36,1) both; }
+}
+@keyframes focus-in {
+  from { opacity: 0; transform: translateY(var(--s2)); filter: blur(.3rem); }
+}
+@keyframes present {
+  from { opacity: 0; transform: perspective(60rem) rotateX(8deg) translateY(var(--s4)) scale(.96); }
 }

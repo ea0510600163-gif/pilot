@@ -78,6 +78,22 @@ export type Block =
 const spanMs = (s: Segment): number =>
   s.type === 'group' ? s.rows.reduce((t, r) => (r.type === 'tool' ? t + (r.item.ms ?? 0) : t), 0) : 0
 
+function turnMs(segs: Segment[]): number {
+  let busy = 0
+  let first = Infinity
+  let last = 0
+  for (const s of segs) {
+    busy += spanMs(s)
+    if (s.type !== 'group') continue
+    for (const r of s.rows) {
+      if (r.type !== 'tool' || !r.item.startedAt) continue
+      first = Math.min(first, r.item.startedAt)
+      last = Math.max(last, r.item.startedAt + (r.item.ms ?? 0))
+    }
+  }
+  return Number.isFinite(first) ? Math.max(busy, last - first) : busy
+}
+
 export function groupTurns(segs: Segment[], running: boolean): Block[] {
   const blocks: Block[] = []
   let cur: Segment[] = []
@@ -90,12 +106,12 @@ export function groupTurns(segs: Segment[], running: boolean): Block[] {
     let work = cur
     if (hasGroup && !live) {
       const last = cur[cur.length - 1]
-      if (last.type === 'item' && (last.item.kind === 'assistant' || last.item.kind === 'ask')) {
+      if (last.type === 'item' && (last.item.kind === 'assistant' || last.item.kind === 'ask' || last.item.kind === 'notice')) {
         tail = last.item
         work = cur.slice(0, -1)
       }
     }
-    blocks.push({ type: 'turn', id, ms: cur.reduce((t, s) => t + spanMs(s), 0), live: false, work, tail })
+    blocks.push({ type: 'turn', id, ms: turnMs(cur), live: false, work, tail })
     cur = []
     id = ''
   }
@@ -165,7 +181,8 @@ export function flowOf(work: Segment[]): FlowEntry[] {
   return out
 }
 
-export function formatDuration(ms: number): string {
+export function formatDuration(rawMs: number): string {
+  const ms = Number.isFinite(rawMs) ? Math.max(0, rawMs) : 0
   if (en()) {
     if (ms < 1000) return `${Math.round(ms)}ms`
     const s = Math.round(ms / 1000)

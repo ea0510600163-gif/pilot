@@ -1,9 +1,10 @@
 import {
-  BookOpen, Bot, Brain, Camera, CircleAlert, CircleHelp, ClipboardCheck, ClipboardList, Code2, Compass, Cpu, Eye, FilePen, FilePlus2, FileSearch, FolderOpen, FolderPlus, GitCommitHorizontal,
-  Globe, Hourglass, Keyboard, ListChecks, MessageSquare, MessagesSquare, MousePointerClick, Move, Paperclip, Play, Search, Send, ShieldCheck, Sparkles, SquareTerminal, Square, Trash2, Wand2, Workflow, Zap, type LucideIcon
+  AudioLines, BookOpen, Bot, Brain, Camera, CircleAlert, CircleHelp, Clapperboard, ClipboardCheck, ClipboardList, Code2, Compass, Cpu, Eye, FilePen, FilePlus2, FileSearch, Film, FolderOpen, FolderPlus, Gauge, GitCommitHorizontal,
+  Gamepad2, Globe, Hourglass, Keyboard, ListChecks, MessageSquare, MessagesSquare, MousePointerClick, Move, Palette, Paperclip, Play, Search, Send, ShieldCheck, Smartphone, Sparkles, SquareTerminal, Square, Trash2, Wand2, Workflow, Zap, type LucideIcon
 } from 'lucide-react'
 
 import type { Lang, ToolCat } from '@shared/types'
+import { describeOperation, parseIntegrationTool, PLATFORMS } from '@shared/integrations'
 import { storedLang } from './lang'
 
 export type { Lang }
@@ -38,6 +39,8 @@ interface Meta {
   en: string
   icon: LucideIcon
   arg?: (i: any, lang: Lang) => string
+  running?: string
+  runningEn?: string
 }
 
 const META: Record<string, Meta> = {
@@ -55,27 +58,27 @@ const META: Record<string, Meta> = {
   memory: { label: 'ذاكرة دائمة', en: 'Persistent memory', icon: Brain, arg: (i) => s(i.action) },
   publish_site: { label: 'نشر الموقع', en: 'Publish site', icon: Globe, arg: (i) => s(i.repo) },
   ask_user: { label: 'سؤال للمستخدم', en: 'User question', icon: CircleHelp },
-  run_command: { label: 'أمر', en: 'Command', icon: SquareTerminal, arg: (i) => short(s(i.command), 90) },
+  run_command: { label: 'أمر', en: 'Command', icon: SquareTerminal, running: 'جارٍ التنفيذ', runningEn: 'Running', arg: (i) => short(s(i.command), 90) },
   read_process_output: { label: 'قراءة مخرجات عملية', en: 'Read process output', icon: SquareTerminal, arg: (i) => s(i.id) },
   send_process_input: { label: 'إدخال لعملية', en: 'Send process input', icon: Keyboard, arg: (i) => short(s(i.input), 40) },
   stop_process: { label: 'إيقاف عملية', en: 'Stop process', icon: Square, arg: (i) => s(i.id) },
   list_processes: { label: 'العمليات', en: 'Processes', icon: Cpu },
-  read_file: { label: 'قراءة', en: 'Read', icon: Code2, arg: (i, lang) => (Array.isArray(i.paths) ? `${i.paths.length}${lang === 'en' ? ' files' : ' ملفات'}` : s(i.path)) },
+  read_file: { label: 'قراءة', en: 'Read', icon: Code2, running: 'جارٍ القراءة', runningEn: 'Reading', arg: (i, lang) => (Array.isArray(i.paths) ? `${i.paths.length}${lang === 'en' ? ' files' : ' ملفات'}` : s(i.path)) },
   verify_file: { label: 'إثبات ملف', en: 'Verify file', icon: ShieldCheck, arg: (i) => s(i.path) },
-  write_file: { label: 'كتابة', en: 'Write', icon: FilePlus2, arg: (i) => s(i.path) },
-  edit_file: { label: 'تعديل', en: 'Edit', icon: FilePen, arg: (i) => s(i.path) },
-  apply_patch: { label: 'تطبيق رقعة', en: 'Apply patch', icon: FilePen, arg: (i, lang) => `${Array.isArray(i.files) ? i.files.length : 0}${lang === 'en' ? ' files' : ' ملفات'}` },
+  write_file: { label: 'كتابة', en: 'Write', icon: FilePlus2, running: 'جارٍ الكتابة', runningEn: 'Writing', arg: (i) => s(i.path) },
+  edit_file: { label: 'تعديل', en: 'Edit', icon: FilePen, running: 'جارٍ التعديل', runningEn: 'Editing', arg: (i) => s(i.path) },
+  apply_patch: { label: 'تطبيق رقعة', en: 'Apply patch', icon: FilePen, running: 'جارٍ تطبيق الرقعة', runningEn: 'Applying patch', arg: (i, lang) => `${Array.isArray(i.files) ? i.files.length : 0}${lang === 'en' ? ' files' : ' ملفات'}` },
   session_context: { label: 'سياق الجلسة', en: 'Session context', icon: Brain },
-  delete_path: { label: 'حذف', en: 'Delete', icon: Trash2, arg: (i) => s(i.path) },
+  delete_path: { label: 'حذف', en: 'Delete', icon: Trash2, running: 'جارٍ الحذف', runningEn: 'Deleting', arg: (i) => s(i.path) },
   move_path: { label: 'نقل', en: 'Move', icon: Move, arg: (i) => `${s(i.from)} ← ${s(i.to)}` },
   make_dir: { label: 'مجلد', en: 'New folder', icon: FolderPlus, arg: (i) => s(i.path) },
   list_dir: { label: 'استعراض', en: 'Browse', icon: FolderOpen, arg: (i) => s(i.path ?? '.') },
-  glob: { label: 'بحث عن ملفات', en: 'Find files', icon: FileSearch, arg: (i) => s(i.pattern) },
-  grep: { label: 'بحث في المحتوى', en: 'Search content', icon: Search, arg: (i) => s(i.pattern) },
+  glob: { label: 'بحث عن ملفات', en: 'Find files', icon: FileSearch, running: 'جارٍ البحث عن ملفات', runningEn: 'Finding files', arg: (i) => s(i.pattern) },
+  grep: { label: 'بحث في المحتوى', en: 'Search content', icon: Search, running: 'جارٍ البحث في المحتوى', runningEn: 'Searching content', arg: (i) => s(i.pattern) },
   system_info: { label: 'فحص النظام', en: 'System info', icon: Cpu, arg: (i) => s(i.section) },
   free_port: { label: 'منفذ حر', en: 'Free port', icon: Cpu },
-  web_search: { label: 'بحث في الويب', en: 'Web search', icon: Globe, arg: (i) => s(i.query) },
-  web_fetch: { label: 'جلب صفحة', en: 'Fetch page', icon: Globe, arg: (i) => short(s(i.url), 60) },
+  web_search: { label: 'بحث في الويب', en: 'Web search', icon: Globe, running: 'جارٍ البحث في الويب', runningEn: 'Searching the web', arg: (i) => s(i.query) },
+  web_fetch: { label: 'جلب صفحة', en: 'Fetch page', icon: Globe, running: 'جارٍ الجلب', runningEn: 'Fetching', arg: (i) => short(s(i.url), 60) },
   web_open: { label: 'فتح موقع', en: 'Open site', icon: Globe, arg: (i) => short(s(i.target), 60) },
   browser_nav: { label: 'تنقل رجوع/تقدم', en: 'Back/forward navigation', icon: Play, arg: (i, lang) => (i.dir === 'back' ? (lang === 'en' ? 'Back' : 'رجوع') : i.dir === 'forward' ? (lang === 'en' ? 'Forward' : 'تقدم') : s(i.dir)) },
   preview_open: { label: 'فتح المعاينة', en: 'Open preview', icon: Play, arg: (i) => (i.port ? `localhost:${i.port}` : s(i.url ?? i.path)) },
@@ -96,6 +99,7 @@ const META: Record<string, Meta> = {
   visual_check: { label: 'فحص بصري شامل', en: 'Full visual check', icon: Camera },
   skill_read: { label: 'قراءة مهارة', en: 'Read skill', icon: Sparkles, arg: (i) => s(i.id) },
   skill_list: { label: 'فهرس المهارات', en: 'Skills index', icon: Sparkles },
+  load_tools: { label: 'تجهيز أدوات', en: 'Load tools', icon: Wand2, running: 'جارٍ التجهيز', runningEn: 'Loading', arg: (i) => short(s(i.groups), 60) },
   skill_save: { label: 'حفظ مهارة', en: 'Save skill', icon: Sparkles, arg: (i) => s(i.label || i.id) },
   skill_delete: { label: 'حذف مهارة', en: 'Delete skill', icon: Trash2, arg: (i) => s(i.id) },
   worktree_create: { label: 'نسخة عمل معزولة', en: 'Isolated worktree', icon: GitCommitHorizontal, arg: (i) => s(i.branch) },
@@ -105,7 +109,7 @@ const META: Record<string, Meta> = {
     label: 'تشغيل وكيل',
     en: 'Run agent',
     icon: Bot,
-    arg: (i, lang) => `${i.agent === 'execute' ? (lang === 'en' ? 'Execute agent' : 'وكيل تنفيذ') : (lang === 'en' ? 'Explore agent' : 'وكيل استكشاف')} · ${short(s(i.title || i.prompt), 60)}`
+    arg: (i, lang) => `${i.agent === 'execute' || i.agent === 'general-purpose' || !i.agent ? (lang === 'en' ? 'Execute agent' : 'وكيل تنفيذ') : (lang === 'en' ? 'Explore agent' : 'وكيل استكشاف')} · ${short(s(i.title || i.prompt), 60)}`
   },
   send_message: { label: 'متابعة وكيل', en: 'Continue agent', icon: MessageSquare, arg: (i) => short(s(i.message), 60) },
   task_output: { label: 'مخرجات وكيل', en: 'Agent output', icon: FileSearch, arg: (i) => s(i.task_id) },
@@ -209,6 +213,17 @@ const META: Record<string, Meta> = {
       return map[act] ?? `${act} ${tgt}${pos}`.trim()
     }
   },
+  montage_probe: { label: 'فحص وسائط', en: 'Probe media', icon: Film, arg: (i) => s(i.path) },
+  montage_frame: { label: 'إطار من فيديو', en: 'Video frame', icon: Camera, arg: (i) => `${short(s(i.path), 40)} @${s(i.at)}s` },
+  montage_timeline: { label: 'خط زمني للمونتاج', en: 'Montage timeline', icon: Clapperboard, arg: (i) => s(i.action) },
+  montage_loudness: { label: 'قياس جهارة الصوت', en: 'Measure loudness', icon: Gauge, arg: (i) => s(i.path) },
+  montage_normalize: { label: 'تطبيع جهارة الصوت', en: 'Normalize loudness', icon: AudioLines, arg: (i) => `${short(s(i.path), 30)} ← ${short(s(i.out), 30)}` },
+  game_assets: { label: 'أصول ومجسمات اللعبة', en: 'Game assets & models', icon: Gamepad2, arg: (i) => s(i.id ?? i.action ?? '.') },
+  game_scene: { label: 'مشهد اللعبة', en: 'Game scene', icon: Gamepad2, arg: (i) => s(i.action) },
+  site_audit: { label: 'تدقيق موقع', en: 'Site audit', icon: Globe, arg: (i) => s(i.path ?? 'index.html') },
+  site_tokens: { label: 'رموز الموقع', en: 'Site tokens', icon: Palette, arg: (i) => s(i.action) },
+  app_targets: { label: 'فحص منصات التطبيق', en: 'App targets', icon: Smartphone, arg: (i) => s(i.path ?? '.') },
+  app_config: { label: 'إعداد التطبيق', en: 'App config', icon: Smartphone, arg: (i) => s(i.action) },
   progress: {
     label: 'تحديث خطة العمل',
     en: 'Work plan update',
@@ -217,9 +232,11 @@ const META: Record<string, Meta> = {
   }
 }
 
+export const TOOL_META_KEYS: readonly string[] = Object.keys(META)
+
 const CAT: Record<string, ToolCat> = {
-  read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', verify_file: 'read',
-  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit',
+  read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', load_tools: 'read', verify_file: 'read', montage_probe: 'read', montage_loudness: 'read', site_audit: 'read', app_targets: 'read',
+  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit', montage_frame: 'edit', montage_timeline: 'edit', montage_normalize: 'edit', game_assets: 'edit', game_scene: 'edit', site_tokens: 'edit', app_config: 'edit',
   grep: 'search', glob: 'search',
   run_command: 'shell', send_process_input: 'shell', stop_process: 'shell',
   web_search: 'web', web_fetch: 'web', web_open: 'web', publish_site: 'web',
@@ -235,7 +252,8 @@ const CAT: Record<string, ToolCat> = {
   get_workflow_run: 'workflow', list_workflow_runs: 'workflow', resume_workflow_run: 'workflow',
   stop_workflow: 'workflow', resolve_workflow_question: 'workflow', save_workflow: 'workflow',
   list_saved_workflows: 'workflow', eval_workflow_snippet: 'workflow',
-  list_sessions: 'project', read_session: 'project', send_to_session: 'project', wait_sessions: 'project'
+  list_sessions: 'project', read_session: 'project', send_to_session: 'project', wait_sessions: 'project',
+  ask_user: 'note', visual_check: 'preview'
 }
 
 function toolCat(name: string): ToolCat {
@@ -245,23 +263,42 @@ function toolCat(name: string): ToolCat {
   return 'other'
 }
 
-export function toolMeta(name: string, input: unknown, lang?: Lang | string | null): { label: string; icon: LucideIcon; arg: string; cat: ToolCat } {
+export function toolMeta(name: string, input: unknown, lang?: Lang | string | null): { label: string; runningLabel: string; icon: LucideIcon; arg: string; cat: ToolCat } {
   const l = langOf(lang)
   if (name === 'spawn_agent') {
     const raw = (input ?? {}) as Record<string, unknown>
-    const isExec = raw.agent === 'execute' || raw.agent === 'general-purpose'
-    const custom = typeof raw.agent === 'string' && raw.agent && !['explore', 'execute', 'general-purpose'].includes(raw.agent) ? raw.agent : null
+    const agentName = typeof raw.agent === 'string' ? raw.agent.trim().toLowerCase() : ''
+    const isExec = agentName === '' || agentName === 'execute' || agentName === 'general-purpose'
+    const custom = agentName && !['explore', 'execute', 'general-purpose'].includes(agentName) ? String(raw.agent) : null
+    const label = custom ?? (l === 'en' ? (isExec ? 'Execute agent' : 'Explore agent') : isExec ? 'وكيل التنفيذ' : 'وكيل الاستكشاف')
     return {
-      label: custom ?? (l === 'en' ? (isExec ? 'Execute agent' : 'Explore agent') : isExec ? 'وكيل التنفيذ' : 'وكيل الاستكشاف'),
+      label,
+      runningLabel: label,
       icon: custom ? Bot : isExec ? Zap : Compass,
       arg: short(s(raw.title || raw.prompt), 65),
       cat: 'agent'
     }
   }
-  const m = META[name] ?? { label: name, en: name, icon: Wand2 }
+  const m = META[name]
+  if (!m) {
+    const integration = parseIntegrationTool(name)
+    if (integration) {
+      const operation = describeOperation(integration.platform, { name: integration.tool }, input ?? {})
+      const platform = PLATFORMS[integration.platform]?.name[l] ?? integration.platform.replace(/_/g, ' ')
+      const label = `${platform} · ${operation.title[l]}`
+      return { label, runningLabel: label, icon: Globe, arg: short(operation.details[0]?.value ?? '', 70), cat: 'web' }
+    }
+    if (name.startsWith('custom_')) {
+      const label = name.slice('custom_'.length).replace(/_/g, ' ').trim() || name
+      return { label, runningLabel: label, icon: Globe, arg: '', cat: 'web' }
+    }
+    return { label: name, runningLabel: name, icon: Wand2, arg: '', cat: toolCat(name) }
+  }
   let arg = ''
   try { arg = m.arg ? m.arg(input ?? {}, l) : '' } catch {}
-  return { label: l === 'en' ? m.en : m.label, icon: m.icon, arg, cat: toolCat(name) }
+  const label = l === 'en' ? m.en : m.label
+  const runningLabel = l === 'en' ? (m.runningEn ?? label) : (m.running ?? label)
+  return { label, runningLabel, icon: m.icon, arg, cat: toolCat(name) }
 }
 
 export interface SearchSource {

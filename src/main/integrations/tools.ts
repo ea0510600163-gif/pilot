@@ -1,4 +1,4 @@
-import { PLATFORMS } from '@shared/integrations'
+import { PLATFORMS, isConnectorEnabled } from '@shared/integrations'
 import type { IntegrationId } from '@shared/types'
 import type { Tool } from '../tools/types'
 import { fail, ok } from '../tools/types'
@@ -38,5 +38,7 @@ function indexed(): Map<IntegrationId, Tool[]> {
 export function integrationTools(enabled?: IntegrationId[] | null): Tool[] {
   const byPlatform = indexed()
   if (!enabled) return [...byPlatform.values()].flat()
-  return enabled.flatMap((id) => byPlatform.get(id) ?? [])
+  return [...byPlatform.entries()]
+    .filter(([id]) => isConnectorEnabled(enabled, id))
+    .flatMap(([, list]) => list)
 }

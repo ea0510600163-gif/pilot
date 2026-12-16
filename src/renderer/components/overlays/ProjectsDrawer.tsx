@@ -10,6 +10,7 @@ import Modal from './Modal'
 export default function ProjectsDrawer() {
   const projects = useStore((s) => s.projects)
   const project = useStore((s) => s.project)
+  const sessions = useStore((s) => s.sessions)
   const setOverlay = useStore((s) => s.setOverlay)
   const openProject = useStore((s) => s.openProject)
   const openNewChatFor = useStore((s) => s.openNewChatFor)
@@ -20,10 +21,15 @@ export default function ProjectsDrawer() {
   const [msg, setMsg] = useState('')
   const [q, setQ] = useState('')
   const [removedList, setRemovedList] = useState<ProjectInfo[]>([])
+  const [removedFailed, setRemovedFailed] = useState(false)
 
-  const refreshRemoved = () => void window.nt.projects.removed().then(setRemovedList).catch(() => setRemovedList([]))
+  const refreshRemoved = () => void window.nt.projects.removed().then((list) => { setRemovedList(list); setRemovedFailed(false) }).catch(() => setRemovedFailed(true))
   const [loading, setLoading] = useState(() => projects.length === 0)
-  const [busy, setBusy] = useState('')
+  const [busyIds, setBusyIds] = useState<string[]>([])
+  const setBusy = (id: string, on: boolean) => setBusyIds((cur) => (on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id)))
+  const isBusy = (id: string) => busyIds.includes(id) || busyIds.includes('all')
+  const runningFor = (projectId: string) => sessions.some((s) => s.running && s.projectId === projectId)
+  const anyRunning = projects.some((p) => runningFor(p.id))
   type Row = (typeof projects)[number]
 
   useEffect(() => {
@@ -42,20 +48,21 @@ export default function ProjectsDrawer() {
         tone: 'coral'
       })
       if (!ok) return
-      setBusy(p.id)
+      setMsg('')
+      setBusy(p.id, true)
       try {
         setMsg(await window.nt.projects.undo(p.id))
       } catch (e) {
         notify(lang === 'ar' ? `تعذّر التراجع: ${errText(e)}` : `Could not revert: ${errText(e)}`, 'error')
       } finally {
-        setBusy('')
+        setBusy(p.id, false)
       }
     })()
   }
 
   const reveal = (p: Row) => {
-    setBusy(p.id)
-    void window.nt.projects.reveal(p.id).catch((e) => notify(lang === 'ar' ? `تعذّر فتح المجلد: ${errText(e)}` : `Could not open folder: ${errText(e)}`, 'error')).finally(() => setBusy(''))
+    setBusy(p.id, true)
+    void window.nt.projects.reveal(p.id).catch((e) => notify(lang === 'ar' ? `تعذّر فتح المجلد: ${errText(e)}` : `Could not open folder: ${errText(e)}`, 'error')).finally(() => setBusy(p.id, false))
   }
 
   const remove = (p: Row) => {
@@ -67,7 +74,8 @@ export default function ProjectsDrawer() {
         tone: 'coral'
       })
       if (!ok) return
-      setBusy(p.id)
+      setMsg('')
+      setBusy(p.id, true)
       try {
         const res = await window.nt.projects.delete(p.id)
         notify(res.sessions ? (lang === 'ar' ? `أُزيل المشروع، وأُرشفت ${res.sessions} محادثات تابعة له` : `Project removed and ${res.sessions} of its chats archived`) : (lang === 'ar' ? 'أُزيل المشروع من البرنامج' : 'Project removed from the app'), 'info')
@@ -76,7 +84,7 @@ export default function ProjectsDrawer() {
       } catch (e) {
         notify(lang === 'ar' ? `تعذّر الحذف: ${errText(e)}` : `Could not delete: ${errText(e)}`, 'error')
       } finally {
-        setBusy('')
+        setBusy(p.id, false)
       }
     })()
   }
@@ -90,7 +98,8 @@ export default function ProjectsDrawer() {
         tone: 'coral'
       })
       if (!ok) return
-      setBusy('all')
+      setMsg('')
+      setBusy('all', true)
       try {
         const res = await window.nt.projects.deleteAll()
         notify(res.removed ? res.removed === 1 ? (lang === 'ar' ? 'أُزيل مشروع واحد' : 'One project removed') : (lang === 'ar' ? `أُزيلت ${res.removed} مشاريع` : `${res.removed} projects removed`) : (lang === 'ar' ? 'لا مشاريع محفوظة للإزالة' : 'No saved projects to remove'), res.failed.length ? 'error' : 'info')
@@ -100,7 +109,7 @@ export default function ProjectsDrawer() {
       } catch (e) {
         notify(lang === 'ar' ? `تعذّر الحذف: ${errText(e)}` : `Could not delete: ${errText(e)}`, 'error')
       } finally {
-        setBusy('')
+        setBusy('all', false)
       }
     })()
   }
@@ -124,7 +133,8 @@ export default function ProjectsDrawer() {
             <p className="num t-2xs text-faint">{projects.length} {lang === 'ar' ? (projects.length === 1 ? 'مشروع' : 'مشاريع') : (projects.length === 1 ? 'project' : 'projects')}</p>
             <button
               className="btn btn-danger !h-7 px-2.5 t-2xs"
-              disabled={busy === 'all'}
+              disabled={busyIds.length > 0 || anyRunning}
+              title={anyRunning ? (lang === 'ar' ? 'أوقف الجلسات الجارية أولاً' : 'Stop running sessions first') : undefined}
               onClick={removeAll}
             >
               <Trash2 size={12} /> {lang === 'ar' ? 'إزالة كل المشاريع' : 'Remove all projects'}
@@ -159,16 +169,17 @@ export default function ProjectsDrawer() {
                   <span className="mono mt-1.5 block truncate t-2xs text-faint">{p.dir}</span>
                 </button>
                 <div className="flex shrink-0 items-center gap-1">
-                  <button className="icon-btn" data-active={p.pinned || undefined} disabled={busy === p.id} title={p.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت في الأعلى' : 'Pin to top')} onClick={() => { setBusy(p.id); void window.nt.projects.setPinned(p.id, !p.pinned).then(() => refreshProjects()).catch((e) => notify(lang === 'ar' ? `تعذّر التثبيت: ${errText(e)}` : `Could not pin: ${errText(e)}`, 'error')).finally(() => setBusy('')) }}><Pin size={15} /></button>
-                  <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'شات جديد على هذا المشروع' : 'New chat on this project'} onClick={() => void openNewChatFor(p.id)}><MessageSquarePlus size={15} /></button>
-                  <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'فتح المجلد' : 'Open folder'} onClick={() => reveal(p)}><FolderOpen size={15} /></button>
-                  <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'تراجع إلى آخر نقطة استرجاع' : 'Revert to the last restore point'} onClick={() => undo(p)}><RotateCcw size={15} /></button>
-                  <button className="icon-btn hover:!text-coral" disabled={busy === p.id} title={lang === 'ar' ? 'إزالة المشروع من البرنامج' : 'Remove project from the app'} onClick={() => remove(p)}><Trash2 size={15} /></button>
+                  <button className="icon-btn" data-active={p.pinned || undefined} disabled={isBusy(p.id)} title={p.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت في الأعلى' : 'Pin to top')} onClick={() => { void (async () => { setBusy(p.id, true); try { await window.nt.projects.setPinned(p.id, !p.pinned); await refreshProjects() } catch (e) { notify(lang === 'ar' ? `تعذّر التثبيت: ${errText(e)}` : `Could not pin: ${errText(e)}`, 'error') } finally { setBusy(p.id, false) } })() }}><Pin size={15} /></button>
+                  <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'شات جديد على هذا المشروع' : 'New chat on this project'} onClick={() => void openNewChatFor(p.id)}><MessageSquarePlus size={15} /></button>
+                  <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'فتح المجلد' : 'Open folder'} onClick={() => reveal(p)}><FolderOpen size={15} /></button>
+                  <button className="icon-btn" disabled={isBusy(p.id) || runningFor(p.id)} title={runningFor(p.id) ? (lang === 'ar' ? 'جلسة تعمل على هذا المشروع — أوقفها أولاً' : 'A session is running on this project — stop it first') : (lang === 'ar' ? 'تراجع إلى آخر نقطة استرجاع' : 'Revert to the last restore point')} onClick={() => undo(p)}><RotateCcw size={15} /></button>
+                  <button className="icon-btn hover:!text-coral" disabled={isBusy(p.id) || runningFor(p.id)} title={runningFor(p.id) ? (lang === 'ar' ? 'جلسة تعمل على هذا المشروع — أوقفها أولاً' : 'A session is running on this project — stop it first') : (lang === 'ar' ? 'إزالة المشروع من البرنامج' : 'Remove project from the app')} onClick={() => remove(p)}><Trash2 size={15} /></button>
                 </div>
               </li>
             ))}
           </ul>
         )}
+        {removedFailed && <p className="t-2xs text-coral">{lang === 'ar' ? 'تعذّر تحميل قائمة المشاريع المُزالة.' : 'Could not load the removed-projects list.'}</p>}
         {removedList.length > 0 && (
           <details className="mt-2">
             <summary className="t-sm text-mute" style={{ cursor: 'pointer' }}>{lang === 'ar' ? `مشاريع مُزالة (${removedList.length})` : `Removed projects (${removedList.length})`}</summary>
@@ -180,8 +191,8 @@ export default function ProjectsDrawer() {
                     <span className="mono mt-1 block truncate t-2xs text-faint">{p.dir}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1">
-                    <button className="icon-btn" disabled={busy === p.id} title={lang === 'ar' ? 'استعادة المشروع' : 'Restore project'} onClick={() => { setBusy(p.id); void window.nt.projects.restore(p.id).then(() => { refreshProjects(); refreshRemoved() }).catch((e) => notify(lang === 'ar' ? `تعذّرت الاستعادة: ${errText(e)}` : `Could not restore: ${errText(e)}`, 'error')).finally(() => setBusy('')) }}><Undo2 size={15} /></button>
-                    <button className="icon-btn hover:!text-coral" disabled={busy === p.id} title={lang === 'ar' ? 'حذف نهائي مع كل محادثاته' : 'Delete permanently with all its chats'} onClick={() => {
+                    <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'استعادة المشروع' : 'Restore project'} onClick={() => { void (async () => { setBusy(p.id, true); try { await window.nt.projects.restore(p.id); await refreshProjects(); refreshRemoved() } catch (e) { notify(lang === 'ar' ? `تعذّرت الاستعادة: ${errText(e)}` : `Could not restore: ${errText(e)}`, 'error') } finally { setBusy(p.id, false) } })() }}><Undo2 size={15} /></button>
+                    <button className="icon-btn hover:!text-coral" disabled={isBusy(p.id) || runningFor(p.id)} title={lang === 'ar' ? 'حذف نهائي مع كل محادثاته' : 'Delete permanently with all its chats'} onClick={() => {
                       void (async () => {
                         const ok = await confirmAction({
                           title: lang === 'ar' ? 'حذف نهائي للمشروع' : 'Delete project permanently',
@@ -190,7 +201,7 @@ export default function ProjectsDrawer() {
                           tone: 'coral'
                         })
                         if (!ok) return
-                        setBusy(p.id)
+                        setBusy(p.id, true)
                         try {
                           const res = await window.nt.projects.purge(p.id)
                           notify(res.purged ? (lang === 'ar' ? 'حُذف المشروع نهائياً' : 'Project permanently deleted') : (lang === 'ar' ? 'تعذّر الحذف النهائي' : 'Permanent deletion failed'), res.purged ? 'info' : 'error')
@@ -199,7 +210,7 @@ export default function ProjectsDrawer() {
                         } catch (e) {
                           notify(lang === 'ar' ? `تعذّر الحذف النهائي: ${errText(e)}` : `Could not delete permanently: ${errText(e)}`, 'error')
                         } finally {
-                          setBusy('')
+                          setBusy(p.id, false)
                         }
                       })()
                     }}><Trash2 size={15} /></button>

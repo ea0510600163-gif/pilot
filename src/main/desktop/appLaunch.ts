@@ -29,15 +29,17 @@ export async function findStartMenuShortcut(query: string): Promise<string | nul
       if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return
       throw error
     }
+    const subdirs: string[] = []
     for (const entry of entries) {
       const full = join(dir, entry.name)
-      if (entry.isDirectory()) await walk(full, depth + 1)
+      if (entry.isDirectory()) subdirs.push(full)
       else if (entry.isFile() && /\.(lnk|exe)$/i.test(entry.name)) {
         const base = entry.name.replace(/\.(lnk|exe)$/i, '').toLowerCase()
         const score = base === q || (alt && base === alt) ? 100 : base.startsWith(q) ? 80 : base.includes(q) ? 60 : 0
         if (score) matches.push({ path: full, score })
       }
     }
+    await Promise.all(subdirs.map((sub) => walk(sub, depth + 1)))
   }
   for (const root of roots) await walk(root, 0)
   matches.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
@@ -73,15 +75,18 @@ export async function listInstalledApps(): Promise<InstalledAppRecord[]> {
       if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return
       throw error
     }
+    const subdirs: string[] = []
     for (const entry of entries) {
       const full = join(dir, entry.name)
-      if (entry.isDirectory()) await walk(full, depth + 1)
+      if (entry.isDirectory()) subdirs.push(full)
       else if (entry.isFile() && /\.(lnk|exe)$/i.test(entry.name)) {
         out.push({ name: entry.name.replace(/\.(lnk|exe)$/i, ''), target_path: full })
       }
     }
+    await Promise.all(subdirs.map((sub) => walk(sub, depth + 1)))
   }
   for (const root of roots) await walk(root, 0)
+  out.sort((a, b) => a.target_path.localeCompare(b.target_path) || a.name.localeCompare(b.name))
   return out
 }
 
@@ -102,12 +107,24 @@ export type InstalledAppFind =
   | { status: 'ambiguous'; candidates: InstalledAppRecord[] }
 
 export async function findInstalledAppExact(name: string): Promise<InstalledAppFind> {
-  const wanted = name.trim().toLowerCase()
+  let wanted = name.trim().toLowerCase()
+  if (wanted.endsWith('.exe')) wanted = wanted.slice(0, -4)
   if (!wanted) return { status: 'none' }
   const apps = await listInstalledApps()
   const candidates = apps.filter((app) => aliasKeysOf(app).includes(wanted))
   if (candidates.length === 0) return { status: 'none' }
-  if (candidates.length > 1) return { status: 'ambiguous', candidates }
+  if (candidates.length > 1) {
+    const seen = new Set<string>()
+    const unique = candidates.filter((app) => {
+      const base = app.target_path.replaceAll('/', '\\').split('\\').pop()?.toLowerCase() ?? ''
+      const key = `${app.name.trim().toLowerCase()}|${base}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    if (unique.length === 1) return { status: 'found', app: unique[0] }
+    return { status: 'ambiguous', candidates: unique }
+  }
   return { status: 'found', app: candidates[0] }
 }
 

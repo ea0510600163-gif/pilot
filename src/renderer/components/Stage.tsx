@@ -1,4 +1,4 @@
-import { Bot, Code2, Eye, ScrollText, TerminalSquare } from 'lucide-react'
+import { Bot, Clapperboard, Code2, Eye, ScrollText, TerminalSquare } from 'lucide-react'
 import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { Tab } from '@/lib/store'
 import { useStore } from '@/lib/store'
@@ -7,8 +7,9 @@ import CodePane from '@/components/stage/CodePane'
 import LogPane from '@/components/stage/LogPane'
 import PreviewPane, { PreviewToolbar } from '@/components/stage/PreviewPane'
 import TerminalPane from '@/components/stage/TerminalPane'
+import WorkbenchPane from '@/components/stage/WorkbenchPane'
 
-const ORDER: Tab[] = ['preview', 'code', 'terminal', 'log']
+const ORDER: Tab[] = ['preview', 'workbench', 'code', 'terminal', 'log']
 
 export default function Stage({ active = true }: { active?: boolean }) {
   const { lang } = useLang()
@@ -50,6 +51,11 @@ export default function Stage({ active = true }: { active?: boolean }) {
             <span className="@max-[420px]:hidden">{mode === 'agent' ? (lang === 'ar' ? 'الإيجنت' : 'Agent') : (lang === 'ar' ? 'المعاينة' : 'Preview')}</span>
             {preview.errors > 0 && <span className="size-1.5 rounded-full bg-coral" />}
           </button>
+          <button id="stage-tab-workbench" role="tab" aria-selected={tab === 'workbench'} aria-controls="stage-panel-workbench" tabIndex={tab === 'workbench' ? 0 : -1}
+            className="seg-item shrink-0" title={lang === 'ar' ? 'بيئة العمل' : 'Workbench'} aria-label={lang === 'ar' ? 'بيئة العمل' : 'Workbench'} onClick={() => setTab('workbench')}>
+            <Clapperboard size={14} />
+            <span className="@max-[420px]:hidden">{lang === 'ar' ? 'بيئة العمل' : 'Workbench'}</span>
+          </button>
           <button id="stage-tab-code" role="tab" aria-selected={tab === 'code'} aria-controls="stage-panel-code" tabIndex={tab === 'code' ? 0 : -1}
             className="seg-item shrink-0" title={lang === 'ar' ? 'الكود' : 'Code'} aria-label={lang === 'ar' ? 'الكود' : 'Code'} onClick={() => setTab('code')}>
             <Code2 size={14} />
@@ -71,6 +77,7 @@ export default function Stage({ active = true }: { active?: boolean }) {
       </header>
       <div className="stage-panel-area min-h-0 flex-1">
         <div id="stage-panel-preview" role="tabpanel" aria-labelledby="stage-tab-preview" tabIndex={0} className="h-full" hidden={tab !== 'preview'}><PreviewPane active={active} /></div>
+        <div id="stage-panel-workbench" role="tabpanel" aria-labelledby="stage-tab-workbench" tabIndex={0} className="h-full" hidden={tab !== 'workbench'}><WorkbenchPane active={tab === 'workbench'} /></div>
         <div id="stage-panel-code" role="tabpanel" aria-labelledby="stage-tab-code" tabIndex={0} className="h-full" hidden={tab !== 'code'}><CodePane /></div>
         <div id="stage-panel-terminal" role="tabpanel" aria-labelledby="stage-tab-terminal" tabIndex={0} className="h-full" hidden={tab !== 'terminal'}><TerminalPane onProcsChange={setRunningProcs} /></div>
         <div id="stage-panel-log" role="tabpanel" aria-labelledby="stage-tab-log" tabIndex={0} className="h-full" hidden={tab !== 'log'}><LogPane /></div>

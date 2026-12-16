@@ -1,9 +1,9 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'fs'
 import { readFile as readFileAsync, stat as statAsync } from 'fs/promises'
 import { dirname, extname, join, relative } from 'path'
 import { send } from '../bus'
 import { SKIP_DIRS, invalidateRepoMap, walkAsync } from '../workspace/projects'
-import { clip, resolvePath } from '../util/index'
+import { clip, resolvePath, underDir } from '../util/index'
 import { isSensitivePath } from '../util/sensitive'
 import { makeDiff } from '@shared/diff'
 import { IMAGE_EXT, imageDimensions } from './imageMeta'
@@ -44,44 +44,143 @@ function isBinary(buf: Buffer): boolean {
   return false
 }
 
-function writeTextAtomic(p: string, data: string): void {
-  const tmp = `${p}.${process.pid}-${Date.now()}.tmp`
-  writeFileSync(tmp, data)
+let siblingSeq = 0
+
+function writeTextAtomic(p: string, data: string, sessionId = ''): void {
+  const tmp = `${p}.${process.pid}-${Date.now()}-${++siblingSeq}.tmp`
+  try {
+    writeFileSync(tmp, data)
+  } catch (e) {
+    try { rmSync(tmp, { force: true }) } catch {}
+    throw e
+  }
   try {
     renameSync(tmp, p)
   } catch {
     rmSync(tmp, { force: true })
     writeFileSync(p, data)
   }
-  try { rememberRead('', p, statSync(p)) } catch {}
+  try { rememberRead(sessionId, p, statSync(p)) } catch {}
 }
 
-function globFragment(glob: string): string {
-  let re = ''
+function parentChainError(p: string): string | null {
+  let dir = dirname(p)
+  for (;;) {
+    if (existsSync(dir)) {
+      try { return statSync(dir).isDirectory() ? null : `المجلد الأب ليس مجلداً: ${dir}` } catch { return `تعذّر فحص المجلد الأب: ${dir}` }
+    }
+    const up = dirname(dir)
+    if (up === dir) return null
+    dir = up
+  }
+}
+
+type GlobToken =
+  | { t: 'lit'; c: string }
+  | { t: 'star' }
+  | { t: 'dstar' }
+  | { t: 'dslash' }
+  | { t: 'quest' }
+  | { t: 'class'; neg: boolean; ranges: Array<[number, number]> }
+
+function expandBraces(pattern: string, out: string[], limit = 64): void {
+  if (out.length >= limit) return
+  const open = pattern.indexOf('{')
+  if (open < 0) { out.push(pattern); return }
+  const close = pattern.indexOf('}', open + 1)
+  if (close < 0) { out.push(pattern); return }
+  const pre = pattern.slice(0, open)
+  const post = pattern.slice(close + 1)
+  for (const alt of pattern.slice(open + 1, close).split(',')) {
+    expandBraces(pre + alt + post, out, limit)
+    if (out.length >= limit) return
+  }
+}
+
+function parseClass(content: string): Extract<GlobToken, { t: 'class' }> {
+  const neg = content.startsWith('^')
+  const body = (neg ? content.slice(1) : content).toLowerCase()
+  const ranges: Array<[number, number]> = []
+  for (let i = 0; i < body.length; i++) {
+    if (body[i + 1] === '-' && i + 2 < body.length) { ranges.push([body.charCodeAt(i), body.charCodeAt(i + 2)]); i += 2 }
+    else ranges.push([body.charCodeAt(i), body.charCodeAt(i)])
+  }
+  return { t: 'class', neg, ranges }
+}
+
+function tokenizeGlob(glob: string): GlobToken[] {
+  const tokens: GlobToken[] = []
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]
     if (c === '*') {
-      if (glob[i + 1] === '*') {
-        i++
-        if (glob[i + 1] === '/') { i++; re += '(?:.*/)?' } else re += '.*'
-      } else re += '[^/]*'
-    } else if (c === '?') re += '[^/]'
+      let run = 1
+      while (glob[i + run] === '*') run++
+      i += run - 1
+      if (run >= 2) {
+        if (glob[i + 1] === '/') { tokens.push({ t: 'dslash' }); i++ }
+        else tokens.push({ t: 'dstar' })
+      } else tokens.push({ t: 'star' })
+    } else if (c === '?') tokens.push({ t: 'quest' })
     else if (c === '[') {
       const j = glob.indexOf(']', i + 1)
-      if (j > i + 1) {
-        re += '[' + glob.slice(i + 1, j).replace(/\\/g, '\\\\') + ']'
-        i = j
-      } else re += '\\['
-    } else if (c === '{') {
-      const j = glob.indexOf('}', i)
-      if (j > 0) { re += '(?:' + glob.slice(i + 1, j).split(',').map((s) => globFragment(s)).join('|') + ')'; i = j } else re += '\\{'
-    } else re += /[.+^$()|[\]\\]/.test(c) ? '\\' + c : c
+      if (j > i + 1) { tokens.push(parseClass(glob.slice(i + 1, j))); i = j }
+      else tokens.push({ t: 'lit', c: '[' })
+    } else tokens.push({ t: 'lit', c: c.toLowerCase() })
   }
-  return re
+  return tokens
 }
 
-function globToRegex(glob: string): RegExp {
-  return new RegExp('^' + globFragment(glob) + '$', 'i')
+function classHit(tok: Extract<GlobToken, { t: 'class' }>, ch: string): boolean {
+  const code = ch.toLowerCase().charCodeAt(0)
+  const inside = tok.ranges.some(([lo, hi]) => code >= lo && code <= hi)
+  return tok.neg ? !inside : inside
+}
+
+function matchTokens(tokens: GlobToken[], text: string): boolean {
+  let prev = new Array<boolean>(text.length + 1).fill(false)
+  prev[0] = true
+  for (const tok of tokens) {
+    const cur = new Array<boolean>(text.length + 1).fill(false)
+    if (tok.t === 'lit') {
+      for (let j = 1; j <= text.length; j++) cur[j] = prev[j - 1] && text[j - 1].toLowerCase() === tok.c
+    } else if (tok.t === 'quest') {
+      for (let j = 1; j <= text.length; j++) cur[j] = prev[j - 1] && text[j - 1] !== '/'
+    } else if (tok.t === 'class') {
+      for (let j = 1; j <= text.length; j++) cur[j] = prev[j - 1] && classHit(tok, text[j - 1])
+    } else if (tok.t === 'star') {
+      for (let j = 0; j <= text.length; j++) cur[j] = prev[j] || (j > 0 && text[j - 1] !== '/' && cur[j - 1])
+    } else if (tok.t === 'dstar') {
+      for (let j = 0; j <= text.length; j++) cur[j] = prev[j] || (j > 0 && cur[j - 1])
+    } else {
+      const prefix: boolean[] = []
+      let any = false
+      for (let j = 0; j <= text.length; j++) { any = any || prev[j]; prefix[j] = any }
+      for (let j = 0; j <= text.length; j++) cur[j] = prev[j] || (j > 0 && text[j - 1] === '/' && prefix[j - 1])
+    }
+    prev = cur
+  }
+  return prev[text.length]
+}
+
+function compileGlob(pattern: string): (text: string) => boolean {
+  const expanded: string[] = []
+  expandBraces(pattern, expanded)
+  const tokenLists = expanded.map(tokenizeGlob)
+  return (text: string) => tokenLists.some((t) => matchTokens(t, text))
+}
+
+function looksCatastrophicPattern(pattern: string): boolean {
+  const stripped = pattern
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\\([\s\S])/g, '$1')
+    .replace(/\(\?(?:<[A-Za-z_$][\w$]*>|<=|<!|:|=|!)/g, '(')
+  if (/(\([^()]*[+*?][^()]*\))[+*{]/.test(stripped)) return true
+  if (stripped.split('.*').length - 1 > 8) return true
+  for (const m of stripped.matchAll(/\(([^()]*)\)(?:[+*]|\{\d+(?:,\d*)?\})/g)) {
+    const alts = m[1].split('|').filter(Boolean)
+    if (alts.length > 1 && new Set(alts.map((a) => a[0])).size < alts.length) return true
+  }
+  return false
 }
 
 function decodeUtf8Strict(buf: Buffer): string | null {
@@ -133,11 +232,12 @@ function findTrimmedEndMatch(src: string, needle: string, eol: string): string |
   const srcLines = src.split(/\r?\n/)
   const nLines = needle.split(/\r?\n/).map((l) => l.trimEnd())
   if (!nLines.length || nLines.length > srcLines.length) return null
+  const srcEnd = srcLines.map((l) => l.trimEnd())
   const matches: string[] = []
   for (let i = 0; i <= srcLines.length - nLines.length; i++) {
     let ok = true
     for (let j = 0; j < nLines.length; j++) {
-      if (srcLines[i + j].trimEnd() !== nLines[j]) {
+      if (srcEnd[i + j] !== nLines[j]) {
         ok = false
         break
       }
@@ -151,11 +251,12 @@ function findTrimmedEndMatch(src: string, needle: string, eol: string): string |
 
   const nTrimmed = needle.split(/\r?\n/).map((l) => l.trim())
   if (!nTrimmed.some(Boolean)) return null
+  const srcTrim = srcLines.map((l) => l.trim())
   const indentMatches: string[] = []
   for (let i = 0; i <= srcLines.length - nTrimmed.length; i++) {
     let ok = true
     for (let j = 0; j < nTrimmed.length; j++) {
-      if (srcLines[i + j].trim() !== nTrimmed[j]) {
+      if (srcTrim[i + j] !== nTrimmed[j]) {
         ok = false
         break
       }
@@ -264,6 +365,11 @@ export const fileTools: Tool[] = [
             continue
           }
           const buf = readFileSync(p)
+          if (IMAGE_EXT.has(extname(p).toLowerCase())) {
+            const dimB = imageDimensions(buf)
+            sections.push(`═══ ${p} (صورة ${st.size}بايت${dimB ? `، ${dimB.w}×${dimB.h} ${dimB.type}` : ''} — اقرأها منفردة بـ read_file لعرضها كصورة) ═══`)
+            continue
+          }
           if (!i.encoding && isBinary(buf)) {
             sections.push(`═══ ${p} (ملف ثنائي — ${st.size}B) ═══`)
             continue
@@ -300,9 +406,10 @@ export const fileTools: Tool[] = [
       const ext = extname(p).toLowerCase()
       if (IMAGE_EXT.has(ext) && st.size <= 4 * 1024 * 1024) {
         const dim = imageDimensions(buf)
+        if (!dim) return fail(`الملف بامتداد صورة لكن ترويسته غير صالحة (تالف أو ليس صورة حقيقية بهذا الامتداد): ${p}`)
         const mime = IMAGE_MIME[ext] || 'image/png'
         return ok(
-          `صورة: ${p} (${st.size} بايت${dim ? `، ${dim.w}×${dim.h} ${dim.type}` : ''})`,
+          `صورة: ${p} (${st.size} بايت، ${dim.w}×${dim.h} ${dim.type})`,
           ctx.vision ? [{ mediaType: mime, data: buf.toString('base64') }] : undefined
         )
       }
@@ -336,11 +443,18 @@ export const fileTools: Tool[] = [
       const p = resolvePath(ctx.cwd(), String(i.path))
       const content = String(i.content ?? '')
       const existed = existsSync(p)
+      if (existed) {
+        let wSt
+        try { wSt = statSync(p) } catch (e) { return fail(`تعذّر فحص المسار: ${(e as Error).message}`) }
+        if (!wSt.isFile()) return fail(`المسار ليس ملفاً (مجلد أو عنصر آخر) ولا يمكن الكتابة عليه: ${p}`)
+      }
       if (existed && !i.append && staleSinceRead(ctx.sessionId, p)) return fail(`write_file: ${STALE_GUIDANCE} (${p})`)
+      const wChain = parentChainError(p)
+      if (wChain) return fail(`write_file: ${wChain} (${p})`)
       mkdirSync(dirname(p), { recursive: true })
       const before = existed ? readForDiff(p) : ''
       if (i.append) { appendFileSync(p, content); try { rememberRead(ctx.sessionId, p, statSync(p)) } catch {} }
-      else writeTextAtomic(p, content)
+      else writeTextAtomic(p, content, ctx.sessionId)
       changed()
       const lines = content.split('\n').length
       const kind = i.append ? (existed ? 'append' : 'create') : existed ? 'modify' : 'create'
@@ -356,7 +470,7 @@ export const fileTools: Tool[] = [
       {
         path: { type: 'string', description: 'File path' },
         old_str: { type: 'string', description: 'Existing text block to replace (without line-number gutter)' },
-        new_str: { type: 'string', description: 'Replacement text block' },
+        new_str: { type: 'string', minLength: 0, description: 'Replacement text block; an empty value removes the matched block' },
         replace_all: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match' },
         edits: {
           type: 'array',
@@ -365,7 +479,7 @@ export const fileTools: Tool[] = [
             type: 'object',
             properties: {
               old_str: { type: 'string' },
-              new_str: { type: 'string' },
+              new_str: { type: 'string', minLength: 0 },
               replace_all: { type: 'boolean' }
             },
             required: ['old_str', 'new_str'],
@@ -407,7 +521,11 @@ export const fileTools: Tool[] = [
         totalCount += res.count
       }
 
-      writeTextAtomic(p, src)
+      try {
+        const nowSt = statSync(p)
+        if (nowSt.mtimeMs !== st.mtimeMs || nowSt.size !== st.size) return fail(`edit_file: ${STALE_GUIDANCE} (${p})`)
+      } catch { return fail(`edit_file: ${STALE_GUIDANCE} (${p})`) }
+      writeTextAtomic(p, src, ctx.sessionId)
       try { rememberRead(ctx.sessionId, p, statSync(p)) } catch {}
       changed()
       const diff = makeDiff(p, 'modify', before, src)
@@ -449,7 +567,7 @@ export const fileTools: Tool[] = [
     async run(i, ctx) {
       const files = Array.isArray(i.files) ? (i.files as Array<Record<string, unknown>>) : []
       if (!files.length || files.length > 20) return fail('apply_patch يحتاج ما بين 1 و20 ملفاً في files.')
-      interface Staged { p: string; before: string | undefined; next: string | null; label: string }
+      interface Staged { p: string; before: string | undefined; next: string | null; label: string; stamp?: { mtimeMs: number; size: number } }
       const staged: Staged[] = []
       const seen = new Set<string>()
       for (const entry of files) {
@@ -466,15 +584,34 @@ export const fileTools: Tool[] = [
         if (!isDelete && !hasContent && !edits.length) return fail(`apply_patch: ${p} يحتاج edits أو content أو delete:true.`)
         if (isDelete) {
           if (!existsSync(p)) return fail(`apply_patch: الملف المراد حذفه غير موجود: ${p} — لم يُكتب شيء.`)
+          let delSt
+          try { delSt = statSync(p) } catch { return fail(`apply_patch: تعذّر فحص الملف المراد حذفه: ${p} — لم يُكتب شيء.`) }
+          if (!delSt.isFile()) return fail(`apply_patch: delete يعمل على الملفات فقط — المسار مجلد أو عنصر آخر: ${p} — لم يُكتب شيء.`)
           staged.push({ p, before: readForDiff(p), next: null, label: 'حُذف' })
           continue
         }
         if (hasContent) {
-          const before = existsSync(p) ? readForDiff(p) : undefined
-          staged.push({ p, before, next: String(entry.content), label: before === undefined && !existsSync(p) ? 'أُنشئ' : 'عُدّل' })
+          const chainErr = parentChainError(p)
+          if (chainErr) return fail(`apply_patch: ${chainErr} (${p}) — لم يُكتب شيء.`)
+          const cExists = existsSync(p)
+          let cStamp: Staged['stamp']
+          if (cExists) {
+            let cSt
+            try { cSt = statSync(p) } catch { return fail(`apply_patch: تعذّر فحص الملف المستهدف: ${p} — لم يُكتب شيء.`) }
+            if (!cSt.isFile()) return fail(`apply_patch: المسار ليس ملفاً (مجلد أو عنصر آخر): ${p} — لم يُكتب شيء.`)
+            if (staleSinceRead(ctx.sessionId, p)) return fail(`apply_patch: ${STALE_GUIDANCE} (${p}) — لم يُكتب شيء.`)
+            cStamp = { mtimeMs: cSt.mtimeMs, size: cSt.size }
+          }
+          const before = cExists ? readForDiff(p) : undefined
+          staged.push({ p, before, next: String(entry.content), label: cExists ? 'عُدّل' : 'أُنشئ', stamp: cStamp })
           continue
         }
         if (!existsSync(p)) return fail(`apply_patch: الملف المراد تعديله غير موجود: ${p} — لم يُكتب شيء.`)
+        let eSt
+        try { eSt = statSync(p) } catch { return fail(`apply_patch: تعذّر فحص الملف المراد تعديله: ${p} — لم يُكتب شيء.`) }
+        if (!eSt.isFile()) return fail(`apply_patch: المسار ليس ملفاً (مجلد أو عنصر آخر): ${p} — لم يُكتب شيء.`)
+        if (eSt.size > MAX_EDIT_BYTES)
+          return fail(`apply_patch: الملف كبير جداً للتعديل (${(eSt.size / 1048576).toFixed(1)}MB > ${MAX_EDIT_BYTES / 1048576}MB): ${p} — لم يُكتب شيء.`)
         if (staleSinceRead(ctx.sessionId, p)) return fail(`apply_patch: ${STALE_GUIDANCE} (${p}) — لم يُكتب شيء.`)
         const rawBuf = readFileSync(p)
         if (isBinary(rawBuf)) return fail(`apply_patch: ${p} ثنائي أو غير نصي — لم يُكتب شيء.`)
@@ -487,16 +624,49 @@ export const fileTools: Tool[] = [
           if (!res.ok) return fail(`apply_patch: فشل التعديل في ${p}: ${res.error} — لم يُكتب شيء.`)
           src = res.next
         }
-        staged.push({ p, before: readForDiff(p), next: src, label: 'عُدّل' })
+        staged.push({ p, before: readForDiff(p), next: src, label: 'عُدّل', stamp: { mtimeMs: eSt.mtimeMs, size: eSt.size } })
       }
       for (const s of staged) {
-        if (s.next === null) rmSync(s.p, { recursive: true, force: true })
-        else {
-          mkdirSync(dirname(s.p), { recursive: true })
-          writeTextAtomic(s.p, s.next)
-          try { rememberRead(ctx.sessionId, s.p, statSync(s.p)) } catch {}
-        }
+        if (!s.stamp) continue
+        let nowSt
+        try { nowSt = statSync(s.p) } catch { return fail(`apply_patch: تغيّر ${s.p} أثناء تجهيز الرقعة — لم يُكتب شيء.`) }
+        if (nowSt.mtimeMs !== s.stamp.mtimeMs || nowSt.size !== s.stamp.size) return fail(`apply_patch: ${STALE_GUIDANCE} (${s.p}) — لم يُكتب شيء.`)
       }
+      const backups = new Map<string, string | null>()
+      const committed: Staged[] = []
+      const rollbackFailures: string[] = []
+      let commitError: string | null = null
+      try {
+        for (const s of staged) {
+          const bPath = existsSync(s.p) ? `${s.p}.ntbak-${process.pid}-${Date.now()}-${++siblingSeq}` : null
+          backups.set(s.p, bPath)
+          if (bPath) cpSync(s.p, bPath)
+        }
+        for (const s of staged) {
+          committed.push(s)
+          if (s.next === null) rmSync(s.p, { force: true })
+          else {
+            mkdirSync(dirname(s.p), { recursive: true })
+            writeTextAtomic(s.p, s.next, ctx.sessionId)
+            try { rememberRead(ctx.sessionId, s.p, statSync(s.p)) } catch {}
+          }
+        }
+      } catch (e) {
+        commitError = (e as Error).message
+        for (const s of [...committed].reverse()) {
+          try {
+            const bPath = backups.get(s.p)
+            if (bPath) cpSync(bPath, s.p, { force: true })
+            else rmSync(s.p, { force: true })
+          } catch (re) {
+            rollbackFailures.push(`${s.p}: ${(re as Error).message}`)
+          }
+        }
+      } finally {
+        for (const bPath of backups.values()) if (bPath) { try { rmSync(bPath, { force: true }) } catch {} }
+      }
+      if (commitError !== null)
+        return fail(`apply_patch: فشل أثناء الكتابة (${commitError})${rollbackFailures.length ? ` — تعذّر استرجاع: ${rollbackFailures.join('؛ ')}` : ` — أُعيد ${committed.length} ملفاً لحالتها الأصلية (الكل أو لا شيء).`}`)
       changed()
       const diff = staged[0] ? makeDiff(staged[0].p, staged[0].next === null ? 'delete' : staged[0].before === undefined ? 'create' : 'modify', staged[0].before ?? '', staged[0].next ?? '') : null
       const lines = staged.map((s) => `${s.label}: ${s.p}`).join('\n')
@@ -509,7 +679,9 @@ export const fileTools: Tool[] = [
     schema: schema({ path: { type: 'string', description: 'Path to delete' } }, ['path']),
     async run(i, ctx) {
       const p = resolvePath(ctx.cwd(), String(i.path))
-      if (!existsSync(p)) return ok('غير موجود أصلاً.')
+      let present = existsSync(p)
+      if (!present) { try { lstatSync(p); present = true } catch {} }
+      if (!present) return ok('غير موجود أصلاً.')
       const before = readForDiff(p)
       rmSync(p, { recursive: true, force: true })
       changed()
@@ -524,19 +696,26 @@ export const fileTools: Tool[] = [
     async run(i, ctx) {
       const a = resolvePath(ctx.cwd(), String(i.from))
       const b = resolvePath(ctx.cwd(), String(i.to))
+      if (a.toLowerCase() === b.toLowerCase()) return fail('المصدر والوجهة هما المسار نفسه — لا شيء لنقله.')
       if (!existsSync(a)) return fail('المصدر غير موجود.')
+      let aSt
+      try { aSt = statSync(a) } catch (e) { return fail(`تعذّر فحص المصدر: ${(e as Error).message}`) }
+      if (aSt.isDirectory() && underDir(a, b)) return fail(`لا يمكن نقل مجلد داخل نفسه: من ${a} إلى ${b}`)
+      const mChain = parentChainError(b)
+      if (mChain) return fail(`move_path: ${mChain} (${b})`)
       mkdirSync(dirname(b), { recursive: true })
       let crossDevice = false
+      let sourceLeft = false
       try {
         renameSync(a, b)
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e
+        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') return fail(`تعذّر النقل: ${(e as Error).message}`)
         crossDevice = true
         cpSync(a, b, { recursive: true })
-        rmSync(a, { recursive: true, force: true })
+        try { rmSync(a, { recursive: true, force: true }) } catch { sourceLeft = true }
       }
       changed()
-      return ok(crossDevice ? `نُقل إلى ${b} (عبر نسخ ثم حذف)` : `نُقل إلى ${b}`)
+      return ok(crossDevice ? (sourceLeft ? `نُسخ إلى ${b} وبقي المصدر ${a} لتعذّر حذفه بعد النسخ` : `نُقل إلى ${b} (عبر نسخ ثم حذف)`) : `نُقل إلى ${b}`)
     }
   },
   {
@@ -545,6 +724,13 @@ export const fileTools: Tool[] = [
     schema: schema({ path: { type: 'string', description: 'Directory path' } }, ['path']),
     async run(i, ctx) {
       const p = resolvePath(ctx.cwd(), String(i.path))
+      if (existsSync(p)) {
+        let mSt
+        try { mSt = statSync(p) } catch (e) { return fail(`تعذّر فحص المسار: ${(e as Error).message}`) }
+        if (!mSt.isDirectory()) return fail(`يوجد عنصر غير مجلد بهذا المسار: ${p}`)
+      }
+      const dChain = parentChainError(p)
+      if (dChain) return fail(`make_dir: ${dChain} (${p})`)
       mkdirSync(p, { recursive: true })
       changed()
       return ok('تم.')
@@ -562,6 +748,7 @@ export const fileTools: Tool[] = [
       const out: string[] = [root]
       let n = 0
       const rec = (dir: string, depth: number, prefix: string) => {
+        if (n > 400) return
         let ents: import('fs').Dirent[]
         try { ents = readdirSync(dir, { withFileTypes: true }) } catch { return }
         ents.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
@@ -590,13 +777,13 @@ export const fileTools: Tool[] = [
     async run(i, ctx) {
       const base = resolvePath(ctx.cwd(), String(i.path ?? '.'))
       if (!existsSync(base)) return fail(`غير موجود: ${base}`)
-      const re = globToRegex(String(i.pattern).replace(/\\/g, '/'))
+      const matchGlob = compileGlob(String(i.pattern).replace(/\\/g, '/'))
       const hits: string[] = []
       let walked = 0
       for await (const f of walkAsync(base, 20000, ctx.signal)) {
         walked++
         const r = rel(base, f)
-        if (re.test(r) || (!String(i.pattern).includes('/') && re.test(r.split('/').pop()!))) hits.push(r)
+        if (matchGlob(r) || (!String(i.pattern).includes('/') && matchGlob(r.split('/').pop()!))) hits.push(r)
         if (hits.length >= 300) break
       }
       const capped = hits.length >= 300 || walked >= 20000
@@ -617,7 +804,8 @@ export const fileTools: Tool[] = [
         multiline: { type: 'boolean', description: 'Allow the pattern to span multiple lines (regex mode)' },
         ignore_case: { type: 'boolean', description: 'Case-insensitive match' },
         context: { type: 'number', description: 'Optional number of context lines before/after each match (0–5)' },
-        max_results: { type: 'number', description: 'Maximum matches to return (default 100, max 400)' }
+        max_results: { type: 'number', description: 'Maximum matches to return (default 100, max 400)' },
+        offset: { type: 'number', description: 'Skip this many matches before returning (pagination; default 0, max 10000)' }
       },
       ['pattern']
     ),
@@ -628,6 +816,7 @@ export const fileTools: Tool[] = [
       const patternText = mode === 'literal' ? String(i.pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : String(i.pattern)
       let re: RegExp
       try { re = new RegExp(patternText, (i.ignore_case ? 'i' : '') + (i.multiline && mode === 'regex' ? 's' : '')) } catch (e) { return fail(`تعبير نمطي غير صالح: ${(e as Error).message}`) }
+      if (mode !== 'literal' && looksCatastrophicPattern(patternText)) return fail('النمط قد يعلّق المحرك (تكرار متداخل أو سلاسل .* طويلة جداً) — بسّط النمط أو استخدم mode="literal" للنص الحرفي أو قسّم البحث على كلمات مفتاحية أبسط.')
       const displayLine = (text: string, matchText?: string): string => {
         const t = text.trim()
         if (t.length <= 220) return t
@@ -637,24 +826,46 @@ export const fileTools: Tool[] = [
         return `${start > 0 ? '…' : ''}${t.slice(start, start + 220)}${start + 220 < t.length ? '…' : ''}`
       }
       const include = String(i.include ?? '')
-      const inc = include ? globToRegex(include) : null
-      const max = Math.min(Number(i.max_results) || 100, 400)
+      const inc = include ? compileGlob(include) : null
+      const max = Math.max(1, Math.min(Number(i.max_results) || 100, 400))
+      const offset = Math.min(Math.max(Math.floor(Number(i.offset) || 0), 0), 10000)
       const ctxLines = Math.min(Math.max(Number(i.context) || 0, 0), 5)
       const hits: string[] = []
+      let seenHits = 0
+      let scanned = 0
       const isSingleFile = statSync(base).isFile()
+      const collect = (entry: string): boolean => {
+        seenHits++
+        if (seenHits <= offset) return false
+        hits.push(entry)
+        return hits.length >= max
+      }
+      const stopNote = (word = 'نتيجة'): string => {
+        const base = `[... توقف عند ${max} ${word} بعد فحص ${scanned} ملفاً`
+        return offset > 0 ? `${base} — تابع بـ offset=${offset + hits.length} لـ${hits.length} ${word} إضافية ...]` : `${base}]`
+      }
       let skippedSensitive = 0
       let skippedSize = 0
-      let scanned = 0
+      let skippedBinary = 0
       const iter = isSingleFile ? (async function* () { yield base })() : walkAsync(base, 20000, ctx.signal)
       for await (const f of iter) {
         if (ctx.signal.aborted) break
-        if (!isSingleFile && isSensitivePath(f)) {
-          skippedSensitive++
-          continue
+        if (!isSingleFile) {
+          let sens = isSensitivePath(f)
+          if (!sens) {
+            try {
+              const rp = realpathSync(f)
+              sens = rp.toLowerCase() !== f.toLowerCase() && isSensitivePath(rp)
+            } catch {}
+          }
+          if (sens) {
+            skippedSensitive++
+            continue
+          }
         }
         if (inc) {
           const r = rel(base, f) || f.replace(/\\/g, '/').split('/').pop()!
-          if (!inc.test(r) && !(!include.includes('/') && inc.test(r.split('/').pop()!))) continue
+          if (!inc(r) && !(!include.includes('/') && inc(r.split('/').pop()!))) continue
         }
         let buf: Buffer
         try {
@@ -666,24 +877,20 @@ export const fileTools: Tool[] = [
           buf = await readFileAsync(f)
         } catch { continue }
         scanned++
-        if (isBinary(buf)) continue
+        if (isBinary(buf)) { skippedBinary++; continue }
         const text = buf.toString('utf8')
         const lines = text.split(/\r?\n/)
         const fileLabel = rel(base, f) || f
         if (mode === 'files') {
           const hit = lines.some((l) => re.test(l))
-          if (hit) {
-            hits.push(fileLabel)
-            if (hits.length >= max) return ok(hits.join('\n') + `\n[... توقف عند ${max} ملفاً بعد فحص ${scanned} ملفاً]`)
-          }
+          if (hit && collect(fileLabel)) return ok(hits.join('\n') + `\n${stopNote('ملفاً')}`)
           continue
         }
         if (i.multiline && mode === 'regex') {
           const gre = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g')
           for (const m of text.matchAll(gre)) {
             const lineNo = text.slice(0, m.index).split('\n').length
-            hits.push(`${fileLabel}:${lineNo}: ${displayLine(lines[lineNo - 1] ?? '', m[0].split('\n')[0])}`)
-            if (hits.length >= max) return ok(hits.join('\n') + `\n[... توقف عند ${max} نتيجة بعد فحص ${scanned} ملفاً]`)
+            if (collect(`${fileLabel}:${lineNo}: ${displayLine(lines[lineNo - 1] ?? '', m[0].split('\n')[0])}`)) return ok(hits.join('\n') + `\n${stopNote()}`)
           }
           continue
         }
@@ -697,15 +904,16 @@ export const fileTools: Tool[] = [
             for (let c = s; c <= e; c++) {
               block.push(`${fileLabel}:${c + 1}${c === k ? ':' : '-'} ${c === k ? displayLine(lines[c], m[0]) : lines[c].trim().slice(0, 220)}`)
             }
-            hits.push(block.join('\n'))
+            if (collect(block.join('\n'))) return ok(hits.join('\n') + `\n${stopNote()}`)
           } else {
-            hits.push(`${fileLabel}:${k + 1}: ${displayLine(lines[k], m[0])}`)
+            if (collect(`${fileLabel}:${k + 1}: ${displayLine(lines[k], m[0])}`)) return ok(hits.join('\n') + `\n${stopNote()}`)
           }
-          if (hits.length >= max) return ok(hits.join('\n') + `\n[... توقف عند ${max} نتيجة بعد فحص ${scanned} ملفاً]`)
         }
       }
       const notes: string[] = [`فُحص ${scanned} ملفاً`]
+      if (offset > 0) notes.push(`offset=${offset} (أُعيدت ${hits.length} نتيجة بعد تخطّي ${Math.min(offset, seenHits)})`)
       if (skippedSize) notes.push(`تُخطّي ${skippedSize} ملفاً أكبر من 2MB`)
+      if (skippedBinary) notes.push(`تُخطّي ${skippedBinary} ملفاً ثنائياً (قد يشمل ملفات UTF-16)`)
       if (scanned + skippedSize >= 20000) notes.push('بلغ فحص الحد الأقصى (20000 ملف) — قد توجد نتائج أخرى')
       if (skippedSensitive) notes.push(`تُخطّي ${skippedSensitive} ملفاً حساساً (أسرار/مفاتيح) — مرّر مساره مباشرة إن احتجت قراءته بموافقتك`)
       return ok((hits.length ? hits.join('\n') : 'لا نتائج.') + `\n[${notes.join('؛ ')}]`)

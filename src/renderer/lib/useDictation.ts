@@ -3,54 +3,6 @@ import type { Lang } from '@shared/types'
 
 export type DictationError = 'unsupported' | 'denied' | 'failed'
 
-interface SpeechResultLike {
-  isFinal: boolean
-  alt: Array<{ transcript: string }>
-}
-
-interface SpeechEventLike {
-  resultIndex: number
-  results: ArrayLike<SpeechResultLike>
-}
-
-interface SpeechErrorLike {
-  error: string
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean
-  interimResults: boolean
-  lang: string
-  onresult: ((event: SpeechEventLike) => void) | null
-  onerror: ((event: SpeechErrorLike) => void) | null
-  onend: (() => void) | null
-  start: () => void
-  stop: () => void
-  abort: () => void
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike
-
-function recognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor
-    webkitSpeechRecognition?: SpeechRecognitionCtor
-  }
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null
-}
-
-function appendSpoken(base: string, chunk: string): string {
-  if (!chunk) return base
-  if (!base) return chunk
-  if (base.endsWith(' ') || base.endsWith('\n') || chunk.startsWith(' ') || chunk.startsWith('\n')) return `${base}${chunk}`
-  return `${base} ${chunk}`
-}
-
-const RAPID_END_MS = 500
-const RAPID_END_LIMIT = 4
-const STOP_FLUSH_TIMEOUT_MS = 1500
-
 export interface Dictation {
   supported: boolean
   recording: boolean
@@ -62,26 +14,55 @@ export interface Dictation {
   peekFinalText: () => string
 }
 
+const MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
+const SEGMENT_MS = 5000
+const CLAIM_WINDOW_MS = 2000
+
+function recordingSupported(): boolean {
+  return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined'
+}
+
+function pickMime(): string {
+  return MIME_CANDIDATES.find((m) => MediaRecorder.isTypeSupported(m)) ?? ''
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onerror = () => reject(r.error ?? new Error('read failed'))
+    r.onload = () => {
+      const s = String(r.result ?? '')
+      resolve(s.includes(',') ? s.slice(s.indexOf(',') + 1) : s)
+    }
+    r.readAsDataURL(blob)
+  })
+}
+
 export function useDictation(options: {
   lang: Lang
   onText: (text: string) => void
   onError: (code: DictationError) => void
 }): Dictation {
-  const [supported] = useState(() => recognitionCtor() !== null)
+  const [supported] = useState(recordingSupported)
   const [recording, setRecording] = useState(false)
   const [seconds, setSeconds] = useState(0)
   const [interim, setInterim] = useState('')
-  const recRef = useRef<SpeechRecognitionLike | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const recorderRef = useRef<MediaRecorder | null>(null)
   const activeRef = useRef(false)
+  const startingRef = useRef(false)
   const discardRef = useRef(false)
   const stoppingRef = useRef(false)
-  const finalRef = useRef('')
-  const interimRef = useRef('')
   const startedAtRef = useRef(0)
-  const runStartedAtRef = useRef(0)
-  const rapidEndsRef = useRef(0)
   const timerRef = useRef<number | null>(null)
-  const stopTimerRef = useRef<number | null>(null)
+  const segmentTimerRef = useRef<number | null>(null)
+  const genRef = useRef(0)
+  const finalsRef = useRef<string[]>([])
+  const queueRef = useRef<Promise<void>>(Promise.resolve())
+  const mimeRef = useRef('')
+  const claimedAtRef = useRef(0)
+  const stoppingAtRef = useRef(0)
+  const errorNotifiedRef = useRef(false)
   const onTextRef = useRef(options.onText)
   const onErrorRef = useRef(options.onError)
   onTextRef.current = options.onText
@@ -96,173 +77,237 @@ export function useDictation(options: {
     }
   }, [])
 
-  const clearStopTimer = useCallback(() => {
-    if (stopTimerRef.current !== null) {
-      window.clearTimeout(stopTimerRef.current)
-      stopTimerRef.current = null
+  const clearSegmentTimer = useCallback(() => {
+    if (segmentTimerRef.current !== null) {
+      window.clearInterval(segmentTimerRef.current)
+      segmentTimerRef.current = null
     }
   }, [])
 
-  const finalize = useCallback(
-    (keep: boolean, abortRec: boolean) => {
-      if (!activeRef.current) return
-      activeRef.current = false
-      stoppingRef.current = false
-      setRecording(false)
-      clearTimer()
-      clearStopTimer()
-      const rec = recRef.current
-      recRef.current = null
-      const finalText = keep && !discardRef.current ? appendSpoken(finalRef.current, interimRef.current).trim() : ''
-      discardRef.current = false
-      finalRef.current = ''
-      interimRef.current = ''
-      rapidEndsRef.current = 0
-      setInterim('')
-      setSeconds(0)
-      if (abortRec) {
+  const joinedFinals = useCallback((): string => finalsRef.current.filter(Boolean).join(' '), [])
+
+  const stopTracks = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop())
+    streamRef.current = null
+  }, [])
+
+  const enqueueTranscribe = useCallback(
+    (blob: Blob, type: string, gen: number) => {
+      queueRef.current = queueRef.current.then(async () => {
+        if (discardRef.current || gen !== genRef.current) return
         try {
-          rec?.abort()
-        } catch {}
-      }
-      if (finalText) onTextRef.current(finalText)
+          const text = await window.nt.dictation.transcribe(await blobToBase64(blob), type, langRef.current === 'ar' ? 'ar' : 'en')
+          if (discardRef.current || gen !== genRef.current) return
+          const trimmed = text.trim()
+          if (trimmed) {
+            finalsRef.current.push(trimmed)
+            if (activeRef.current) setInterim(joinedFinals())
+          }
+        } catch {
+          if (discardRef.current || gen !== genRef.current || errorNotifiedRef.current) return
+          errorNotifiedRef.current = true
+          onErrorRef.current('failed')
+        }
+      })
     },
-    [clearStopTimer, clearTimer]
+    [joinedFinals]
   )
 
-  const start = useCallback(() => {
-    const Ctor = recognitionCtor()
-    if (!Ctor) {
-      onErrorRef.current('unsupported')
-      return
-    }
-    if (activeRef.current) return
-    let rec: SpeechRecognitionLike
-    try {
-      rec = new Ctor()
-    } catch {
-      onErrorRef.current('failed')
-      return
-    }
-    discardRef.current = false
+  const finalizeSegment = useCallback((): Promise<void> => {
+    const rec = recorderRef.current
+    if (!rec) return Promise.resolve()
+    recorderRef.current = null
+    if (rec.state === 'inactive') return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const prev = rec.onstop
+      rec.onstop = (e) => {
+        prev?.call(rec, e)
+        resolve()
+      }
+      try {
+        rec.stop()
+      } catch {
+        resolve()
+      }
+    })
+  }, [])
+
+  const failRecording = useCallback(() => {
+    activeRef.current = false
     stoppingRef.current = false
-    rapidEndsRef.current = 0
-    finalRef.current = ''
-    interimRef.current = ''
-    setInterim('')
+    recorderRef.current = null
+    clearTimer()
+    clearSegmentTimer()
+    stopTracks()
+    setRecording(false)
     setSeconds(0)
-    startedAtRef.current = Date.now()
-    runStartedAtRef.current = startedAtRef.current
-    rec.continuous = true
-    rec.interimResults = true
-    rec.lang = langRef.current === 'ar' ? 'ar-SA' : 'en-US'
-    rec.onresult = (event) => {
-      if (recRef.current !== rec || discardRef.current) return
-      let interimText = ''
-      let sawResult = false
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i]
-        const transcript = result?.alt?.[0]?.transcript ?? ''
-        if (!transcript) continue
-        sawResult = true
-        if (result.isFinal) finalRef.current = appendSpoken(finalRef.current, transcript)
-        else interimText = appendSpoken(interimText, transcript)
-      }
-      if (sawResult) rapidEndsRef.current = 0
-      interimRef.current = interimText
-      setInterim(interimText)
+    setInterim('')
+    finalsRef.current = []
+    if (!errorNotifiedRef.current) {
+      errorNotifiedRef.current = true
+      onErrorRef.current('failed')
     }
-    rec.onerror = (event) => {
-      if (recRef.current !== rec || !activeRef.current) return
-      if (discardRef.current || stoppingRef.current) return
-      if (event.error === 'no-speech') return
-      const code: DictationError =
-        event.error === 'not-allowed' || event.error === 'service-not-allowed' ? 'denied' : 'failed'
-      finalize(true, true)
-      onErrorRef.current(code)
-    }
-    rec.onend = () => {
-      if (recRef.current !== rec || !activeRef.current) return
-      if (discardRef.current) {
-        finalize(false, false)
-        return
+  }, [clearSegmentTimer, clearTimer, stopTracks])
+
+  const startSegmentRecorder = useCallback(
+    (gen: number): boolean => {
+      const stream = streamRef.current
+      if (!stream) return false
+      const mime = mimeRef.current
+      let rec: MediaRecorder
+      try {
+        rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      } catch {
+        return false
       }
-      if (stoppingRef.current) {
-        finalize(true, false)
-        return
+      const chunks: Blob[] = []
+      rec.ondataavailable = (e) => {
+        if (e.data?.size) chunks.push(e.data)
       }
-      rapidEndsRef.current = Date.now() - runStartedAtRef.current < RAPID_END_MS ? rapidEndsRef.current + 1 : 0
-      if (rapidEndsRef.current >= RAPID_END_LIMIT) {
-        finalize(true, false)
-        onErrorRef.current('failed')
-        return
+      rec.onstop = () => {
+        const type = rec.mimeType || mime || 'audio/webm'
+        const blob = new Blob(chunks, { type })
+        if (blob.size && !discardRef.current && gen === genRef.current) enqueueTranscribe(blob, type, gen)
       }
-      runStartedAtRef.current = Date.now()
+      recorderRef.current = rec
       try {
         rec.start()
       } catch {
-        finalize(true, false)
-        onErrorRef.current('failed')
+        recorderRef.current = null
+        return false
       }
+      return true
+    },
+    [enqueueTranscribe]
+  )
+
+  const finishRecording = useCallback(
+    async (gen: number) => {
+      await finalizeSegment()
+      stopTracks()
+      clearTimer()
+      clearSegmentTimer()
+      if (gen === genRef.current && !discardRef.current) {
+        setRecording(false)
+        setSeconds(0)
+        setInterim('')
+      }
+      await queueRef.current
+      stoppingRef.current = false
+      if (gen !== genRef.current || discardRef.current) return
+      activeRef.current = false
+      const claimed = claimedAtRef.current > 0 && stoppingAtRef.current >= claimedAtRef.current && stoppingAtRef.current - claimedAtRef.current <= CLAIM_WINDOW_MS
+      const text = joinedFinals()
+      finalsRef.current = []
+      claimedAtRef.current = 0
+      stoppingAtRef.current = 0
+      if (!claimed && text) onTextRef.current(text)
+    },
+    [clearSegmentTimer, clearTimer, finalizeSegment, joinedFinals, stopTracks]
+  )
+
+  const start = useCallback(() => {
+    if (!recordingSupported()) {
+      onErrorRef.current('unsupported')
+      return
     }
-    recRef.current = rec
-    activeRef.current = true
-    setRecording(true)
-    clearTimer()
-    timerRef.current = window.setInterval(() => {
-      setSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)))
-    }, 250)
-    try {
-      rec.start()
-    } catch {
-      finalize(false, false)
-      onErrorRef.current('failed')
-    }
-  }, [clearTimer, finalize])
+    if (activeRef.current || startingRef.current || stoppingRef.current) return
+    const gen = ++genRef.current
+    discardRef.current = false
+    stoppingRef.current = false
+    claimedAtRef.current = 0
+    stoppingAtRef.current = 0
+    errorNotifiedRef.current = false
+    finalsRef.current = []
+    queueRef.current = Promise.resolve()
+    setInterim('')
+    startedAtRef.current = Date.now()
+    setSeconds(0)
+    startingRef.current = true
+    void (async () => {
+      let stream: MediaStream
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      } catch (e) {
+        startingRef.current = false
+        if (gen === genRef.current) onErrorRef.current(e instanceof DOMException && e.name === 'NotAllowedError' ? 'denied' : 'failed')
+        return
+      }
+      startingRef.current = false
+      if (discardRef.current || gen !== genRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      streamRef.current = stream
+      mimeRef.current = pickMime()
+      activeRef.current = true
+      setRecording(true)
+      clearTimer()
+      timerRef.current = window.setInterval(() => {
+        setSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)))
+      }, 250)
+      if (!startSegmentRecorder(gen)) {
+        failRecording()
+        return
+      }
+      clearSegmentTimer()
+      segmentTimerRef.current = window.setInterval(() => {
+        void (async () => {
+          if (!activeRef.current || stoppingRef.current || discardRef.current || gen !== genRef.current) return
+          await finalizeSegment()
+          if (!activeRef.current || stoppingRef.current || discardRef.current || gen !== genRef.current) return
+          if (!startSegmentRecorder(gen)) failRecording()
+        })()
+      }, SEGMENT_MS)
+    })()
+  }, [clearSegmentTimer, clearTimer, failRecording, finalizeSegment, startSegmentRecorder])
 
   const stop = useCallback(() => {
     if (!activeRef.current || stoppingRef.current) return
     stoppingRef.current = true
-    try {
-      recRef.current?.stop()
-    } catch {
-      finalize(true, true)
-      return
-    }
-    clearStopTimer()
-    stopTimerRef.current = window.setTimeout(() => {
-      stopTimerRef.current = null
-      if (activeRef.current && stoppingRef.current) finalize(true, true)
-    }, STOP_FLUSH_TIMEOUT_MS)
-  }, [clearStopTimer, finalize])
+    stoppingAtRef.current = Date.now()
+    clearSegmentTimer()
+    void finishRecording(genRef.current)
+  }, [clearSegmentTimer, finishRecording])
 
   const cancel = useCallback(() => {
-    if (!activeRef.current) {
-      discardRef.current = false
-      return
-    }
     discardRef.current = true
-    finalize(false, true)
-  }, [finalize])
+    genRef.current++
+    finalsRef.current = []
+    claimedAtRef.current = 0
+    stoppingAtRef.current = 0
+    clearSegmentTimer()
+    clearTimer()
+    void finalizeSegment()
+    activeRef.current = false
+    stoppingRef.current = false
+    stopTracks()
+    recorderRef.current = null
+    setRecording(false)
+    setSeconds(0)
+    setInterim('')
+  }, [clearSegmentTimer, clearTimer, finalizeSegment, stopTracks])
 
   useEffect(() => {
     return () => {
+      discardRef.current = true
+      genRef.current++
       activeRef.current = false
       stoppingRef.current = false
-      discardRef.current = true
       clearTimer()
-      clearStopTimer()
-      try {
-        recRef.current?.abort()
-      } catch {}
-      recRef.current = null
+      clearSegmentTimer()
+      void finalizeSegment()
+      stopTracks()
+      recorderRef.current = null
     }
-  }, [clearStopTimer, clearTimer])
+  }, [clearSegmentTimer, clearTimer, finalizeSegment, stopTracks])
 
-  const peekFinalText = useCallback(
-    () => (activeRef.current && !discardRef.current ? appendSpoken(finalRef.current, interimRef.current).trim() : ''),
-    []
-  )
+  const peekFinalText = useCallback(() => {
+    if (!activeRef.current && !stoppingRef.current) return ''
+    claimedAtRef.current = Date.now()
+    setInterim('')
+    return joinedFinals()
+  }, [joinedFinals])
 
   return { supported, recording, seconds, interim, start, stop, cancel, peekFinalText }
 }

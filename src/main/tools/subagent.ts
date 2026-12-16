@@ -11,8 +11,11 @@ import { withRetry } from '../providers/retry'
 import { Block, LlmError, Msg } from '../providers/types'
 import { ResolvedTarget, resolveModel } from '../store/providers'
 import { isLocalBaseUrl } from '../../shared/trusted'
+import { isMadarEndpoint } from '../../shared/endpoint'
 import { abortError, clip, errMsg, isAbort, uid } from '../util/index'
 import { pickModelRef } from '../agent/modelRef'
+import { LoopGuard } from '../agent/loopGuard'
+import { OPERATOR_PERSONA } from '../agent/persona'
 import { shrinkOld } from '../agent/context'
 import { executeTool } from '../agent/toolExecutor'
 import { getSession, type Session } from '../agent/session'
@@ -91,7 +94,9 @@ export const EXECUTE_TOOLS = new Set([
   'skill_list'
 ])
 
-const CHILD_DISALLOWED = new Set(['enter_plan_mode', 'exit_plan_mode', 'spawn_agent', 'send_message', 'task_output', 'task_stop', 'create_workflow', 'amend_workflow', 'fill_workflow_hole', 'eval_workflow_snippet', 'get_workflow_run', 'list_workflow_runs', 'resume_workflow_run', 'save_workflow', 'list_saved_workflows'])
+const CHILD_DISALLOWED = new Set(['enter_plan_mode', 'exit_plan_mode', 'spawn_agent', 'send_message', 'task_output', 'task_stop', 'create_workflow', 'amend_workflow', 'fill_workflow_hole', 'eval_workflow_snippet', 'get_workflow_run', 'list_workflow_runs', 'resume_workflow_run', 'stop_workflow', 'resolve_workflow_question', 'save_workflow', 'list_saved_workflows', 'send_to_session', 'wait_sessions', 'read_session', 'list_sessions', 'ask_user', 'create_project', 'open_project'])
+
+const RESERVED_AGENT_NAMES = new Set(['explore', 'general-purpose', 'execute'])
 
 export const EXPLORE_PROMPT = `You are Pilot Explore, a file search and codebase research specialist for Pilot. You excel at thoroughly navigating and exploring codebases.
 
@@ -116,8 +121,6 @@ Guidelines:
 - Use glob for broad file pattern matching
 - Use grep for searching file contents with regex
 - Use read_file when you know the specific file path you need to read
-- Use run_command ONLY for read-only operations (git status, git log, git diff, cat, head, tail, ls/dir, findstr)
-- NEVER use run_command for: mkdir, touch, rm, cp, mv, git add, git commit, npm install, pip install, or any file creation/modification
 - Adapt your search approach based on the thoroughness level specified by the caller
 - Communicate your final report directly as a regular message - do NOT attempt to create files
 
@@ -167,7 +170,7 @@ export interface AgentDef {
 function fmList(v: string): string[] {
   const t = v.trim().replace(/^\[/, '').replace(/\]$/, '')
   if (!t) return []
-  return t.split(',').map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
+  return t.split(',').map((x) => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean).slice(0, 64)
 }
 
 export function parseAgentDef(raw: string, fallbackName: string, source = ''): AgentDef {
@@ -188,7 +191,7 @@ export function parseAgentDef(raw: string, fallbackName: string, source = ''): A
         else if (m[1] === 'model') def.model = v
         else if (m[1] === 'maxTurns') {
           const n = Number(v)
-          if (Number.isInteger(n) && n > 0) def.maxTurns = n
+          if (Number.isInteger(n) && n > 0) def.maxTurns = Math.min(n, 200)
         } else if (m[1] === 'tools') def.tools = fmList(v)
         else if (m[1] === 'disallowedTools') def.disallowedTools = fmList(v)
       }
@@ -221,10 +224,11 @@ export function loadAgentDefs(ctx?: ToolContext | null): AgentDef[] {
     for (const f of files) {
       const p = join(dir, f)
       try {
-        if (!statSync(p).isFile()) continue
+        const st = statSync(p)
+        if (!st.isFile() || st.size > 256 * 1024) continue
         const def = parseAgentDef(readFileSync(p, 'utf8'), f.replace(/\.md$/i, ''), p)
         const key = def.name.toLowerCase()
-        if (seen.has(key) || !def.name) continue
+        if (seen.has(key) || !def.name || RESERVED_AGENT_NAMES.has(key)) continue
         seen.add(key)
         out.push(def)
       } catch {}
@@ -295,6 +299,7 @@ export class SubagentRun {
   report = ''
   completed = false
   private chain: Promise<unknown> = Promise.resolve()
+  private guard = new LoopGuard()
 
   opts: {
     system: string
@@ -439,10 +444,17 @@ export class SubagentRun {
             await runSubTool(u)
           }
         }
+        const verdict = this.guard.check(uses, results)
         const resultBlocks: Block[] = uses.map((u) => {
           const r = results.get(u.id) ?? { content: 'لم تنفذ', isError: true }
           return { type: 'tool_result', tool_use_id: u.id, content: r.content, is_error: !!r.isError }
         })
+        if (verdict.warning) {
+          resultBlocks.push({ type: 'text', text: verdict.warning })
+          this.trace.push(`⚠ تنبيه تكرار: ${verdict.warning.slice(0, 160)}`)
+          this.emitProgress(verdict.warning.slice(0, 200))
+          if (this.opts.owner) send('agent:event', { t: 'notice', sessionId: this.opts.owner.id, level: 'warn', text: verdict.warning.slice(0, 300) })
+        }
         this.messages.push({ role: 'user', content: resultBlocks })
       }
       const partial = lastText ? `\nآخر نص من الوكيل:\n${lastText}` : ''
@@ -469,9 +481,24 @@ interface AgentEntry {
   abort: AbortController
   promise: Promise<SubagentAskResult> | null
   lastResult: SubagentAskResult | null
+  sendsInFlight: number
+  baseCallId?: string
+  modelNote?: string
 }
 
+const MAX_RUNNING_SUBAGENTS = 16
+const MAX_AGENT_ENTRIES = 64
+const PENDING_NOTIFICATION_CAP = 20
+
 const agents = new Map<string, AgentEntry>()
+
+function pruneAgentEntries(exceptId: string): void {
+  while (agents.size > MAX_AGENT_ENTRIES) {
+    const oldest = [...agents.entries()].find(([id, e]) => id !== exceptId && e.status !== 'running')
+    if (!oldest) break
+    agents.delete(oldest[0])
+  }
+}
 
 export function getAgentEntry(id: string): AgentEntry | undefined {
   return agents.get(id)
@@ -481,7 +508,7 @@ export function listAgentEntries(): AgentEntry[] {
   return [...agents.values()]
 }
 
-function resolveTargets(ctx: ToolContext, modelOverride: string | null): { targets: RunTarget; error?: string } {
+function resolveTargets(ctx: ToolContext, modelOverride: string | null): { targets: RunTarget; error?: string; fallbackNote?: string } {
   const settings = ctx.settings()
   const owner = getSession(ctx.sessionId)
   const override =
@@ -490,11 +517,14 @@ function resolveTargets(ctx: ToolContext, modelOverride: string | null): { targe
       : null
   const primary = pickModelRef([override?.providerId && override?.modelId ? override : null, owner?.model, settings.defaultModel], resolveModel)
   if (!primary) return { targets: { primary: null as unknown as ResolvedTarget, fallback: null }, error: 'لا يوجد نموذج متاح لتشغيل الوكيل الفرعي.' }
-  if (!primary.provider.apiKey && !primary.provider.keyless && !isLocalBaseUrl(primary.provider.baseUrl))
+  if (!primary.provider.apiKey && !primary.provider.keyless && !isLocalBaseUrl(primary.provider.baseUrl) && !isMadarEndpoint(primary.provider.baseUrl))
     return { targets: { primary, fallback: null }, error: `مفتاح API غير محفوظ للمزود «${primary.provider.name}».` }
   const fallbackTarget = resolveModel(settings.fallbackModel)
-  const fallback = fallbackTarget && (fallbackTarget.provider.apiKey || fallbackTarget.provider.keyless || isLocalBaseUrl(fallbackTarget.provider.baseUrl)) ? fallbackTarget : null
-  return { targets: { primary, fallback } }
+  const fallback = fallbackTarget && (fallbackTarget.provider.apiKey || fallbackTarget.provider.keyless || isLocalBaseUrl(fallbackTarget.provider.baseUrl) || isMadarEndpoint(fallbackTarget.provider.baseUrl)) ? fallbackTarget : null
+  const requested = String(modelOverride ?? '').trim()
+  const honored = !!override?.providerId && !!override?.modelId && primary.provider.id === override.providerId && primary.model.id === override.modelId
+  const fallbackNote = requested && !honored ? `النموذج المطلوب «${requested}» غير متاح — شُغّل الوكيل الفرعي بـ «${primary.provider.id}/${primary.model.id}» بدلاً منه.` : undefined
+  return { targets: { primary, fallback }, fallbackNote }
 }
 
 function resolveDef(ctx: ToolContext, agentField: unknown): AgentDef {
@@ -508,7 +538,8 @@ function resolveDef(ctx: ToolContext, agentField: unknown): AgentDef {
 }
 
 function allowedFor(def: AgentDef): Set<string> {
-  const base = def.tools && def.tools.includes('*') ? new Set<string>([...EXECUTE_TOOLS, ...EXPLORE_TOOLS]) : new Set<string>((def.tools ?? []).filter((n) => !!getTool(n)))
+  const wanted = def.tools
+  const base = !wanted?.length || wanted.includes('*') ? new Set<string>([...EXECUTE_TOOLS, ...EXPLORE_TOOLS]) : new Set<string>(wanted.filter((n) => !!getTool(n)))
   for (const d of def.disallowedTools ?? []) base.delete(d)
   for (const d of CHILD_DISALLOWED) base.delete(d)
   return base
@@ -517,7 +548,7 @@ function allowedFor(def: AgentDef): Set<string> {
 function buildSystem(def: AgentDef, ctx: ToolContext, extraPersona?: string, systemOverride?: string): string {
   const settings = ctx.settings()
   const persona = extraPersona?.trim()
-  const parts = [systemOverride?.trim() ? systemOverride : def.systemPrompt || GENERAL_PROMPT]
+  const parts = [systemOverride?.trim() ? systemOverride : def.systemPrompt || GENERAL_PROMPT, '', OPERATOR_PERSONA]
   if (persona) parts.push('', persona)
   parts.push('', SUBAGENT_NOTES, '', `# ENVIRONMENT\nWorking directory: ${ctx.cwd()}\nWorkspace root: ${settings.workspaceRoot}`)
   return parts.join('\n')
@@ -533,8 +564,8 @@ export function createSubagentRun(opts: {
   signal?: AbortSignal
   maxSteps?: number
   onProgress?: (line: string) => void
-}): { run: SubagentRun; error?: string; targets?: RunTarget; cleanup: () => void } {
-  const { targets, error } = resolveTargets(opts.ctx, opts.modelOverride ?? (opts.def.model || null))
+}): { run: SubagentRun; error?: string; targets?: RunTarget; fallbackNote?: string; cleanup: () => void } {
+  const { targets, error, fallbackNote } = resolveTargets(opts.ctx, opts.modelOverride ?? (opts.def.model || null))
   if (error || !targets.primary) return { run: null as unknown as SubagentRun, error, cleanup: () => {} }
   const owner = getSession(opts.ctx.sessionId)
   const child = owner?.linkChild()
@@ -553,13 +584,13 @@ export function createSubagentRun(opts: {
     targets,
     owner,
     callId: opts.callId,
-    maxSteps: opts.maxSteps ?? opts.def.maxTurns ?? (opts.def.name === 'explore' ? 15 : 25),
+    maxSteps: Math.min(200, Math.max(1, opts.maxSteps ?? opts.def.maxTurns ?? (opts.def.name === 'explore' ? 15 : 25))),
     sessionKey: opencodeSessionKey(targets.primary.provider.id, opts.ctx.project()?.id ?? null),
     ctx: opts.ctx,
     signal: ctl.signal,
     onProgress: opts.onProgress
   })
-  return { run, targets, cleanup: () => { if (owner && child) owner.unlinkChild(child) } }
+  return { run, targets, fallbackNote, cleanup: () => { if (owner && child) owner.unlinkChild(child) } }
 }
 
 function formatAgentResult(entry: AgentEntry, result: SubagentAskResult): string {
@@ -572,7 +603,12 @@ function notifyOwner(entry: AgentEntry, result: SubagentAskResult) {
   const owner = getSession(entry.ownerSessionId)
   if (!owner) return
   const text = result.completed ? result.report : result.report
-  const notification = `<task-notification>\nagentId: ${entry.id}\nstatus: ${result.completed ? 'completed' : 'error'}\n${entry.run.trace.length ? `operations: ${entry.run.trace.length}\n` : ''}${text}\n${entry.run.usageFooter()}\n</task-notification>`
+  const notification = `<task-notification>\nagentId: ${entry.id}\nstatus: ${result.completed ? 'completed' : 'error'}\n${entry.run.trace.length ? `operations: ${entry.run.trace.length}\n` : ''}${text}\n${entry.modelNote ? `${entry.modelNote}\n` : ''}${entry.run.usageFooter()}\n</task-notification>`
+  if (owner.pending.length >= PENDING_NOTIFICATION_CAP) {
+    const dropped = owner.pending.length - PENDING_NOTIFICATION_CAP + 1
+    owner.pending.splice(0, dropped)
+    log.warn(`تجاوزت رسائل الجلسة المالكة حد ${PENDING_NOTIFICATION_CAP} — أُسقطت ${dropped} رسالة أقدم لإفساح مكان لإشعار الوكيل الفرعي «${entry.title}»`)
+  }
   owner.pending.push({ text: notification })
   send('agent:event', { t: 'notice', sessionId: owner.id, level: result.completed ? 'info' : 'warn', text: `اكتمل الوكيل الفرعي «${entry.title}»${result.completed ? '' : ' بخطأ أو عدم اكتمال'}` })
 }
@@ -585,7 +621,7 @@ export const subagentTools: Tool[] = [
 
 Available agent types are listed in the prompt's AVAILABLE AGENT TYPES section.
 
-When using the spawn_agent tool, specify an agent parameter to select which agent type to use. If omitted, the general-purpose agent is used. "execute" is an alias of general-purpose. Custom types come from .agent/agents/*.md definitions in the project (name, description, color, tools, disallowedTools, model, maxTurns frontmatter).
+When using the spawn_agent tool, specify an agent parameter to select which agent type to use. If omitted, the general-purpose agent is used. "execute" is an alias of general-purpose. Custom types come from .agent/agents/*.md definitions in the project (name, description, color, tools, disallowedTools, model, maxTurns frontmatter). An unknown agent name is rejected without launching any agent, and the rejection lists the available types — use an exact name from the AVAILABLE AGENT TYPES section (case-insensitive). If you asked for a specific model that is unavailable, the launch result says which model actually ran instead.
 
 ## When to use
 
@@ -625,10 +661,16 @@ Multiple explore calls in one response run in parallel; execute calls run one at
     ),
     async run(i, ctx) {
       const def = resolveDef(ctx, i.agent)
+      const requested = String(i.agent ?? '').trim().toLowerCase()
+      if (requested && requested !== 'execute' && def.name.toLowerCase() !== requested)
+        return fail(`نوع وكيل غير معروف: "${String(i.agent)}" — المتاح: ${listAgentTypes(ctx).map((a) => a.name).join(', ')} (وأيضاً execute كمرادف لـ general-purpose). لم يُشغَّل أي وكيل.`)
       const kind = def.name === 'explore' ? 'explore' : 'execute'
-      const title = String(i.title || (kind === 'explore' ? 'استكشاف وتحليل' : 'تنفيذ المهمة')).trim()
+      const title = String(i.title || (kind === 'explore' ? 'استكشاف وتحليل' : 'تنفيذ المهمة')).trim().slice(0, 120)
       const taskPrompt = String(i.prompt || '').trim()
       if (!taskPrompt) return fail('حقل prompt مطلوب لتوجيه الوكيل الفرعي.')
+      const runningCount = [...agents.values()].filter((e) => e.status === 'running').length
+      if (runningCount >= MAX_RUNNING_SUBAGENTS)
+        return fail(`بلغ عدد الوكلاء الفرعيين الجاريين الحد (${MAX_RUNNING_SUBAGENTS}) — انتظر انتهاء بعضهم أو أوقف أحدهم بـ task_stop ثم أعد المحاولة.`)
       const entryAbort = new AbortController()
       const created = createSubagentRun({ ctx, def, callId: ctx.callId, modelOverride: typeof i.model === 'string' ? i.model : null, signal: entryAbort.signal })
       if (created.error || !created.run) return fail(created.error ?? 'تعذّر إنشاء الوكيل الفرعي.')
@@ -642,9 +684,14 @@ Multiple explore calls in one response run in parallel; execute calls run one at
         status: 'running',
         abort: entryAbort,
         promise: null,
-        lastResult: null
+        lastResult: null,
+        sendsInFlight: 0,
+        baseCallId: ctx.callId,
+        modelNote: created.fallbackNote
       }
       agents.set(entry.id, entry)
+      pruneAgentEntries(entry.id)
+      const noteSuffix = created.fallbackNote ? `\n${created.fallbackNote}` : ''
       if (i.run_in_background === true) {
         entry.promise = run
           .ask(taskPrompt)
@@ -668,20 +715,20 @@ Multiple explore calls in one response run in parallel; execute calls run one at
             `agentId: ${entry.id} (internal ID - do not mention to user. Use send_message with to: '${entry.id}', summary: '<5-10 word recap>' to continue this agent.)`,
             'The agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.',
             'In your own words, briefly tell the user what you launched — do not echo this tool result. Agent results will arrive in a subsequent message. If the user asks for progress, say the agent is still running.'
-          ].join('\n')
+          ].join('\n') + noteSuffix
         )
       }
       try {
         const result = await run.ask(taskPrompt)
         entry.lastResult = result
         entry.status = result.completed ? 'completed' : 'error'
-        if (!result.completed) return fail(formatAgentResult(entry, result))
-        return ok(formatAgentResult(entry, result))
+        if (!result.completed) return fail(formatAgentResult(entry, result) + noteSuffix)
+        return ok(formatAgentResult(entry, result) + noteSuffix)
       } catch (e) {
         entry.status = isAbort(e) ? 'stopped' : 'error'
-        if (isAbort(e)) return fail('أُوقف الوكيل الفرعي.')
+        if (isAbort(e)) return fail('أُوقف الوكيل الفرعي.' + noteSuffix)
         log.error(`فشل الوكيل الفرعي (${kind})`, errMsg(e))
-        return fail(`تعذّر إكمال مهمة الوكيل الفرعي (${errMsg(e)}).\nما تم إنجازه:\n${run.trace.join('\n')}`)
+        return fail(`تعذّر إكمال مهمة الوكيل الفرعي (${errMsg(e)}).\nما تم إنجازه:\n${run.trace.join('\n')}` + noteSuffix)
       } finally {
         created.cleanup()
       }
@@ -702,10 +749,11 @@ Multiple explore calls in one response run in parallel; execute calls run one at
     async run(i, ctx) {
       const entry = getAgentEntry(String(i.to ?? ''))
       if (!entry) return fail(`لا يوجد وكيل فرعي بالمعرّف "${String(i.to ?? '')}". استخدم spawn_agent أولاً.`)
+      if (entry.ownerSessionId !== ctx.sessionId) return fail('هذا الوكيل الفرعي يخص جلسة أخرى — تابعه من جلسته المالكة.')
       const message = String(i.message ?? '').trim()
       if (!message) return fail('حقل message مطلوب.')
-      const prevCallId = entry.run.opts.callId
       entry.run.opts.callId = ctx.callId
+      entry.sendsInFlight++
       entry.status = 'running'
       try {
         const result = await entry.run.ask(message)
@@ -718,7 +766,11 @@ Multiple explore calls in one response run in parallel; execute calls run one at
         if (isAbort(e)) return fail('أُوقف الوكيل الفرعي.')
         return fail(`تعذّر متابعة الوكيل الفرعي (${errMsg(e)}).`)
       } finally {
-        entry.run.opts.callId = prevCallId
+        entry.sendsInFlight--
+        if (entry.sendsInFlight <= 0) {
+          entry.sendsInFlight = 0
+          entry.run.opts.callId = entry.baseCallId
+        }
       }
     }
   },
@@ -727,9 +779,10 @@ Multiple explore calls in one response run in parallel; execute calls run one at
     parallel: true,
     description: 'Read the status and output of a background sub-agent by agentId without waiting for it. Returns running/completed/error status, its trace so far, and its final report when finished.',
     schema: schema({ task_id: { type: 'string', description: 'agentId returned by a background spawn_agent' } }, ['task_id']),
-    async run(i) {
+    async run(i, ctx) {
       const entry = getAgentEntry(String(i.task_id ?? ''))
       if (!entry) return fail(`لا يوجد وكيل فرعي بالمعرّف "${String(i.task_id ?? '')}".`)
+      if (entry.ownerSessionId !== ctx.sessionId) return fail('هذا الوكيل الفرعي يخص جلسة أخرى — تابعه من جلسته المالكة.')
       const parts = [`agentId: ${entry.id}`, `title: ${entry.title}`, `agent: ${entry.agentName}`, `status: ${entry.status}`]
       if (entry.run.trace.length) parts.push(`--- سجل العمليات ---\n${entry.run.trace.join('\n')}`)
       if (entry.lastResult) parts.push(`--- النتيجة النهائية ---\n${entry.lastResult.report}`)
@@ -741,9 +794,10 @@ Multiple explore calls in one response run in parallel; execute calls run one at
     name: 'task_stop',
     description: 'Stop a running background sub-agent by agentId.',
     schema: schema({ task_id: { type: 'string', description: 'agentId of the sub-agent to stop' } }, ['task_id']),
-    async run(i) {
+    async run(i, ctx) {
       const entry = getAgentEntry(String(i.task_id ?? ''))
       if (!entry) return fail(`لا يوجد وكيل فرعي بالمعرّف "${String(i.task_id ?? '')}".`)
+      if (entry.ownerSessionId !== ctx.sessionId) return fail('هذا الوكيل الفرعي يخص جلسة أخرى — تابعه من جلسته المالكة.')
       if (entry.status !== 'running') return ok(`الوكيل ${entry.id} ليس قيد التشغيل (الحالة: ${entry.status}).`)
       entry.abort.abort()
       entry.status = 'stopped'

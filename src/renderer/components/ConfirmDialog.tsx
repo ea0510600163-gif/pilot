@@ -1,5 +1,6 @@
 import { AlertTriangle, ChevronDown, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import type { ApprovalAnswer } from '@shared/types'
 import { useLang } from '@/lib/i18n'
 import { useOverlayHold } from '@/lib/overlay'
 import { maskSecrets } from '@/lib/redact'
@@ -35,11 +36,14 @@ export interface ConfirmRequest {
   tone?: ConfirmTone
   code?: string
   codeLabel?: string
+  scopeLabel?: string
+  feedbackLabel?: string
 }
 
 interface ConfirmEntry extends ConfirmRequest {
   id: number
-  resolve: (v: boolean) => void
+  settled: boolean
+  resolve: (v: ApprovalAnswer) => void
 }
 
 const pending: ConfirmEntry[] = []
@@ -50,18 +54,24 @@ const emit = () => { for (const l of listeners) l() }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
 const current = (): ConfirmEntry | null => pending[0] ?? null
 
-function answer(v: boolean) {
-  const e = pending.shift()
-  if (!e) return
+function answerFor(id: number, v: ApprovalAnswer) {
+  const e = pending[0]
+  if (!e || e.id !== id || e.settled) return
+  e.settled = true
+  pending.shift()
   emit()
   e.resolve(v)
 }
 
-export function confirmAction(req: ConfirmRequest): Promise<boolean> {
+export function confirmApproval(req: ConfirmRequest): Promise<ApprovalAnswer> {
   return new Promise((resolve) => {
-    pending.push({ ...req, id: ++seq, resolve })
+    pending.push({ ...req, id: ++seq, settled: false, resolve })
     emit()
   })
+}
+
+export function confirmAction(req: ConfirmRequest): Promise<boolean> {
+  return confirmApproval(req).then((a) => a.ok)
 }
 
 export function isConfirmOpen(): boolean {
@@ -80,9 +90,18 @@ function ConfirmPanel({ entry }: { entry: ConfirmEntry }) {
   const descId = useId()
   const panel = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
+  const actedRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
+  const [feedback, setFeedback] = useState('')
   const danger = entry.tone !== 'brass'
   useOverlayHold()
+
+  const fire = (v: ApprovalAnswer) => {
+    if (actedRef.current) return
+    actedRef.current = true
+    answerFor(entry.id, v)
+  }
+  const deny = () => fire({ ok: false, feedback: feedback.trim() || undefined })
 
   useEffect(() => {
     const restore = document.activeElement as HTMLElement | null
@@ -90,12 +109,14 @@ function ConfirmPanel({ entry }: { entry: ConfirmEntry }) {
     const k = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        answer(false)
+        fire({ ok: false })
       } else if (e.key === 'Tab') trapDialogFocus(panel.current, e)
     }
     window.addEventListener('keydown', k)
+    const entryId = entry.id
     return () => {
       window.removeEventListener('keydown', k)
+      if (current()?.id === entryId) fire({ ok: false })
       if (restore && document.contains(restore)) restore.focus({ preventScroll: true })
     }
   }, [entry])
@@ -106,7 +127,7 @@ function ConfirmPanel({ entry }: { entry: ConfirmEntry }) {
   const t = (ar: string, en: string) => (lang === 'ar' ? ar : en)
 
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/50 p-6 backdrop-blur-md" onMouseDown={(e) => e.target === e.currentTarget && answer(false)}>
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/50 p-6 backdrop-blur-md" onMouseDown={(e) => e.target === e.currentTarget && fire({ ok: false })}>
       <div
         ref={panel}
         role="dialog"
@@ -124,7 +145,7 @@ function ConfirmPanel({ entry }: { entry: ConfirmEntry }) {
             <h2 id={titleId} className="font-display t-lg font-bold">{entry.title}</h2>
             <p id={descId} className="t-sm mt-1 whitespace-pre-line text-mute">{entry.message}</p>
           </div>
-          <button className="icon-btn -me-1 -mt-1 shrink-0" onClick={() => answer(false)} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}><X size={16} /></button>
+          <button className="icon-btn -me-1 -mt-1 shrink-0" onClick={() => fire({ ok: false })} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}><X size={16} /></button>
         </div>
 
         {entry.code && (
@@ -143,9 +164,23 @@ function ConfirmPanel({ entry }: { entry: ConfirmEntry }) {
           </div>
         )}
 
+        {entry.feedbackLabel && (
+          <textarea
+            className="field mt-3 w-full"
+            rows={2}
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+            placeholder={entry.feedbackLabel}
+            aria-label={entry.feedbackLabel}
+          />
+        )}
+
         <div className="mt-4 flex justify-end gap-2">
-          <button ref={cancel} className="btn btn-ghost" onClick={() => answer(false)}>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</button>
-          <button className={`btn ${danger ? 'btn-danger' : 'btn-brass'}`} onClick={() => answer(true)}>{entry.confirmLabel}</button>
+          <button ref={cancel} className="btn btn-ghost" onClick={deny}>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</button>
+          {entry.scopeLabel && (
+            <button type="button" className="btn btn-ghost" onClick={() => fire({ ok: true, scope: 'session' })}>{entry.scopeLabel}</button>
+          )}
+          <button className={`btn ${danger ? 'btn-danger' : 'btn-brass'}`} onClick={() => fire({ ok: true })}>{entry.confirmLabel}</button>
         </div>
       </div>
     </div>

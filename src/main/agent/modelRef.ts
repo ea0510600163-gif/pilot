@@ -5,7 +5,12 @@ export function pickModelRef<T>(
   resolve: (ref: ModelRef | null | undefined) => T | null
 ): T | null {
   for (const c of candidates) {
-    const hit = resolve(c)
+    let hit: T | null = null
+    try {
+      hit = resolve(c)
+    } catch {
+      hit = null
+    }
     if (hit) return hit
   }
   return null

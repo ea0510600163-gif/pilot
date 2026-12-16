@@ -49,7 +49,9 @@ export function reduceResponses(st: ResponsesState, j: any, onText: (s: string) 
     if (j.item?.type === 'function_call') {
       const idx = j.output_index ?? st.calls.size
       const id = j.item.call_id || j.item.id || ''
-      st.calls.set(idx, { id, name: j.item.name || '', args: j.item.arguments || '' })
+      const cur = st.calls.get(idx)
+      const args = typeof j.item.arguments === 'string' && j.item.arguments ? j.item.arguments : (cur?.args ?? '')
+      st.calls.set(idx, { id: id || cur?.id || '', name: j.item.name || cur?.name || '', args })
       if (id && j.item.name) onToolStart?.(id, j.item.name)
     }
     return
@@ -74,35 +76,44 @@ export function reduceResponses(st: ResponsesState, j: any, onText: (s: string) 
     const r = j.response ?? {}
     if (r.usage) {
       const cached = r.usage.input_tokens_details?.cached_tokens
-      st.usage.input = r.usage.input_tokens ?? st.usage.input
-      st.usage.output = r.usage.output_tokens ?? st.usage.output
-      if (typeof cached === 'number' && cached > 0) {
-        st.usage.cachedRead = cached
-        st.usage.input = Math.max(0, st.usage.input - cached)
+      const hasCached = typeof cached === 'number' && Number.isFinite(cached) && cached > 0
+      if (typeof r.usage.input_tokens === 'number' && Number.isFinite(r.usage.input_tokens)) {
+        st.usage.input = Math.max(0, r.usage.input_tokens)
+        if (hasCached) st.usage.input = Math.max(0, st.usage.input - cached)
       }
+      if (typeof r.usage.output_tokens === 'number' && Number.isFinite(r.usage.output_tokens)) st.usage.output = Math.max(0, r.usage.output_tokens)
+      if (hasCached) st.usage.cachedRead = cached
     }
     if (type === 'response.failed') {
       setError(st, r.error?.message ?? r.error ?? 'فشل الرد')
       return
     }
-    if (type === 'response.incomplete' && r.incomplete_details?.reason === 'max_output_tokens') st.maxTokens = true
+    if (type === 'response.incomplete') {
+      if (r.incomplete_details?.reason === 'max_output_tokens') st.maxTokens = true
+      else {
+        setError(st, `response incomplete: ${typeof r.incomplete_details?.reason === 'string' ? r.incomplete_details.reason : 'unknown'}`)
+        return
+      }
+    }
     if (Array.isArray(r.output)) {
-      if (!st.text)
-        for (const it of r.output)
-          if (it?.type === 'message' && Array.isArray(it.content))
-            for (const p of it.content)
-              if (p?.type === 'output_text' && typeof p.text === 'string') {
-                st.text += p.text
-                onText(p.text)
-              }
-      if (!st.thinking)
-        for (const it of r.output)
-          if (it?.type === 'reasoning' && Array.isArray(it.summary))
-            for (const s of it.summary)
-              if (s?.type === 'summary_text' && typeof s.text === 'string') {
-                st.thinking += s.text
-                onThinking?.(s.text)
-              }
+      let fullText = ''
+      for (const it of r.output)
+        if (it?.type === 'message' && Array.isArray(it.content))
+          for (const p of it.content)
+            if (p?.type === 'output_text' && typeof p.text === 'string') fullText += p.text
+      if (fullText) {
+        const suffix = !st.text ? fullText : fullText.startsWith(st.text) ? fullText.slice(st.text.length) : ''
+        if (suffix) { st.text += suffix; onText(suffix) }
+      }
+      let fullThinking = ''
+      for (const it of r.output)
+        if (it?.type === 'reasoning' && Array.isArray(it.summary))
+          for (const s of it.summary)
+            if (s?.type === 'summary_text' && typeof s.text === 'string') fullThinking += s.text
+      if (fullThinking) {
+        const suffix = !st.thinking ? fullThinking : fullThinking.startsWith(st.thinking) ? fullThinking.slice(st.thinking.length) : ''
+        if (suffix) { st.thinking += suffix; onThinking?.(suffix) }
+      }
       const used = new Set<number>()
       const next = new Map<number, ResponsesCall>()
       let k = 0

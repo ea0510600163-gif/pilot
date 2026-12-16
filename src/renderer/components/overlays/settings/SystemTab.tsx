@@ -1,5 +1,5 @@
-import { FolderOpen, Gauge, Info, Languages, Monitor, Moon, Palette, ShieldCheck, Sun } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { FolderOpen, Gauge, Globe, Info, Languages, Monitor, Moon, Palette, ShieldCheck, Sun } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import {
   DEFAULT_COMMAND_TIMEOUT_SEC,
   DEFAULT_COMPACT_AT_PERCENT,
@@ -10,11 +10,15 @@ import {
   type AppInfo,
   type Lang
 } from '@shared/types'
+import { BROWSERS } from '@shared/browsers'
 import { useStore } from '@/lib/store'
 import { useTheme, type ThemeMode } from '@/lib/theme'
 import { useLang } from '@/lib/i18n'
 import { errText, SectionCard } from '@/components/settingsShared'
 import { PERMISSION_OPTIONS, applyPermissionMode, pickPermissionText } from '@/components/PermissionPicker'
+import { CapNum } from '@/components/ProviderForm'
+import { TOOL_META_KEYS } from '@/lib/toolMeta'
+import { parseIntegrationTool } from '@shared/integrations'
 
 type LimitKey = 'maxSteps' | 'maxTotalStepsAcrossResumes' | 'maxRunMs' | 'commandTimeoutSec' | 'compactAtPercent' | 'maxOutputTokens' | 'autoArchiveDays'
 
@@ -40,6 +44,21 @@ function limitText(lang: Lang, k: LimitKey): { label: string; hint: string } {
   }
 }
 
+const parseToolList = (value: string): string[] => value.split(/[\s,]+/).filter(Boolean)
+
+const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set(TOOL_META_KEYS.filter((k) => k !== '__invalid_call'))
+
+const unknownToolNames = (value: string): string[] => {
+  const seen = new Set<string>()
+  return parseToolList(value).slice(0, 500).filter((name) => {
+    if (seen.has(name)) return false
+    seen.add(name)
+    return !KNOWN_TOOL_NAMES.has(name) && !parseIntegrationTool(name)
+  })
+}
+
+const shownUnknown = (names: string[]): string => names.slice(0, 8).join(', ') + (names.length > 8 ? ` … +${names.length - 8}` : '')
+
 function themeLabel(lang: Lang, m: 'dark' | 'light' | 'system'): string {
   if (lang === 'en') return m === 'dark' ? 'Dark' : m === 'light' ? 'Light' : 'System'
   return m === 'dark' ? 'ليلي' : m === 'light' ? 'نهاري' : 'النظام'
@@ -50,6 +69,7 @@ export default function SystemTab() {
   const defaultPrompts = useStore((s) => s.defaultPrompts)
   const setSettings = useStore((s) => s.setSettings)
   const notify = useStore((s) => s.notify)
+  const sessionOverride = useStore((s) => s.sessions.find((x) => x.id === s.sessionId)?.permissionMode ?? null)
   const theme = useTheme()
   const { lang, setLang } = useLang()
 
@@ -58,10 +78,15 @@ export default function SystemTab() {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [allowText, setAllowText] = useState('')
   const [disallowText, setDisallowText] = useState('')
-  useEffect(() => { setAllowText((settings?.permissionAllowedTools ?? []).join(', ')) }, [settings?.permissionAllowedTools])
-  useEffect(() => { setDisallowText((settings?.permissionDisallowedTools ?? []).join(', ')) }, [settings?.permissionDisallowedTools])
+  const allowDirtyRef = useRef(false)
+  const disallowDirtyRef = useRef(false)
+  useEffect(() => { if (!allowDirtyRef.current) setAllowText((settings?.permissionAllowedTools ?? []).join(', ')) }, [settings?.permissionAllowedTools])
+  useEffect(() => { if (!disallowDirtyRef.current) setDisallowText((settings?.permissionDisallowedTools ?? []).join(', ')) }, [settings?.permissionDisallowedTools])
   const commitToolList = (value: string, key: 'permissionAllowedTools' | 'permissionDisallowedTools') => {
-    const list = value.split(/[\s,]+/).filter(Boolean)
+    if (key === 'permissionAllowedTools') allowDirtyRef.current = false
+    else disallowDirtyRef.current = false
+    const seen = new Set<string>()
+    const list = parseToolList(value).filter((x) => !seen.has(x) && (seen.add(x), true))
     void setSettings({ [key]: list }).catch((e) => notify(lang === 'ar' ? `تعذّر حفظ القائمة: ${errText(e)}` : `Could not save list: ${errText(e)}`, 'error'))
   }
   useEffect(() => {
@@ -70,7 +95,18 @@ export default function SystemTab() {
     return () => { alive = false }
   }, [])
 
+  const [installedBrowsers, setInstalledBrowsers] = useState<string[]>([])
+  useEffect(() => {
+    let alive = true
+    void window.nt.app.browsers().then((x) => { if (alive) setInstalledBrowsers(x) }).catch(() => {})
+    return () => { alive = false }
+  }, [])
+
   if (!settings) return null
+
+  const saveBrowser = (patch: Pick<Partial<typeof settings>, 'externalBrowser' | 'externalBrowserPrivate'>) => {
+    void setSettings(patch).catch((e) => notify(lang === 'ar' ? `تعذّر حفظ المتصفح: ${errText(e)}` : `Could not save browser: ${errText(e)}`, 'error'))
+  }
 
   const rootTrim = root.trim()
   const rootError = rootTrim === '' ? (lang === 'ar' ? 'المسار مطلوب.' : 'Path is required.') : /[\\/]$/.test(rootTrim) ? (lang === 'ar' ? 'لا تجعل المسار ينتهي بفاصل (\\ أو /).' : 'Path must not end with a separator (\\ or /).') : ''
@@ -85,7 +121,10 @@ export default function SystemTab() {
     }
   }
 
-  const activePermission = PERMISSION_OPTIONS.find((o) => o.id === settings.permissionMode) ?? PERMISSION_OPTIONS[0]
+  const effectivePermissionMode = sessionOverride ?? settings.permissionMode
+  const activePermission = PERMISSION_OPTIONS.find((o) => o.id === effectivePermissionMode) ?? PERMISSION_OPTIONS[0]
+  const allowUnknown = unknownToolNames(allowText)
+  const disallowUnknown = unknownToolNames(disallowText)
 
   return (
     <div className="set-stack">
@@ -99,13 +138,14 @@ export default function SystemTab() {
             const I = o.icon
             const t = pickPermissionText(o, lang)
             return (
-              <button key={o.id} type="button" role="option" aria-selected={settings.permissionMode === o.id} title={`${t.label} — ${t.hint}`} onClick={() => void applyPermissionMode(o.id)} className="seg-item">
+              <button key={o.id} type="button" role="option" aria-selected={effectivePermissionMode === o.id} title={`${t.label} — ${t.hint}`} onClick={() => void applyPermissionMode(o.id)} className="seg-item">
                 <I size={15} /> {t.short}
               </button>
             )
           })}
         </div>
         <p className="set-hint">{pickPermissionText(activePermission, lang).hint}</p>
+        {sessionOverride && <p className="set-hint mt-1">{lang === 'ar' ? 'للجلسة الحالية تجاوز خاص — الاختيار هنا يغيّر هذه الجلسة فقط. لتغيير الوضع العام: بدّل من جلسة بلا تجاوز (يُلغي كل التجاوزات) أو اخرج من وضع الخطة.' : 'The current session has its own override — choosing here changes this session only. To change the global mode, switch from a session without an override (clears all overrides) or exit plan mode.'}</p>}
         <label className="mt-3 flex items-center gap-2 t-sm">
           <input
             type="checkbox"
@@ -121,13 +161,14 @@ export default function SystemTab() {
             dir="ltr"
             className="field mono"
             value={allowText}
-            onChange={(e) => setAllowText(e.target.value)}
+            onChange={(e) => { allowDirtyRef.current = true; setAllowText(e.target.value) }}
             onBlur={() => commitToolList(allowText, 'permissionAllowedTools')}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitToolList(allowText, 'permissionAllowedTools') } }}
             placeholder="write_file, run_command"
           />
+          {allowUnknown.length > 0 && <p role="alert" className="set-hint mt-1 text-coral">{lang === 'ar' ? `أسماء غير معروفة (بلا أثر): ${shownUnknown(allowUnknown)}` : `Unknown names (no effect): ${shownUnknown(allowUnknown)}`}</p>}
           {(settings.permissionAllowedTools ?? []).length > 0 && (
-            <button type="button" className="chip mt-2" onClick={() => { setAllowText(''); void setSettings({ permissionAllowedTools: [] }) }}>
+            <button type="button" className="chip mt-2" onClick={() => { allowDirtyRef.current = false; setAllowText(''); void setSettings({ permissionAllowedTools: [] }) }}>
               {lang === 'ar' ? 'استعادة الافتراضي (فارغ)' : 'Restore default (empty)'}
             </button>
           )}
@@ -139,17 +180,19 @@ export default function SystemTab() {
             dir="ltr"
             className="field mono"
             value={disallowText}
-            onChange={(e) => setDisallowText(e.target.value)}
+            onChange={(e) => { disallowDirtyRef.current = true; setDisallowText(e.target.value) }}
             onBlur={() => commitToolList(disallowText, 'permissionDisallowedTools')}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitToolList(disallowText, 'permissionDisallowedTools') } }}
             placeholder="publish_site"
           />
+          {disallowUnknown.length > 0 && <p role="alert" className="set-hint mt-1 text-coral">{lang === 'ar' ? `أسماء غير معروفة (بلا أثر): ${shownUnknown(disallowUnknown)}` : `Unknown names (no effect): ${shownUnknown(disallowUnknown)}`}</p>}
           {(settings.permissionDisallowedTools ?? []).length > 0 && (
-            <button type="button" className="chip mt-2" onClick={() => { setDisallowText(''); void setSettings({ permissionDisallowedTools: [] }) }}>
+            <button type="button" className="chip mt-2" onClick={() => { disallowDirtyRef.current = false; setDisallowText(''); void setSettings({ permissionDisallowedTools: [] }) }}>
               {lang === 'ar' ? 'استعادة الافتراضي (فارغ)' : 'Restore default (empty)'}
             </button>
           )}
         </div>
+        <p className="set-hint mt-3">{lang === 'ar' ? 'الأسماء يجب أن تطابق أسماء الأدوات حرفياً؛ الأسماء المميزة بالأحمر غير معروفة وبلا أي أثر. تُحفظ القوائم عند مغادرة الحقل أو Enter.' : 'Names must match tool names exactly; names flagged in red are unrecognized and have no effect. Lists save on blur or Enter.'}</p>
       </SectionCard>
 
       <SectionCard
@@ -183,6 +226,37 @@ export default function SystemTab() {
             </button>
           ))}
         </div>
+      </SectionCard>
+
+      <SectionCard
+        icon={Globe}
+        title={lang === 'ar' ? 'متصفح الربط' : 'Link browser'}
+        desc={lang === 'ar' ? 'المتصفح الذي تُفتح فيه روابط ربط الموصلات وتسجيل الدخول، لتختار الحساب المناسب.' : 'The browser that opens connector and sign-in links, so you can pick the right account.'}
+        action={(settings.externalBrowser ?? '') !== '' || settings.externalBrowserPrivate === true ? (
+          <button type="button" className="chip" onClick={() => saveBrowser({ externalBrowser: '', externalBrowserPrivate: false })}>
+            {lang === 'ar' ? 'استعادة الافتراضي' : 'Restore default'}
+          </button>
+        ) : undefined}
+      >
+        <div className="seg set-seg" role="listbox" aria-label={lang === 'ar' ? 'متصفح الربط' : 'Link browser'}>
+          <button type="button" role="option" aria-selected={(settings.externalBrowser ?? '') === ''} onClick={() => saveBrowser({ externalBrowser: '' })} className="seg-item">
+            {lang === 'ar' ? 'افتراضي النظام' : 'System default'}
+          </button>
+          {BROWSERS.filter((b) => installedBrowsers.includes(b.id) || b.id === settings.externalBrowser).map((b) => (
+            <button key={b.id} type="button" role="option" aria-selected={settings.externalBrowser === b.id} onClick={() => saveBrowser({ externalBrowser: b.id })} className="seg-item">
+              {b.name}
+            </button>
+          ))}
+        </div>
+        <label className="mt-3 flex items-center gap-2 t-sm">
+          <input
+            type="checkbox"
+            disabled={(settings.externalBrowser ?? '') === ''}
+            checked={settings.externalBrowserPrivate === true}
+            onChange={(e) => saveBrowser({ externalBrowserPrivate: e.target.checked })}
+          />
+          <span>{lang === 'ar' ? 'فتح الروابط في نافذة خاصة (بلا حسابات مسجّلة مسبقاً)' : 'Open links in a private window (no pre-signed-in accounts)'}</span>
+        </label>
       </SectionCard>
 
       <SectionCard
@@ -220,7 +294,7 @@ export default function SystemTab() {
       <SectionCard
         icon={Gauge}
         title={lang === 'ar' ? 'حدود التشغيل المتقدمة' : 'Advanced runtime limits'}
-        desc={lang === 'ar' ? 'سقوف الوكيل — تُطبَّق على كل الجلسات فوراً.' : 'Agent ceilings — applied to all sessions immediately.'}
+        desc={lang === 'ar' ? 'سقوف الوكيل — تُطبَّق على كل الجلسات فوراً. تُحفظ القيم عند مغادرة الحقل أو Enter.' : 'Agent ceilings — applied to all sessions immediately. Values save on blur or Enter.'}
       >
         <div className="set-grid set-grid-2">
           {LIMITS.map((f) => {
@@ -228,25 +302,21 @@ export default function SystemTab() {
             const scale = f.scale ?? 1
             return (
               <div key={f.k} className="set-limit">
-                <div className="set-limit-head">
-                  <label className="set-label" htmlFor={`limit-${f.k}`}>{t.label}</label>
-                  {settings[f.k] !== f.defaultValue && (
-                    <button type="button" className="set-link" onClick={() => void setSettings({ [f.k]: f.defaultValue })}>
-                      {lang === 'ar' ? 'استعادة' : 'Restore'}
+                {settings[f.k] !== f.defaultValue && (
+                  <div className="flex justify-end">
+                    <button type="button" className="set-link" onClick={() => void setSettings({ [f.k]: f.defaultValue }).catch((e) => notify(lang === 'ar' ? `تعذّر حفظ الحد: ${errText(e)}` : `Could not save limit: ${errText(e)}`, 'error'))}>
+                      {lang === 'ar' ? 'استعادة الافتراضي' : 'Restore default'}
                     </button>
-                  )}
-                </div>
-                <input
-                  id={`limit-${f.k}`}
-                  dir="ltr"
-                  type="number"
-                  className="field mono num"
+                  </div>
+                )}
+                <CapNum
+                  label={t.label}
+                  hint={t.hint}
+                  value={(settings[f.k] ?? f.defaultValue) / scale}
                   min={f.min}
                   max={f.max}
-                  value={(settings[f.k] ?? f.defaultValue) / scale}
-                  onChange={(e) => void setSettings({ [f.k]: Math.min(f.max, Math.max(f.min, +e.target.value || f.min)) * scale })}
+                  onCommit={(n) => void setSettings({ [f.k]: n * scale }).catch((e) => notify(lang === 'ar' ? `تعذّر حفظ الحد: ${errText(e)}` : `Could not save limit: ${errText(e)}`, 'error'))}
                 />
-                <p className="set-hint num">{t.hint}</p>
               </div>
             )
           })}

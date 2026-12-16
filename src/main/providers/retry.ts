@@ -35,10 +35,16 @@ export function classifyStatus(status: number): { retryable: boolean } {
 
 export function parseRetryAfter(h: Headers): number | undefined {
   const ms = h.get('retry-after-ms')
-  if (ms && !isNaN(+ms)) return +ms
+  if (ms) {
+    const n = +ms
+    if (Number.isFinite(n) && n >= 0) return n
+    if (n === Infinity) return n
+  }
   const ra = h.get('retry-after')
   if (!ra) return undefined
-  if (!isNaN(+ra)) return +ra * 1000
+  const secs = +ra
+  if (Number.isFinite(secs) && secs >= 0) return secs * 1000
+  if (secs === Infinity) return secs
   const d = Date.parse(ra)
   return isNaN(d) ? undefined : Math.max(0, d - Date.now())
 }

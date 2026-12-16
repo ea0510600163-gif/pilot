@@ -13,16 +13,19 @@ export const PET_HEIGHT = 148
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
 export function hudLayout(work: Rect, point: HudPoint, panel: number, reach = false) {
-  const body = Math.min(PET_HEIGHT, work.height)
-  const width = Math.min(work.width, panel ? 264 : PET_WIDTH)
-  const height = Math.min(work.height, body + panel)
-  const half = Math.min(work.width, PET_WIDTH) / 2
+  const ww = Math.max(0, work.width)
+  const wh = Math.max(0, work.height)
+  const p = Math.max(0, panel)
+  const body = Math.min(PET_HEIGHT, wh)
+  const width = Math.min(ww, p ? 264 : PET_WIDTH)
+  const height = Math.min(wh, body + p)
+  const half = Math.min(ww, PET_WIDTH) / 2
   const reachHalf = Math.min(half, 26)
-  const cx = clamp(point.x, work.x + (reach ? reachHalf : half), work.x + work.width - (reach ? reachHalf : half))
-  const cy = clamp(point.y, work.y + body / 2, work.y + work.height - body / 2)
-  const panelBelow = cy - work.y < height - body / 2 && cy < work.y + work.height / 2
-  const x = Math.round(clamp(cx - width / 2, work.x, work.x + work.width - width))
-  const y = Math.round(clamp(cy - body / 2 - (panelBelow ? 0 : height - body), work.y, work.y + work.height - height))
+  const cx = clamp(point.x, work.x + (reach ? reachHalf : half), work.x + ww - (reach ? reachHalf : half))
+  const cy = clamp(point.y, work.y + body / 2, work.y + wh - body / 2)
+  const panelBelow = cy - work.y < height - body / 2 && cy < work.y + wh / 2
+  const x = Math.round(clamp(cx - width / 2, work.x, work.x + ww - width))
+  const y = Math.round(clamp(cy - body / 2 - (panelBelow ? 0 : height - body), work.y, work.y + wh - height))
   return { bounds: { x, y, width, height }, centerX: Math.round(cx - x), panelBelow }
 }
 
@@ -60,7 +63,7 @@ export function resolveContact(tip: HudPoint, from: HudPoint, pose: string, work
   const normalCenter = { x: tip.x - normal.x, y: tip.y - normal.y }
   const flippedCenter = { x: tip.x - flippedOffset.x, y: tip.y - flippedOffset.y }
   let flipped = tip.x < from.x
-  if (work) {
+  if (work && work.width > 0) {
     const half = Math.min(work.width, PET_WIDTH) / 2
     const lo = work.x + half
     const hi = work.x + work.width - half
@@ -75,7 +78,7 @@ export function resolveContact(tip: HudPoint, from: HudPoint, pose: string, work
 }
 
 export function entryPoint(work: Rect, home: HudPoint, progress: number): HudPoint {
-  const t = clamp(progress, 0, 1)
+  const t = Number.isFinite(progress) ? clamp(progress, 0, 1) : 1
   const center = { x: work.x + work.width / 2, y: work.y + work.height * 0.44 }
   const landing = t > 0.6
   const u = landing ? (t - 0.6) / 0.4 : t / 0.6

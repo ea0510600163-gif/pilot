@@ -6,7 +6,7 @@ import { join, resolve, sep } from 'path'
 import electronPkg from 'electron'
 import { send } from '../bus'
 import { log } from '../logger'
-import { errMsg, resolvePath, uid } from '../util/index'
+import { errMsg, resolvePath, uid, underDir } from '../util/index'
 import { getSession } from '../agent/session'
 import { db } from '../store/db'
 import { listProviders } from '../store/providers'
@@ -83,6 +83,123 @@ function skipComment(src: string, i: number): number {
   return e < 0 ? src.length : e + 2
 }
 
+function skipWsAndComments(src: string, i: number): number {
+  for (;;) {
+    while (i < src.length && /\s/.test(src[i])) i++
+    if (src[i] === '/' && (src[i + 1] === '/' || src[i + 1] === '*')) { i = skipComment(src, i); continue }
+    return i
+  }
+}
+
+function prevSignificant(src: string, i: number): { ch: string; word: string; start: number } {
+  let j = i - 1
+  while (j >= 0 && /\s/.test(src[j])) j--
+  if (j < 0) return { ch: '', word: '', start: -1 }
+  const ch = src[j]
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let k = j
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(src[k])) k--
+    return { ch, word: src.slice(k + 1, j + 1), start: k + 1 }
+  }
+  return { ch, word: '', start: j }
+}
+
+const REGEX_AFTER_WORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void', 'instanceof', 'yield', 'await', 'else', 'do', 'throw'])
+
+function regexAllowedBefore(src: string, i: number): boolean {
+  const p = prevSignificant(src, i)
+  if (!p.ch) return true
+  if (p.word) return REGEX_AFTER_WORDS.has(p.word)
+  if ((p.ch === '+' || p.ch === '-') && src[p.start - 1] === p.ch) return false
+  return '(,=:[!&|?;{+-*%<>^~'.includes(p.ch)
+}
+
+function skipRegexLiteral(src: string, i: number): number {
+  let inClass = false
+  i++
+  while (i < src.length) {
+    const c = src[i]
+    if (c === '\\') { i += 2; continue }
+    if (c === '\n') return i
+    if (c === '[') inClass = true
+    else if (c === ']') inClass = false
+    else if (c === '/' && !inClass) {
+      i++
+      while (i < src.length && /[A-Za-z_$]/.test(src[i])) i++
+      return i
+    }
+    i++
+  }
+  return i
+}
+
+function scanTemplate(src: string, i: number): { end: number; exprs: Array<{ start: number; end: number }> } {
+  const exprs: Array<{ start: number; end: number }> = []
+  i++
+  while (i < src.length) {
+    const c = src[i]
+    if (c === '\\') { i += 2; continue }
+    if (c === '`') return { end: i + 1, exprs }
+    if (c === '$' && src[i + 1] === '{') {
+      const start = i + 2
+      let depth = 1
+      let j = start
+      while (j < src.length && depth > 0) {
+        const ch = src[j]
+        if (ch === "'" || ch === '"' || ch === '`') { j = skipQuoted(src, j); continue }
+        if (ch === '/' && (src[j + 1] === '/' || src[j + 1] === '*')) { j = skipComment(src, j); continue }
+        if (ch === '/' && regexAllowedBefore(src, j)) { j = skipRegexLiteral(src, j); continue }
+        if (ch === '{') depth++
+        else if (ch === '}') { depth--; if (depth === 0) break }
+        j++
+      }
+      exprs.push({ start, end: j })
+      i = j + 1
+      continue
+    }
+    i++
+  }
+  return { end: i, exprs }
+}
+
+interface CodeTokenVisitor {
+  ident?: (word: string, start: number, end: number) => void
+  bracketString?: (content: string, start: number) => void
+}
+
+function scanCodeTokens(src: string, lo: number, hi: number, visit: CodeTokenVisitor): void {
+  let i = lo
+  while (i < hi) {
+    const c = src[i]
+    if (c === "'" || c === '"') { i = skipQuoted(src, i); continue }
+    if (c === '`') {
+      const t = scanTemplate(src, i)
+      for (const e of t.exprs) scanCodeTokens(src, e.start, Math.min(e.end, hi), visit)
+      i = t.end
+      continue
+    }
+    if (c === '/' && (src[i + 1] === '/' || src[i + 1] === '*')) { i = skipComment(src, i); continue }
+    if (c === '/' && regexAllowedBefore(src, i)) { i = skipRegexLiteral(src, i); continue }
+    if (c === '[' && visit.bracketString) {
+      const k = skipWsAndComments(src, i + 1)
+      if (src[k] === "'" || src[k] === '"') {
+        const e = skipQuoted(src, k)
+        visit.bracketString(src.slice(k + 1, Math.max(k + 1, e - 1)), i)
+        i = e
+        continue
+      }
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1
+      while (j < hi && /[A-Za-z0-9_$]/.test(src[j])) j++
+      visit.ident?.(src.slice(i, j), i, j)
+      i = j
+      continue
+    }
+    i++
+  }
+}
+
 function scanBalancedAngle(src: string, i: number): { end: number; text: string } | null {
   if (src[i] !== '<') return null
   let depth = 0
@@ -91,6 +208,7 @@ function scanBalancedAngle(src: string, i: number): { end: number; text: string 
     const c = src[i]
     if (c === "'" || c === '"' || c === '`') { i = skipQuoted(src, i); continue }
     if (c === '/' && (src[i + 1] === '/' || src[i + 1] === '*')) { i = skipComment(src, i); continue }
+    if (c === '/' && regexAllowedBefore(src, i)) { i = skipRegexLiteral(src, i); continue }
     if (c === '<') depth++
     else if (c === '>') {
       depth--
@@ -107,6 +225,7 @@ function scanBalancedParen(src: string, i: number): number {
     const c = src[i]
     if (c === "'" || c === '"' || c === '`') { i = skipQuoted(src, i); continue }
     if (c === '/' && (src[i + 1] === '/' || src[i + 1] === '*')) { i = skipComment(src, i); continue }
+    if (c === '/' && regexAllowedBefore(src, i)) { i = skipRegexLiteral(src, i); continue }
     if (c === '(') depth++
     else if (c === ')') {
       depth--
@@ -123,7 +242,23 @@ export function transformWorkflowSource(source: string): string {
   const isIdent = (c: string | undefined): boolean => !!c && /[A-Za-z0-9_$]/.test(c)
   while (i < source.length) {
     const c = source[i]
-    if (c === "'" || c === '"' || c === '`') {
+    if (c === '`') {
+      const t = scanTemplate(source, i)
+      if (!t.exprs.length) out += source.slice(i, t.end)
+      else {
+        let cur = i
+        for (const e of t.exprs) {
+          out += source.slice(cur, e.start)
+          out += transformWorkflowSource(source.slice(e.start, e.end))
+          out += '}'
+          cur = e.end + 1
+        }
+        out += source.slice(cur, t.end)
+      }
+      i = t.end
+      continue
+    }
+    if (c === "'" || c === '"') {
       const e = skipQuoted(source, i)
       out += source.slice(i, e)
       i = e
@@ -135,14 +270,18 @@ export function transformWorkflowSource(source: string): string {
       i = e
       continue
     }
+    if (c === '/' && regexAllowedBefore(source, i)) {
+      const e = skipRegexLiteral(source, i)
+      out += source.slice(i, e)
+      i = e
+      continue
+    }
     if (c === '.' && source.startsWith('ask', i + 1) && !isIdent(source[i + 4])) {
-      let j = i + 4
-      while (j < source.length && /\s/.test(source[j])) j++
+      let j = skipWsAndComments(source, i + 4)
       if (source[j] === '<') {
         const scanned = scanBalancedAngle(source, j)
         if (scanned) {
-          let k = scanned.end
-          while (k < source.length && /\s/.test(source[k])) k++
+          let k = skipWsAndComments(source, scanned.end)
           if (source[k] === '(') {
             out += `.__askTyped(${JSON.stringify(scanned.text.trim())}, `
             i = k + 1
@@ -155,16 +294,14 @@ export function transformWorkflowSource(source: string): string {
       continue
     }
     if (!isIdent(source[i - 1]) && source[i - 1] !== '.' && source.startsWith('hole', i) && !isIdent(source[i + 4])) {
-      let j = i + 4
-      while (j < source.length && /\s/.test(source[j])) j++
+      let j = skipWsAndComments(source, i + 4)
       let typeText = ''
       let paren = -1
       if (source[j] === '<') {
         const scanned = scanBalancedAngle(source, j)
         if (scanned) {
           typeText = scanned.text.trim()
-          let k = scanned.end
-          while (k < source.length && /\s/.test(source[k])) k++
+          let k = skipWsAndComments(source, scanned.end)
           if (source[k] === '(') paren = k
         }
       } else if (source[j] === '(') paren = j
@@ -178,13 +315,11 @@ export function transformWorkflowSource(source: string): string {
       continue
     }
     if (!isIdent(source[i - 1]) && source[i - 1] !== '.' && source.startsWith('channel', i) && !isIdent(source[i + 7])) {
-      let j = i + 7
-      while (j < source.length && /\s/.test(source[j])) j++
+      let j = skipWsAndComments(source, i + 7)
       if (source[j] === '<') {
         const scanned = scanBalancedAngle(source, j)
         if (scanned) {
-          let k = scanned.end
-          while (k < source.length && /\s/.test(source[k])) k++
+          let k = skipWsAndComments(source, scanned.end)
           if (source[k] === '(') {
             out += 'channel('
             i = k + 1
@@ -338,7 +473,12 @@ export function describeType(typeExpr: string, ifaces: Map<string, IfaceDef>, al
     return `{\n${lines.join('\n')}\n}`
   }
   const alias = aliases.get(t)
-  if (alias !== undefined) return describeType(alias, ifaces, aliases, seen)
+  if (alias !== undefined) {
+    if (seen.has(t)) return t
+    const nextSeen = new Set(seen)
+    nextSeen.add(t)
+    return describeType(alias, ifaces, aliases, nextSeen)
+  }
   const arr = /^(.+)\[\]$/.exec(t)
   if (arr) return `array of ${describeType(arr[1], ifaces, aliases, seen)}`
   const gen = /^([A-Za-z_$][\w$]*)\s*<([\s\S]+)>$/.exec(t)
@@ -360,6 +500,8 @@ export function validateTypedValue(typeExpr: string, value: unknown, ifaces: Map
     }
     return [`${path}: expected ${t}, got ${typeof value}`]
   }
+  const inter = splitTopLevel(t, '&')
+  if (inter.length > 1) return inter.flatMap((branch) => validateTypedValue(branch, value, ifaces, aliases, path, new Set(seen)))
   if (/^('[^']*'|"[^"]*")$/.test(t)) {
     const lit = t.slice(1, -1)
     return value === lit ? [] : [`${path}: expected ${t}, got ${JSON.stringify(value)}`]
@@ -407,7 +549,12 @@ export function validateTypedValue(typeExpr: string, value: unknown, ifaces: Map
     return validateFields(iface.fields, value as Record<string, unknown>, ifaces, aliases, path, nextSeen)
   }
   const alias = aliases.get(t)
-  if (alias !== undefined) return validateTypedValue(alias, value, ifaces, aliases, path, seen)
+  if (alias !== undefined) {
+    if (seen.has(t)) return []
+    const nextSeen = new Set(seen)
+    nextSeen.add(t)
+    return validateTypedValue(alias, value, ifaces, aliases, path, nextSeen)
+  }
   return []
 }
 
@@ -436,6 +583,55 @@ function lineCol(src: string, index: number): { line: number; column: number } {
   return { line: lines.length, column: lines[lines.length - 1].length + 1 }
 }
 
+const HOST_FREE_FORBIDDEN = new Set(['globalThis', 'global', 'process', 'require', 'module', 'exports', 'Buffer', 'Function', 'Reflect'])
+const HOST_ANY_FORBIDDEN = new Set(['constructor', '__proto__'])
+
+function scanForbiddenTokens(source: string): Diagnostic[] {
+  const diags: Diagnostic[] = []
+  const flag = (word: string, idx: number) => {
+    const { line, column } = lineCol(source, idx)
+    diags.push({ line, column, message: `forbidden host access "${word}" in a workflow script: there is no process/fs/global escape — use the facade (files/git/world.run) instead` })
+  }
+  scanCodeTokens(source, 0, source.length, {
+    ident(word, start, end) {
+      const prev = prevSignificant(source, start)
+      const nextCh = source[skipWsAndComments(source, end)] ?? ''
+      if (HOST_ANY_FORBIDDEN.has(word)) {
+        if (prev.ch === '.') flag(word, start)
+        return
+      }
+      if (word === 'eval') {
+        if (prev.ch !== '.' && nextCh !== ':') flag(word, start)
+        return
+      }
+      if (word === 'import') {
+        if (prev.ch !== '.' && nextCh === '(') flag(word, start)
+        return
+      }
+      if (HOST_FREE_FORBIDDEN.has(word) && !['.', ':', '(', '{', ',', ';'].includes(prev.ch) && !(prev.ch === '>' && source[prev.start - 1] === '=') && !['const', 'let', 'var', 'function', 'class', 'catch'].includes(prev.word) && nextCh !== ':') flag(word, start)
+    },
+    bracketString(content, start) {
+      if (HOST_ANY_FORBIDDEN.has(content)) flag(content, start)
+    }
+  })
+  return diags
+}
+
+function hasPhaseCall(source: string): boolean {
+  let found = false
+  scanCodeTokens(source, 0, source.length, {
+    ident(word, start, end) {
+      if (found || word !== 'phase') return
+      if (prevSignificant(source, start).ch === '.') return
+      const k = skipWsAndComments(source, end)
+      if (source[k] !== '(') return
+      const m = skipWsAndComments(source, k + 1)
+      if (source[m] === "'" || source[m] === '"' || source[m] === '`') found = true
+    }
+  })
+  return found
+}
+
 export function validateWorkflowScript(source: string, opts: { snippet?: boolean } = {}): Diagnostic[] {
   const diags: Diagnostic[] = []
   const agentNames = new Map<string, number>()
@@ -449,11 +645,49 @@ export function validateWorkflowScript(source: string, opts: { snippet?: boolean
       diags.push({ line, column, message: `duplicate subagent name "${name}" (first at line ${agentNames.get(name)}) — names are identities and must be unique per run` })
     } else agentNames.set(name, lineCol(source, m.index).line)
   }
-  const worldRe = /\bworld\.run\s*\(\s*(?!['"])/g
-  while ((m = worldRe.exec(source))) {
-    const { line, column } = lineCol(source, m.index)
-    diags.push({ line, column, message: 'world.run first argument must be a compile-time string literal (runtime values go in the args array)' })
-  }
+  scanCodeTokens(source, 0, source.length, {
+    ident(word, start, end) {
+      if (word !== 'world') return
+      if (prevSignificant(source, start).ch === '.') return
+      let k = skipWsAndComments(source, end)
+      let bracketPath = false
+      if (source[k] === '?' && source[k + 1] === '.') k = skipWsAndComments(source, k + 2)
+      else if (source[k] === '.') k = skipWsAndComments(source, k + 1)
+      else if (source[k] === '[') {
+        const q = skipWsAndComments(source, k + 1)
+        let close = -1
+        if (source[q] === "'" || source[q] === '"') {
+          const e = skipQuoted(source, q)
+          if (source.slice(q + 1, Math.max(q + 1, e - 1)) !== 'run') return
+          close = skipWsAndComments(source, e)
+        } else if (source[q] === '`') {
+          const t = scanTemplate(source, q)
+          if (t.exprs.length || source.slice(q + 1, Math.max(q + 1, t.end - 1)) !== 'run') return
+          close = skipWsAndComments(source, t.end)
+        } else return
+        if (source[close] !== ']') return
+        bracketPath = true
+        k = skipWsAndComments(source, close + 1)
+      } else return
+      if (!bracketPath) {
+        if (!/[A-Za-z_$]/.test(source[k] ?? '')) return
+        let j = k + 1
+        while (j < source.length && /[A-Za-z0-9_$]/.test(source[j])) j++
+        if (source.slice(k, j) !== 'run') return
+        k = skipWsAndComments(source, j)
+      }
+      if (source[k] !== '(') return
+      const first = skipWsAndComments(source, k + 1)
+      const fc = source[first]
+      if (fc === "'" || fc === '"') return
+      if (fc === '`') {
+        const t = scanTemplate(source, first)
+        if (!t.exprs.length) return
+      }
+      const { line, column } = lineCol(source, start)
+      diags.push({ line, column, message: 'world.run first argument must be a compile-time string literal (runtime values go in the args array)' })
+    }
+  })
   const holeNames = new Map<string, number>()
   const holeRe = /\bhole\s*(?:<[^>]*>)?\s*\(\s*(['"`])((?:(?!\1).)*)\1/g
   while ((m = holeRe.exec(source))) {
@@ -467,9 +701,10 @@ export function validateWorkflowScript(source: string, opts: { snippet?: boolean
       diags.push({ line, column, message: `hole name exceeds 128 characters` })
     }
   }
-  if (!opts.snippet && !/\bphase\s*\(\s*['"`]/.test(source)) {
+  if (!opts.snippet && !hasPhaseCall(source)) {
     diags.push({ line: 1, column: 1, message: 'Phases are required: cover the script with phase("...") markers, one at the head of each stage' })
   }
+  diags.push(...scanForbiddenTokens(source))
   if (/\bdeclare\s+(interface|const|function|class)\b/.test(source)) {
     const idx = source.search(/\bdeclare\s+(interface|const|function|class)\b/)
     const { line, column } = lineCol(source, idx)
@@ -514,7 +749,7 @@ export function validateWorkflowScript(source: string, opts: { snippet?: boolean
       diags.push({ line, column, message: 'report artifact tag must be a compile-time string literal naming a declared preset' })
     }
   }
-  const fanoutRe = /\.(map|forEach)\s*\(/g
+  const fanoutRe = /\.(map|forEach|flatMap)\s*\(/g
   while ((m = fanoutRe.exec(source))) {
     const openIdx = source.indexOf('(', m.index)
     const end = scanBalancedParen(source, openIdx)
@@ -557,20 +792,33 @@ function hashOf(s: string): string {
 
 class Semaphore {
   private active = 0
-  private waiters: (() => void)[] = []
-  private max: number
-  constructor(max: number) {
-    this.max = max
+  private waiters: Array<() => void> = []
+  private getMax: () => number
+  constructor(getMax: () => number) {
+    this.getMax = getMax
+  }
+  private tryAcquire(): boolean {
+    const max = this.getMax()
+    if (max > 0 && this.active >= max) return false
+    this.active++
+    return true
+  }
+  pump(): void {
+    while (this.waiters.length) {
+      const max = this.getMax()
+      if (max > 0 && this.active >= max) return
+      this.active++
+      const next = this.waiters.shift()
+      if (next) next()
+    }
   }
   async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.max > 0 && this.active >= this.max) await new Promise<void>((r) => this.waiters.push(r))
-    this.active++
+    if (!this.tryAcquire()) await new Promise<void>((r) => this.waiters.push(r))
     try {
       return await fn()
     } finally {
       this.active--
-      const next = this.waiters.shift()
-      if (next) next()
+      this.pump()
     }
   }
 }
@@ -634,6 +882,7 @@ export interface WorkflowRunRec {
   promise: Promise<void> | null
   gen: number
   persistedAt: number
+  persistErrorAt?: number
 }
 
 const runs = new Map<string, WorkflowRunRec>()
@@ -698,7 +947,13 @@ function persistRun(rec: WorkflowRunRec): void {
     }
     db().put('workflow_runs', rec.id, stored)
     rec.persistedAt = Date.now()
-  } catch {}
+  } catch (e) {
+    const now = Date.now()
+    if (!rec.persistErrorAt || now - rec.persistErrorAt > 60_000) {
+      rec.persistErrorAt = now
+      log.error(`workflow persist failed for ${rec.id}`, errMsg(e))
+    }
+  }
 }
 
 function emitWorkflow(rec: WorkflowRunRec): void {
@@ -760,12 +1015,16 @@ function ensureRunsLoaded(): void {
         persistedAt: Date.now()
       }
       runs.set(rec.id, rec)
+      if (stored.status === 'running') touch(rec)
     }
-  } catch {}
+  } catch (e) {
+    log.error('workflow runs load failed', errMsg(e))
+  }
 }
 
 function emitProgress(rec: WorkflowRunRec, line: string) {
   rec.logs.push(line)
+  if (rec.logs.length > 400) rec.logs.splice(0, rec.logs.length - 400)
   touch(rec)
   if (rec.callId) {
     send('agent:event', {
@@ -785,15 +1044,52 @@ function notifyOwner(rec: WorkflowRunRec, text: string, noticeText?: string) {
   if (noticeText) send('agent:event', { t: 'notice', sessionId: rec.ownerSessionId, level: 'info', text: noticeText })
 }
 
-function execDirect(cmd: string, args: string[], cwd: string, signal: AbortSignal, timeoutMs: number): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+const WORLD_OUTPUT_CAP = 16 * 1024 * 1024
+
+function killTree(pid: number | undefined): void {
+  if (!pid) return
+  try {
+    if (process.platform === 'win32') spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).unref()
+    else process.kill(-pid, 'SIGKILL')
+  } catch {
+    try { process.kill(pid, 'SIGKILL') } catch {}
+  }
+}
+
+function execDirect(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  signal: AbortSignal,
+  timeoutMs: number,
+  output?: 'full' | 'discard' | { tail: number }
+): Promise<{ exitCode: number; stdout: string; stderr: string; overflow: boolean }> {
   return new Promise((resolvePromise, rejectPromise) => {
+    if (signal.aborted) { rejectPromise(new Error('workflow stopped')); return }
     const child = spawn(cmd, args, { cwd, shell: false, windowsHide: true })
+    const tailOnly = !!output && typeof output === 'object'
+    const keep = output === 'discard' ? 0 : tailOnly ? Math.min(Math.max(0, Math.floor(Number(output.tail)) || 0), WORLD_OUTPUT_CAP) : WORLD_OUTPUT_CAP
+    let overflow = false
+    let overflowKilled = false
+    const append = (current: string, chunk: string): string => {
+      if (keep === 0) return ''
+      const next = current + chunk
+      if (next.length <= keep) return next
+      overflow = overflow || !tailOnly
+      if (!tailOnly && !overflowKilled) {
+        overflowKilled = true
+        killTree(child.pid)
+        try { child.kill() } catch {}
+      }
+      return tailOnly ? next.slice(-keep) : next.slice(0, keep)
+    }
     let stdout = ''
     let stderr = ''
     let done = false
     const timer = setTimeout(() => {
       if (!done) {
         done = true
+        killTree(child.pid)
         try { child.kill() } catch {}
         rejectPromise(new Error(`world.run timed out after ${timeoutMs}ms: ${cmd} ${args.join(' ')}`))
       }
@@ -802,13 +1098,14 @@ function execDirect(cmd: string, args: string[], cwd: string, signal: AbortSigna
       if (!done) {
         done = true
         clearTimeout(timer)
+        killTree(child.pid)
         try { child.kill() } catch {}
         rejectPromise(new Error('workflow stopped'))
       }
     }
     signal.addEventListener('abort', onAbort, { once: true })
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8') })
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8') })
+    child.stdout.on('data', (d) => { stdout = append(stdout, d.toString('utf8')) })
+    child.stderr.on('data', (d) => { stderr = append(stderr, d.toString('utf8')) })
     child.on('error', (e) => {
       if (done) return
       done = true
@@ -821,7 +1118,7 @@ function execDirect(cmd: string, args: string[], cwd: string, signal: AbortSigna
       done = true
       clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
-      resolvePromise({ exitCode: code ?? -1, stdout, stderr })
+      resolvePromise({ exitCode: code ?? -1, stdout, stderr, overflow })
     })
   })
 }
@@ -836,10 +1133,15 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
   const ifaces = parseInterfaces(rec.script)
   const aliases = parseTypeAliases(rec.script)
   const cwd = ctx.cwd()
-  const sem = new Semaphore(rec.maxConcurrency)
+  const sem = new Semaphore(() => rec.maxConcurrency)
+  ;(rec as unknown as { __semaphore?: Semaphore }).__semaphore = sem
   const agentRuns = new Map<string, { run: SubagentRun; cleanup: () => void }>()
   const askCounts = new Map<string, number>()
   let reportBytesTotal = 0
+  let reportSeq = 0
+  let publishSeq = 0
+  let agentSeq = 0
+  let askTotal = 0
   const presetArtifacts = new Map<string, string>()
   const channelNames = new Map<object, string>()
 
@@ -865,6 +1167,13 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
   }
 
   const reportFn = (item: unknown, artifactId?: string) => {
+    const seq = reportSeq++
+    const jkey = `report:${seq}`
+    const jval = stableKey([item, artifactId ?? null])
+    if (rec.replay && rec.journal.get(jkey) === jval) {
+      touch(rec)
+      return
+    }
     if (rec.reported.length >= REPORT_ITEM_CAP) throw new Error(`report cap exceeded: ${REPORT_ITEM_CAP} items per run`)
     const visit = (v: unknown, depth: number): void => {
       if (depth > 32) throw new Error('report item is not JSON-serializable (too deep)')
@@ -893,6 +1202,7 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
       if (!kind) throw new Error(`report artifact "${artifactId}" is not a declared preset (chart/table/metrics/board)`)
     }
     rec.reported.push(item)
+    if (rec.cacheOpen) journalSet(jkey, jval)
     touch(rec)
     emitWorkflow(rec)
   }
@@ -908,6 +1218,10 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
     if (prev && prev !== kind) throw new Error(`artifact "${s}" already declared as ${prev}`)
     if (prev === kind) return
     if (presetArtifacts.size >= 32) throw new Error('artifact cap exceeded: 32 ids per run')
+    let specText = ''
+    try { specText = spec === undefined ? '' : JSON.stringify(spec) ?? '' } catch { throw new Error(`artifact "${s}" spec is not JSON-serializable`) }
+    if (specText.length > 256 * 1024) throw new Error(`artifact "${s}" spec exceeds 256 KB cap`)
+    if (rec.artifacts.some((a) => a.id === s && a.kind === kind)) { presetArtifacts.set(s, kind); return }
     presetArtifacts.set(s, kind)
     rec.artifacts.push({ id: s, kind, version: 0, spec })
     touch(rec)
@@ -915,6 +1229,12 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
   }
   const publish = async (kind: string, id: unknown, data: { path?: string; content?: string; opts?: Record<string, unknown> }): Promise<{ id: string; version: number }> => {
     const s = checkArtifactId(id)
+    const seq = publishSeq++
+    const jkey = `artifact.publish:${seq}`
+    if (rec.replay) {
+      const hit = rec.journal.get(jkey) as { id: string; version: number } | undefined
+      if (hit && hit.id === s) { presetArtifacts.set(s, kind); return hit }
+    }
     const prevKind = presetArtifacts.get(s)
     if (prevKind && prevKind !== kind) throw new Error(`artifact "${s}" already used as ${prevKind}`)
     const existing = rec.artifacts.find((a) => a.id === s)
@@ -942,6 +1262,7 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
       if (primary) existing.primary = true
       if (filePath) existing.path = filePath
     } else rec.artifacts.push({ id: s, kind, version, path: filePath, title: typeof o.title === 'string' ? o.title : undefined, primary: primary || undefined })
+    if (rec.cacheOpen) journalSet(jkey, { id: s, version })
     touch(rec)
     emitWorkflow(rec)
     return { id: s, version }
@@ -1016,7 +1337,7 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
     return r.stdout
   }
   const checkRef = (ref: string) => {
-    if (!/^[\w./-]+$/.test(ref) || ref.includes('..')) throw new Error(`invalid ref "${ref}" (single ref, no ranges)`)
+    if (!/^[\w./-]+$/.test(ref) || ref.includes('..') || ref.startsWith('-')) throw new Error(`invalid ref "${ref}" (single ref, no ranges, no leading dash)`)
     return ref
   }
   const git = {
@@ -1100,30 +1421,29 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
 
   const world = {
     run: async (cmd: string, args: string[] = [], o: { timeoutMs?: number; output?: 'full' | 'discard' | { tail: number } } = {}): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
-      const key = `world.run:${stableKey([cmd, args, o.output ?? 'full'])}`
+      if (typeof cmd !== 'string' || !cmd.trim() || cmd.includes('\0')) throw new Error('world.run cmd must be a non-empty string literal')
+      const argv = args ?? []
+      if (!Array.isArray(argv)) throw new Error('world.run args must be an array of strings')
+      for (let ai = 0; ai < argv.length; ai++) if (typeof argv[ai] !== 'string' || argv[ai].includes('\0')) throw new Error(`world.run args[${ai}] must be a string`)
+      const opts = o ?? {}
+      const key = `world.run:${stableKey([cmd, argv, opts.output ?? 'full'])}`
       if (rec.cacheOpen) {
         const hit = journalGet(key)
         if (hit.hit) return hit.value as never
       }
-      const commandLine = [cmd, ...args].join(' ')
+      const commandLine = [cmd, ...argv].join(' ')
       const risk = isRisky('run_command', { command: commandLine }, cwd)
       if (risk.risky) throw new Error(`world.run refused risky command (${risk.reason}): ${commandLine}. Approve the script without it or run it via run_command.`)
       rec.inFlight++
       touch(rec)
       try {
-        const r = await execDirect(cmd, args, cwd, rec.abort.signal, o.timeoutMs ?? 300_000)
-        const shape = (s: string): string => {
-          if (o.output === 'discard') return ''
-          if (o.output && typeof o.output === 'object') {
-            const n = Math.min(Math.max(0, Math.floor(o.output.tail) || 0), 16_777_216)
-            return s.slice(-n)
-          }
-          if (s.length > 16 * 1024 * 1024) throw new Error(`world.run output over 16 MiB cap: ${cmd} (pass output "discard" or { tail })`)
-          return s
-        }
-        const out = { exitCode: r.exitCode, stdout: shape(r.stdout), stderr: shape(r.stderr) }
+        const rawTimeout = Number(opts.timeoutMs)
+        const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(Math.floor(rawTimeout), 1_800_000) : 300_000
+        const r = await execDirect(cmd, argv, cwd, rec.abort.signal, timeoutMs, opts.output)
+        if (r.overflow) throw new Error(`world.run output over 16 MiB cap: ${cmd} (pass output "discard" or { tail })`)
+        const out = { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
         touch(rec)
-        if (rec.cacheOpen) journalSet(key, out)
+        if (rec.cacheOpen && out.stdout.length + out.stderr.length <= 1024 * 1024) journalSet(key, out)
         if (rec.replay) rec.cacheOpen = false
         return out
       } finally {
@@ -1154,6 +1474,7 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
   }
 
   const agentFn = (name?: unknown, persona?: unknown) => {
+    if (++agentSeq > 1024) throw new Error('agent cap exceeded: 1024 subagents per workflow execution')
     const agentName = typeof name === 'string' ? name : ''
     const personaText = typeof persona === 'string' ? persona : persona && typeof persona === 'object' ? String((persona as Record<string, unknown>).system ?? '') : ''
     const personaModel = persona && typeof persona === 'object' ? resolveModelOverride((persona as Record<string, unknown>).model) : resolveModelOverride(undefined)
@@ -1209,6 +1530,7 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
     }
 
     const askCore = async (instructions: string, typeExpr: string): Promise<unknown> => {
+      if (++askTotal > 8192) throw new Error('ask cap exceeded: 8192 subagent asks per workflow execution')
       const idx = (askCounts.get(queueKey) ?? 0) + 1
       askCounts.set(queueKey, idx)
       const journalKey = `agent.ask:${stableKey([agentName, idx, hashOf(instructions), typeExpr])}`
@@ -1304,6 +1626,7 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
     const body = typeof maybeBody === 'function' ? maybeBody : typeof promptOrBody === 'function' ? promptOrBody : null
     if (body) return validateHoleValue(typeExpr, await (body as () => Promise<unknown>)(), holeName)
     const prompt = typeof promptOrBody === 'string' ? promptOrBody : ''
+    if (rec.pendingHoles.some((h) => h.name === holeName)) throw new Error(`hole "${holeName}" is already waiting (duplicate hole name in this run)`)
     const hid = `hole#${hashOf(holeName).slice(0, 8)}`
     touch(rec)
     const value = await new Promise<unknown>((resolvePromise, rejectPromise) => {
@@ -1346,6 +1669,24 @@ function buildFacade(rec: WorkflowRunRec, opts: FacadeOpts = {}) {
   }
 }
 
+function stringifyForResult(v: unknown): string {
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v, null, 2) ?? String(v)
+  } catch {
+    return String(v)
+  }
+}
+
+function rejectPending(rec: WorkflowRunRec, err: Error): void {
+  const holes = rec.pendingHoles
+  const questions = rec.pendingQuestions
+  rec.pendingHoles = []
+  rec.pendingQuestions = []
+  for (const h of holes) h.reject(err)
+  for (const q of questions) q.reject(err)
+}
+
 function parseAskValue(text: string): unknown {
   const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
   try {
@@ -1355,7 +1696,7 @@ function parseAskValue(text: string): unknown {
   }
 }
 
-const PARAMS = ['agent', 'log', 'report', 'phase', 'hole', 'hole__site', '__validateHole', 'channel', 'future', 'files', 'git', 'world', 'artifact', 'model', 'args', 'run', 'prompt', 'process', 'fetch', 'require', 'module', 'exports', 'global']
+const PARAMS = ['agent', 'log', 'report', 'phase', 'hole', 'hole__site', '__validateHole', 'channel', 'future', 'files', 'git', 'world', 'artifact', 'model', 'args', 'run', 'prompt', 'process', 'fetch', 'require', 'module', 'exports', 'global', 'globalThis', 'Buffer', 'Function', 'Reflect']
 
 function compileToFunction(stripped: string): (...a: unknown[]) => Promise<unknown> {
   const factory = new Function(...PARAMS, `"use strict";\n${stripped}\nreturn __workflow__();`) as (...a: unknown[]) => Promise<unknown>
@@ -1396,11 +1737,11 @@ function startRun(rec: WorkflowRunRec): Promise<void> {
     try {
       const result = await executeScript(rec, rec.script)
       if (rec.gen !== gen) return
-      if (rec.abort.signal.aborted) {
+      if (rec.abort.signal.aborted && rec.status !== 'superseded') {
         rec.status = 'stopped'
-      } else {
+      } else if (rec.status !== 'superseded') {
         rec.status = 'completed'
-        rec.resultText = typeof result === 'string' ? result : JSON.stringify(result, null, 2)
+        rec.resultText = stringifyForResult(result)
       }
     } catch (e) {
       if (rec.gen !== gen) return
@@ -1418,9 +1759,9 @@ function startRun(rec: WorkflowRunRec): Promise<void> {
       const reportedText = rec.reported.length ? `\n\nReported items (${rec.reported.length}):\n${rec.reported.map((r) => JSON.stringify(r)).join('\n')}` : ''
       const artifactsText = rec.artifacts.length ? `\n\nArtifacts:\n${rec.artifacts.map((a) => `- ${a.id} (${a.kind}${a.version ? ` v${a.version}` : ''}${a.path ? ` ${a.path}` : ''}${a.primary ? ' primary' : ''})`).join('\n')}` : ''
       const phasesText = rec.phases.length ? `\n\nPhases: ${rec.phases.join(' → ')}` : ''
-      const body = rec.status === 'completed' ? `${rec.resultText ?? '(no return value)'}${reportedText}${artifactsText}${phasesText}` : rec.status === 'stopped' ? `Workflow stopped.${reportedText}${artifactsText}` : `Workflow errored: ${rec.errorText ?? 'unknown error'}${reportedText}${artifactsText}`
+      const body = rec.status === 'completed' ? `${rec.resultText ?? '(no return value)'}${reportedText}${artifactsText}${phasesText}` : rec.status === 'stopped' ? `Workflow stopped.${phasesText}${reportedText}${artifactsText}` : rec.status === 'superseded' ? `Workflow superseded by a newer run.${phasesText}${reportedText}${artifactsText}` : `Workflow errored: ${rec.errorText ?? 'unknown error'}${phasesText}${reportedText}${artifactsText}`
       rec.resultText = rec.status === 'completed' ? rec.resultText : body
-      notifyOwner(rec, `<workflow-notification>\nrun: ${rec.id}\nname: ${rec.name}\nstatus: ${rec.status}\nscript_path: ${rec.scriptPath}\n${body}\n</workflow-notification>`, `سير العمل «${rec.name}» ${rec.status === 'completed' ? 'اكتمل' : rec.status === 'stopped' ? 'توقّف' : 'انتهى بخطأ'}`)
+      notifyOwner(rec, `<workflow-notification>\nrun: ${rec.id}\nname: ${rec.name}\nstatus: ${rec.status}\nscript_path: ${rec.scriptPath}\n${body}\n</workflow-notification>`, `سير العمل «${rec.name}» ${rec.status === 'completed' ? 'اكتمل' : rec.status === 'stopped' ? 'توقّف' : rec.status === 'superseded' ? 'استُبدل بنسخة أحدث' : 'انتهى بخطأ'}`)
     }
   })()
   rec.promise = promise
@@ -1431,15 +1772,32 @@ function slugOf(name: string): string {
   return name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'workflow'
 }
 
+const SOURCE_CAP_BYTES = 1024 * 1024
+
+function readScriptFile(p: string): { source: string } | { error: string } {
+  if (!existsSync(p)) return { error: `script file not found: ${p}` }
+  let st: ReturnType<typeof statSync>
+  try { st = statSync(p) } catch (e) { return { error: `cannot stat script file ${p}: ${errMsg(e)}` } }
+  if (!st.isFile()) return { error: `script path is not a file: ${p}` }
+  if (st.size > SOURCE_CAP_BYTES) return { error: `script file exceeds 1 MiB cap: ${p}` }
+  return { source: readFileSync(p, 'utf8') }
+}
+
+function sourceTooBig(text: string): boolean {
+  return Buffer.byteLength(text, 'utf8') > SOURCE_CAP_BYTES
+}
+
 function loadScriptSource(ctx: ToolContext, input: { script?: unknown; path?: unknown }): { source: string; scriptPath: string } | { error: string } {
   const hasScript = typeof input.script === 'string' && input.script.length > 0
   const hasPath = typeof input.path === 'string' && input.path.length > 0
   if (hasScript === hasPath) return { error: 'pass exactly one of script or path' }
   if (hasPath) {
     const p = resolvePath(ctx.cwd(), String(input.path))
-    if (!existsSync(p)) return { error: `script file not found: ${p}` }
-    return { source: readFileSync(p, 'utf8'), scriptPath: p }
+    const read = readScriptFile(p)
+    if ('error' in read) return read
+    return { source: read.source, scriptPath: p }
   }
+  if (sourceTooBig(String(input.script))) return { error: 'script exceeds 1 MiB cap' }
   const name = `draft-${Date.now().toString(36)}`
   const draftsDir = join(ctx.cwd(), '.agent', 'workflow-drafts')
   mkdirSync(draftsDir, { recursive: true })
@@ -1501,8 +1859,9 @@ function findSavedWorkflow(ctx: ToolContext, name: string): { meta: SavedMeta; p
   const file = `${slugOf(name)}.dwf.ts`
   for (const d of savedWorkflowsDirs(ctx)) {
     const p = join(d.dir, file)
-    if (existsSync(p)) {
-      const meta = parseSavedWorkflow(readFileSync(p, 'utf8'), name)
+    const read = readScriptFile(p)
+    if ('source' in read) {
+      const meta = parseSavedWorkflow(read.source, name)
       return { meta, path: p, scope: d.scope }
     }
   }
@@ -1558,36 +1917,43 @@ function makeRec(partial: Partial<WorkflowRunRec> & Pick<WorkflowRunRec, 'name' 
   }
 }
 
-function findHoleSite(source: string, holeName: string): { start: number; end: number; typeExpr: string } | null {
-  let i = 0
+function findHoleInRange(src: string, lo: number, hi: number, holeName: string): { start: number; end: number; typeExpr: string } | null {
+  let i = lo
   const isIdent = (c: string | undefined): boolean => !!c && /[A-Za-z0-9_$]/.test(c)
-  while (i < source.length) {
-    const c = source[i]
-    if (c === "'" || c === '"' || c === '`') { i = skipQuoted(source, i); continue }
-    if (c === '/' && (source[i + 1] === '/' || source[i + 1] === '*')) { i = skipComment(source, i); continue }
-    if (!isIdent(source[i - 1]) && source[i - 1] !== '.' && source.startsWith('hole', i) && !isIdent(source[i + 4])) {
-      let j = i + 4
-      while (j < source.length && /\s/.test(source[j])) j++
+  while (i < hi) {
+    const c = src[i]
+    if (c === "'" || c === '"') { i = skipQuoted(src, i); continue }
+    if (c === '`') {
+      const t = scanTemplate(src, i)
+      for (const e of t.exprs) {
+        const found = findHoleInRange(src, e.start, Math.min(e.end, hi), holeName)
+        if (found) return found
+      }
+      i = t.end
+      continue
+    }
+    if (c === '/' && (src[i + 1] === '/' || src[i + 1] === '*')) { i = skipComment(src, i); continue }
+    if (c === '/' && regexAllowedBefore(src, i)) { i = skipRegexLiteral(src, i); continue }
+    if (!isIdent(src[i - 1]) && src[i - 1] !== '.' && src.startsWith('hole', i) && !isIdent(src[i + 4])) {
+      let j = skipWsAndComments(src, i + 4)
       let typeExpr = ''
       let paren = -1
-      if (source[j] === '<') {
-        const scanned = scanBalancedAngle(source, j)
+      if (src[j] === '<') {
+        const scanned = scanBalancedAngle(src, j)
         if (scanned) {
           typeExpr = scanned.text.trim()
-          let k = scanned.end
-          while (k < source.length && /\s/.test(source[k])) k++
-          if (source[k] === '(') paren = k
+          let k = skipWsAndComments(src, scanned.end)
+          if (src[k] === '(') paren = k
         }
-      } else if (source[j] === '(') paren = j
+      } else if (src[j] === '(') paren = j
       if (paren >= 0) {
-        let k = paren + 1
-        while (k < source.length && /\s/.test(source[k])) k++
-        if (source[k] === "'" || source[k] === '"' || source[k] === '`') {
-          const q = source[k]
-          const e = skipQuoted(source, k)
-          const lit = source.slice(k + 1, Math.max(k + 1, e - 1))
+        let k = skipWsAndComments(src, paren + 1)
+        if (src[k] === "'" || src[k] === '"' || src[k] === '`') {
+          const q = src[k]
+          const e = skipQuoted(src, k)
+          const lit = src.slice(k + 1, Math.max(k + 1, e - 1))
           if (lit === holeName && !(q === '`' && lit.includes('${'))) {
-            const end = scanBalancedParen(source, paren)
+            const end = scanBalancedParen(src, paren)
             if (end > 0) return { start: i, end, typeExpr }
           }
         }
@@ -1598,6 +1964,10 @@ function findHoleSite(source: string, holeName: string): { start: number; end: n
     i++
   }
   return null
+}
+
+function findHoleSite(source: string, holeName: string): { start: number; end: number; typeExpr: string } | null {
+  return findHoleInRange(source, 0, source.length, holeName)
 }
 
 function getRun(id: string): WorkflowRunRec | undefined {
@@ -1732,6 +2102,10 @@ export const workflowTools: Tool[] = [
     async run(i, ctx) {
       const old = getRun(String(i.run_id ?? ''))
       if (!old) return fail(`workflow run "${String(i.run_id ?? '')}" not found`)
+      if (old.status === 'superseded') {
+        const successor = [...runs.values()].filter((r) => r.resumedFrom === old.id).sort((a, b) => b.createdAt - a.createdAt)[0]
+        return fail(`run ${old.id} was superseded${successor ? ` by ${successor.id}` : ''} — amend that newer run instead, so two amendments never race from one predecessor`)
+      }
       const hasPath = typeof i.path === 'string' && i.path.length > 0
       const hasScript = typeof i.script === 'string' && i.script.length > 0
       if (hasPath && hasScript) return fail('pass path or script, never both')
@@ -1742,25 +2116,39 @@ export const workflowTools: Tool[] = [
         old.maxConcurrency = newMax
         old.subagentModel = newModel
         touch(old)
+        ;(old as unknown as { __semaphore?: Semaphore }).__semaphore?.pump()
+        emitWorkflow(old)
         return ok(`Workflow ${old.id} retuned in place (max_concurrency=${newMax || 'unlimited'}, subagent_model=${newModel ?? 'session model'}). Nothing was stopped or re-run.`)
       }
       let source = old.script
       let scriptPath = old.scriptPath
+      let loadedRaw = ''
       if (hasPath || hasScript) {
         const loaded = loadScriptSource(ctx, hasPath ? { path: i.path } : { script: i.script })
         if ('error' in loaded) return fail(loaded.error)
+        loadedRaw = loaded.source
         source = stripSavedHeader(loaded.source)
         scriptPath = loaded.scriptPath
         const unchanged = hashOf(source) === hashOf(old.script)
         if (unchanged && !settingsOnly && newMax === old.maxConcurrency && newModel === old.subagentModel)
           return fail('script_unchanged: the file bytes equal what the run ran — your edit did not land. Nothing was stopped and nothing was created.')
       }
+      if (hasPath || hasScript) {
+        const meta = parseSavedWorkflow(loadedRaw, old.name)
+        if (meta.args.length) {
+          const checked = validateSavedArgs(meta, old.args)
+          if ('error' in checked) return fail(checked.error)
+        }
+      }
       const diags = validateWorkflowScript(source)
       if (diags.length) return fail(`Amendment did not compile — nothing was stopped and nothing was started. Edit ${scriptPath} and call amend_workflow again with path:\n${formatDiagnostics(diags, scriptPath)}`)
-      if (old.status === 'running') {
-        old.abort.abort()
+      const wasRunning = old.status === 'running'
+      if (wasRunning) {
         old.status = 'superseded'
+        old.abort.abort()
+        rejectPending(old, new Error('__wf_restart'))
         touch(old)
+        emitWorkflow(old)
       }
       const rec = makeRec({
         name: String(i.name ?? '').trim() || old.name,
@@ -1778,7 +2166,7 @@ export const workflowTools: Tool[] = [
       })
       runs.set(rec.id, rec)
       void startRun(rec)
-      return ok(`Workflow amended. Superseded run: ${old.id}\nNew run_id: ${rec.id}\nscript_path: ${scriptPath}\nFinished work imports from the old run's cache (named subagents matched by name, asks by byte-identical instructions). Do not poll it.`)
+      return ok(`Workflow amended. ${wasRunning ? `Superseded run: ${old.id}` : `Previous run: ${old.id} (${old.status})`}\nNew run_id: ${rec.id}\nscript_path: ${scriptPath}\nFinished work imports from the old run's cache (named subagents matched by name, asks by byte-identical instructions). Do not poll it.`)
     }
   },
   {
@@ -1799,12 +2187,16 @@ export const workflowTools: Tool[] = [
       if (!rec) return fail(`workflow run "${String(i.run_id ?? '')}" not found`)
       const hole = rec.pendingHoles.find((h) => h.id === String(i.hole_id ?? ''))
       if (!hole) return fail(`hole_not_waiting: run ${rec.id} is not waiting at "${String(i.hole_id ?? '')}" (filled, not yet reached, or unknown id). Resume a stopped run first and the hole asks again.`)
+      if (typeof i.path === 'string' && i.path && typeof i.script === 'string' && i.script) return fail('pass path or script, never both')
       let bodySource: string
       if (typeof i.path === 'string' && i.path) {
         const p = resolvePath(ctx.cwd(), i.path)
-        if (!existsSync(p)) return fail(`fill file not found: ${p}`)
-        bodySource = readFileSync(p, 'utf8')
+        if (!underDir(ctx.cwd(), p)) return fail(`fill file escapes the workspace: ${p}`)
+        const read = readScriptFile(p)
+        if ('error' in read) return fail(read.error)
+        bodySource = read.source
       } else if (typeof i.script === 'string' && i.script) {
+        if (sourceTooBig(i.script)) return fail('hole body exceeds 1 MiB cap')
         bodySource = i.script
       } else return fail('pass script or path with the hole body')
       try {
@@ -1822,15 +2214,14 @@ export const workflowTools: Tool[] = [
       }
       const phasesBefore = [...rec.phases]
       rec.script = newScript
-      try {
-        if (rec.scriptPath && existsSync(rec.scriptPath)) writeFileSync(rec.scriptPath, newScript, 'utf8')
-      } catch {}
+      let writeNote = ''
+      if (rec.scriptPath && existsSync(rec.scriptPath)) {
+        if (underDir(ctx.cwd(), resolvePath(ctx.cwd(), rec.scriptPath))) {
+          try { writeFileSync(rec.scriptPath, newScript, 'utf8') } catch (e) { writeNote = `\nWarning: could not update ${rec.scriptPath} on disk (${errMsg(e)}) — the in-memory script has the fill, the file does not.` }
+        } else writeNote = `\nNote: ${rec.scriptPath} is outside the workspace, so the filled script was not written back to it.`
+      }
       const addedPhases = [...bodySource.matchAll(/\bphase\s*\(\s*(['"`])((?:(?!\1)[\s\S])*?)\1/g)].map((x) => x[2]).filter((n) => !phasesBefore.includes(n))
-      const restartError = new Error('__wf_restart')
-      for (const h of rec.pendingHoles) h.reject(restartError)
-      for (const q of rec.pendingQuestions) q.reject(restartError)
-      rec.pendingHoles = []
-      rec.pendingQuestions = []
+      rejectPending(rec, new Error('__wf_restart'))
       rec.gen++
       rec.abort.abort()
       rec.abort = new AbortController()
@@ -1841,7 +2232,7 @@ export const workflowTools: Tool[] = [
       rec.cacheOpen = true
       rec.errorText = undefined
       void startRun(rec)
-      return ok(`Hole ${hole.id} ("${hole.name}") spliced into run ${rec.id} at its site; the run restarted from its journal and reached the filled body in place.${addedPhases.length ? `\nPhases added: ${addedPhases.join(', ')}` : ''}\nscript_path: ${rec.scriptPath}`)
+      return ok(`Hole ${hole.id} ("${hole.name}") spliced into run ${rec.id} at its site; the run restarted from its journal and reached the filled body in place.${addedPhases.length ? `\nPhases added: ${addedPhases.join(', ')}` : ''}\nscript_path: ${rec.scriptPath}${writeNote}`)
     }
   },
   {
@@ -1877,7 +2268,9 @@ export const workflowTools: Tool[] = [
       if (rec.status === 'errored') return fail(`run ${rec.id} errored — replaying it would fail the same way. Edit its script (${rec.scriptPath}) and call amend_workflow with run_id and path.`)
       if (rec.status === 'running') return fail(`run ${rec.id} is still running`)
       if (rec.status === 'completed' || rec.status === 'superseded') return fail(`run ${rec.id} is ${rec.status} and cannot be resumed; amend it to change it`)
+      try { rec.abort.abort() } catch {}
       rec.abort = new AbortController()
+      rec.gen++
       rec.replay = true
       rec.ctx = ctx
       rec.ownerSessionId = ctx.sessionId
@@ -1895,8 +2288,11 @@ export const workflowTools: Tool[] = [
       const rec = getRun(String(i.run_id ?? ''))
       if (!rec) return fail(`workflow run "${String(i.run_id ?? '')}" not found`)
       if (rec.status !== 'running') return ok(`run ${rec.id} is not running (status: ${rec.status})`)
-      rec.abort.abort()
       rec.status = 'stopped'
+      rec.abort.abort()
+      rejectPending(rec, new Error('__wf_restart'))
+      touch(rec)
+      emitWorkflow(rec)
       return ok(`Workflow run ${rec.id} stopped. Resume it unchanged with resume_workflow_run, or amend it.`)
     }
   },
@@ -1915,7 +2311,9 @@ export const workflowTools: Tool[] = [
       for (const rec of runs.values()) {
         const q = rec.pendingQuestions.find((x) => x.id === String(i.question_id ?? ''))
         if (q) {
-          q.resolve(String(i.answer ?? ''))
+          const answer = String(i.answer ?? '')
+          if (answer.length > 256 * 1024) return fail('answer exceeds 256 KB cap')
+          q.resolve(answer)
           return ok(`Escalation ${q.id} answered; subagent "${q.agentName || '(anonymous)'}" in run ${rec.id} continues.`)
         }
       }
@@ -1946,9 +2344,13 @@ export const workflowTools: Tool[] = [
       let body: string
       if (hasPath) {
         const p = resolvePath(ctx.cwd(), String(i.script_path))
-        if (!existsSync(p)) return fail(`script file not found: ${p}`)
-        body = stripSavedHeader(readFileSync(p, 'utf8'))
-      } else body = String(i.script)
+        const read = readScriptFile(p)
+        if ('error' in read) return fail(read.error)
+        body = stripSavedHeader(read.source)
+      } else {
+        if (sourceTooBig(String(i.script))) return fail('script exceeds 1 MiB cap')
+        body = String(i.script)
+      }
       const diags = validateWorkflowScript(body)
       if (diags.length) return fail(`Workflow did not compile — nothing was written:\n${formatDiagnostics(diags, name)}`)
       const scope = i.scope === 'global' ? 'global' : 'project'
@@ -1957,19 +2359,20 @@ export const workflowTools: Tool[] = [
       mkdirSync(dir, { recursive: true })
       const target = join(dir, `${slugOf(name)}.dwf.ts`)
       const existed = existsSync(target)
+      const headerVal = (v: unknown): string => String(v ?? '').replace(/\*\//g, '* /').replace(/\/\*/g, '/ *').replace(/[\r\n]+/g, ' ')
       const argLines = (Array.isArray(i.args) ? (i.args as unknown[]) : []).map((a) => {
         const o = a as Record<string, unknown>
-        const parts = [`  - name: ${String(o.name ?? '')}`, `    type: ${String(o.type ?? 'string')}`]
+        const parts = [`  - name: ${headerVal(o.name ?? '')}`, `    type: ${headerVal(o.type ?? 'string')}`]
         if (o.required === true) parts.push('    required: true')
-        if (o.default !== undefined) parts.push(`    default: ${String(o.default)}`)
-        if (typeof o.description === 'string') parts.push(`    description: ${o.description}`)
+        if (o.default !== undefined) parts.push(`    default: ${headerVal(o.default)}`)
+        if (typeof o.description === 'string') parts.push(`    description: ${headerVal(o.description)}`)
         return parts.join('\n')
       })
       const header = [
         '/* pilot-workflow',
         `name: ${name}`,
-        `description: ${String(i.description ?? '')}`,
-        ...(typeof i.when_to_use === 'string' && i.when_to_use ? [`when_to_use: ${i.when_to_use}`] : []),
+        `description: ${headerVal(i.description ?? '')}`,
+        ...(typeof i.when_to_use === 'string' && i.when_to_use ? [`when_to_use: ${headerVal(i.when_to_use)}`] : []),
         ...(argLines.length ? ['args:', ...argLines] : []),
         '*/',
         ''
@@ -1996,7 +2399,9 @@ export const workflowTools: Tool[] = [
         }
         for (const f of files) {
           try {
-            const meta = parseSavedWorkflow(readFileSync(join(d.dir, f), 'utf8'), f.replace(/\.dwf\.ts$/, ''))
+            const fp = join(d.dir, f)
+            if (statSync(fp).size > SOURCE_CAP_BYTES) continue
+            const meta = parseSavedWorkflow(readFileSync(fp, 'utf8'), f.replace(/\.dwf\.ts$/, ''))
             out.push(`- ${meta.name} [${d.scope}]${meta.description ? `: ${meta.description}` : ''}${meta.args.length ? ` (args: ${meta.args.map((a) => a.name).join(', ')})` : ''}`)
           } catch {}
         }
@@ -2006,7 +2411,7 @@ export const workflowTools: Tool[] = [
   },
   {
     name: 'eval_workflow_snippet',
-    description: 'Compile and run a small workflow snippet synchronously and return the result in this call. Nothing persists: no journal, no run. For testing fixed logic (what a glob returns, whether a grep pattern overruns its cap, how a gate parses output) before committing it to a workflow — the non-subagent part only: files.*, git.*, world.run, log, channel, future. agent()/report()/artifact.*/hole()/phase() do not exist here. Pass code inline or path to a file; timeoutMs default 60000, max 600000. A snippet containing world.run asks the user for confirmation first (through the permission gate).',
+    description: 'Compile and run a small workflow snippet synchronously and return the result in this call. Nothing persists: no journal, no run. For testing fixed logic (what a glob returns, whether a grep pattern overruns its cap, how a gate parses output) before committing it to a workflow — the non-subagent part only: files.*, git.*, world.run, log, channel, future. agent()/report()/artifact.*/hole()/phase() do not exist here. Pass code inline or path to a file; timeoutMs default 60000, max 600000. Risky world.run commands are refused outright in every mode, never confirmed; the snippet itself prompts in ask/edit modes only — unprompted in guarded/full, denied in plan. Host-access tokens (process, globalThis, eval, constructor and similar) are rejected by the snippet scanner.',
     schema: schema(
       {
         code: { type: 'string', description: 'Snippet source (plain interfaces, top-level await, final return)' },
@@ -2021,9 +2426,13 @@ export const workflowTools: Tool[] = [
       let source: string
       if (hasPath) {
         const p = resolvePath(ctx.cwd(), String(i.path))
-        if (!existsSync(p)) return fail(`snippet file not found: ${p}`)
-        source = readFileSync(p, 'utf8')
-      } else source = String(i.code)
+        const read = readScriptFile(p)
+        if ('error' in read) return fail(read.error)
+        source = read.source
+      } else {
+        if (sourceTooBig(String(i.code))) return fail('snippet exceeds 1 MiB cap')
+        source = String(i.code)
+      }
       const diags = validateWorkflowScript(source, { snippet: true })
       if (diags.length) return fail(`Snippet did not compile — nothing ran:\n${diags.map((d) => `L${d.line}:C${d.column} ${d.message}`).join('\n')}`)
       const timeoutMs = Math.min(Math.max(1, Math.floor(Number(i.timeoutMs) || 60_000)), 600_000)
@@ -2042,7 +2451,7 @@ export const workflowTools: Tool[] = [
         execPromise,
         new Promise<never>((_res, rej) => { timer = setTimeout(() => { rec.abort.abort(); rej(new Error(`snippet timed out after ${timeoutMs}ms`)) }, timeoutMs) })
       ]).finally(() => { if (timer) clearTimeout(timer) })
-      const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2)
+      const text = stringifyForResult(result)
       if (text.length > 256 * 1024) return fail('snippet result exceeds 256 KB — return a summary, not a dump')
       const logText = rec.logs.length ? `\n\nlog:\n${rec.logs.join('\n')}` : ''
       return ok(`${text}${logText}`)

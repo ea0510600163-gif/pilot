@@ -1,35 +1,42 @@
-export function imageDimensions(buf: Buffer): { w: number; h: number; type: string } | null {
-  if (buf.length < 16) return null
+type Dim = { w: number; h: number; type: string }
+
+function dim(w: number, h: number, type: string): Dim | null {
+  return w > 0 && h > 0 ? { w, h, type } : null
+}
+
+export function imageDimensions(buf: Buffer): Dim | null {
+  if (buf.length < 10) return null
   if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     const chunkType = buf.slice(12, 16)
     if (!chunkType.every((b) => b === 0) && chunkType.toString('latin1') !== 'IHDR') return null
-    return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20), type: 'PNG' }
+    return dim(buf.readUInt32BE(16), buf.readUInt32BE(20), 'PNG')
   }
   if (buf.length >= 10 && buf.slice(0, 3).toString('latin1') === 'GIF') {
-    return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8), type: 'GIF' }
+    return dim(buf.readUInt16LE(6), buf.readUInt16LE(8), 'GIF')
   }
   if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4d) {
-    return { w: buf.readInt32LE(18), h: Math.abs(buf.readInt32LE(22)), type: 'BMP' }
+    if (buf.readUInt32LE(14) === 12) return dim(buf.readUInt16LE(18), buf.readUInt16LE(20), 'BMP')
+    return dim(buf.readInt32LE(18), Math.abs(buf.readInt32LE(22)), 'BMP')
   }
   if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') {
     const chunk = buf.length >= 16 ? buf.slice(12, 16).toString('latin1') : ''
     if (chunk === 'VP8X' && buf.length >= 30) {
       const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16))
       const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
-      return { w, h, type: 'WEBP' }
+      return dim(w, h, 'WEBP')
     }
     if (chunk === 'VP8L' && buf.length >= 25 && buf[20] === 0x2f) {
       const v = buf.readUInt32LE(21)
-      return { w: 1 + (v & 0x3fff), h: 1 + ((v >> 14) & 0x3fff), type: 'WEBP' }
+      return dim(1 + (v & 0x3fff), 1 + ((v >> 14) & 0x3fff), 'WEBP')
     }
     if (chunk === 'VP8 ' && buf.length >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
-      return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff, type: 'WEBP' }
+      return dim(buf.readUInt16LE(26) & 0x3fff, buf.readUInt16LE(28) & 0x3fff, 'WEBP')
     }
     return null
   }
   if (buf[0] === 0xff && buf[1] === 0xd8) {
     let off = 2
-    while (off + 9 < buf.length) {
+    while (off + 9 <= buf.length) {
       if (buf[off] !== 0xff) {
         off++
         continue
@@ -45,7 +52,7 @@ export function imageDimensions(buf: Buffer): { w: number; h: number; type: stri
         continue
       }
       if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-        return { h: buf.readUInt16BE(off + 5), w: buf.readUInt16BE(off + 7), type: 'JPEG' }
+        return dim(buf.readUInt16BE(off + 7), buf.readUInt16BE(off + 5), 'JPEG')
       }
       const len = buf.readUInt16BE(off + 2)
       if (len < 2) break

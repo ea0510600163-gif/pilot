@@ -42,11 +42,11 @@ export class BoundsSync {
 
   accept(raw: unknown, seq?: number, epoch?: number): Bounds | null {
     if (epoch !== undefined && epoch !== this.epoch) return null
+    if (!isBounds(raw)) return null
     if (num(seq)) {
       if (seq <= this.seq) return null
       this.seq = seq
     }
-    if (!isBounds(raw)) return null
     this.area = { x: raw.x, y: raw.y, width: raw.width, height: raw.height }
     return this.area
   }

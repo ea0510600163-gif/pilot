@@ -6,22 +6,55 @@ export function contextTokensOf(usage: LlmUsage): number {
   return Math.max(0, usage.input || 0) + Math.max(0, usage.cachedRead || 0) + Math.max(0, usage.cacheWrite || 0)
 }
 
+function weightedChars(text: string): number {
+  let wide = 0
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 127) wide++
+  return (text.length - wide) / 3.2 + wide / 2
+}
+
 export function estimateTokens(system: string, msgs: Msg[], toolsChars = 0): number {
-  let chars = system.length + toolsChars
+  let total = weightedChars(system) + toolsChars / 3.2
   let images = 0
   for (const m of msgs)
     for (const b of m.content) {
-      if (b.type === 'text') chars += b.text.length
-      else if (b.type === 'thinking') chars += b.text.length
-      else if (b.type === 'tool_use') chars += b.name.length + JSON.stringify(b.input ?? {}).length
+      if (b.type === 'text') total += weightedChars(b.text)
+      else if (b.type === 'thinking') total += weightedChars(b.text)
+      else if (b.type === 'tool_use') total += weightedChars(b.name + JSON.stringify(b.input ?? {}))
       else if (b.type === 'tool_result') {
-        chars += b.content.length
+        total += weightedChars(b.content)
         images += b.images?.length ?? 0
       } else images++
     }
-  return Math.ceil(chars / 3.2) + images * 1500
+  return Math.ceil(total) + images * 1500
 }
 
+function clipToolInput(v: unknown, max: number, depth = 0): { value: unknown; changed: boolean } {
+  if (typeof v === 'string') {
+    if (v.length <= max) return { value: v, changed: false }
+    const head = Math.floor(max * 0.6)
+    const tail = Math.floor(max * 0.3)
+    return { value: `${v.slice(0, head)}\n[… اقتُطع من سياق قديم — ${v.length} حرفاً …]\n${v.slice(-tail)}`, changed: true }
+  }
+  if (depth > 5 || !v || typeof v !== 'object') return { value: v, changed: false }
+  let changed = false
+  if (Array.isArray(v)) {
+    const out = v.map((x) => {
+      const r = clipToolInput(x, max, depth + 1)
+      changed = changed || r.changed
+      return r.value
+    })
+    return { value: changed ? out : v, changed }
+  }
+  const out: Record<string, unknown> = {}
+  for (const [k, x] of Object.entries(v)) {
+    const r = clipToolInput(x, max, depth + 1)
+    changed = changed || r.changed
+    out[k] = r.value
+  }
+  return { value: changed ? out : v, changed }
+}
+
+const CUT_SLACK = 160
 const ERROR_RESULT_LIMIT = 4000
 const ERROR_RESULT_LIMIT_HARD = 1200
 const MAX_PRESERVED_ERROR_CHARS = 12000
@@ -48,6 +81,7 @@ export function shrinkOld(msgs: Msg[], keepRecent = 8, hard = false): boolean {
     `[... ${kind} (أداة ${toolName.get(id) ?? '؟'}، خطوة ${i}، ${n} حرفاً) ...]`
   const middleCut = (b: Extract<Block, { type: 'tool_result' }>, i: number, window: number, kind: string): void => {
     const orig = b.content
+    if (/\[\.\.\. [^\]]*حرفاً\) \.\.\.\]/.test(orig)) return
     const head = Math.floor(window * 0.6)
     const tail = Math.floor(window * 0.3)
     b.content = `${orig.slice(0, head)}\n${cutNote(i, b.tool_use_id, orig.length, kind)}\n${orig.slice(-tail)}`
@@ -58,13 +92,21 @@ export function shrinkOld(msgs: Msg[], keepRecent = 8, hard = false): boolean {
       ? Math.round(limit * (0.5 + 0.5 * (i / cut)))
       : limit
     for (const b of msgs[i].content) {
+      if (b.type === 'tool_use') {
+        const clipped = clipToolInput(b.input, effectiveLimit)
+        if (clipped.changed) {
+          b.input = clipped.value
+          changed = true
+        }
+        continue
+      }
       if (b.type !== 'tool_result') continue
       if (b.images?.length) {
         b.images = undefined
         b.content += '\n[لقطة شاشة قديمة حُذفت من السياق]'
         changed = true
       }
-      if (!b.is_error && b.content.length > effectiveLimit) {
+      if (!b.is_error && b.content.length > effectiveLimit + CUT_SLACK) {
         middleCut(b, i, effectiveLimit, 'نتيجة قديمة مقتطعة')
       }
     }
@@ -72,11 +114,26 @@ export function shrinkOld(msgs: Msg[], keepRecent = 8, hard = false): boolean {
   for (let i = 0; i < cut; i++) {
     for (const b of msgs[i].content) {
       if (b.type !== 'tool_result' || !b.is_error) continue
-      if (b.content.length <= errorLimit && b.content.length <= errorBudget) {
+      if (b.content.length <= errorLimit + CUT_SLACK && b.content.length <= errorBudget) {
         errorBudget -= b.content.length
         continue
       }
       middleCut(b, i, errorLimit, 'نتيجة خطأ قديمة مقتطعة — راجع السجل الكامل')
+    }
+  }
+  let keepThinking = true
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    if (m.role !== 'assistant' || !m.content.some((b) => b.type === 'thinking')) continue
+    if (keepThinking) {
+      keepThinking = false
+      continue
+    }
+    for (const b of m.content) {
+      if (b.type === 'thinking' && !b.signature && b.text.length > 700) {
+        b.text = `${b.text.slice(0, 700)}\n[… مقتطف تفكير قديم …]`
+        changed = true
+      }
     }
   }
   return changed
@@ -110,6 +167,23 @@ export function dropStaleImages(msgs: Msg[]): boolean {
 
 export function persistable(m: Msg): Msg {
   return { role: m.role, at: m.at, origin: m.origin, content: m.content.map((b): Block => (b.type === 'tool_result' && b.images ? { ...b, images: undefined, content: b.images.length ? b.content + '\n[لقطة شاشة]' : b.content } : b)) }
+}
+
+export const USER_IMAGE_PERSIST_CAP = 12
+const STRIPPED_USER_IMAGE = '[صورة مرفقة أقدم حُذفت من التخزين — أحدث الصور محفوظة]'
+
+export function persistableAll(msgs: Msg[]): Msg[] {
+  const out = msgs.map(persistable)
+  let kept = 0
+  for (let i = out.length - 1; i >= 0; i--) {
+    const m = out[i]
+    for (let j = m.content.length - 1; j >= 0; j--) {
+      if (m.content[j].type !== 'image') continue
+      if (kept < USER_IMAGE_PERSIST_CAP) kept++
+      else m.content[j] = { type: 'text', text: STRIPPED_USER_IMAGE }
+    }
+  }
+  return out
 }
 
 const LEGACY_SYSTEM_PREFIXES = ['The human has taken over', 'قُطع ردك عند حد الإخراج', 'ردّك السابق كان فارغاً']
@@ -149,7 +223,11 @@ function transcript(msgs: Msg[], maxChars = 100000): string {
       if (b.type === 'text') lines.push(`${m.role === 'assistant' ? 'الوكيل' : originOf(m) === 'human' ? 'المستخدم' : 'النظام'}: ${b.text.slice(0, 1500)}`)
       else if (b.type === 'thinking') lines.push(`تفكير الوكيل: ${b.text.slice(0, 300).replace(/\n+/g, ' ')}`)
       else if (b.type === 'tool_use') lines.push(`→ ${b.name}(${JSON.stringify(b.input).slice(0, 220)})`)
-      else if (b.type === 'tool_result') lines.push(`← ${b.is_error ? '[خطأ] ' : ''}${b.content.slice(0, 350).replace(/\n+/g, ' ⏎ ')}`)
+      else if (b.type === 'tool_result') {
+        const c = b.content
+        const excerpt = c.length > 420 ? `${c.slice(0, 260)} … ${c.slice(-160)}` : c
+        lines.push(`← ${b.is_error ? '[خطأ] ' : ''}${excerpt.replace(/\n+/g, ' ⏎ ')}`)
+      }
     }
   }
   const all = lines.join('\n')
@@ -163,6 +241,7 @@ const SUMMARY_PROMPT = `The text below is the working history of an autonomous c
 4. الأخطاء: problems hit, root causes, what fixed them.
 5. الحالة الحالية: what is running (processes, ports), what is verified and what is not.
 6. الخطوة التالية: the concrete next actions.
+7. حالة الشاشة والجلسة (عند وجودها): the active window/app, the last click/type/key result, cursor and robot-hand positions, element refs or state ids that are still valid, any pending dialog, and the latest outcome codes (effect_evidence / actionSent / retry markers) verbatim.
 Exact file paths, commands, ports and relevant error messages are preserved.`
 
 function splitForCompaction(msgs: Msg[], keep = 10): { old: Msg[]; recent: Msg[] } | null {
@@ -173,10 +252,26 @@ function splitForCompaction(msgs: Msg[], keep = 10): { old: Msg[]; recent: Msg[]
   return null
 }
 
+function originalRequestOf(msgs: Msg[]): string {
+  const first = msgs[0]
+  const block = first?.content.find((b) => b.type === 'text') as { text: string } | undefined
+  const text = block?.text ?? ''
+  if (first && originOf(first) === 'compaction') {
+    const marker = 'الطلب الأصلي: '
+    const at = text.indexOf(marker)
+    if (at >= 0) {
+      const rest = text.slice(at + marker.length)
+      const end = rest.indexOf('\n\n')
+      return (end >= 0 ? rest.slice(0, end) : rest).trim()
+    }
+  }
+  return text
+}
+
 export async function buildCompacted(msgs: Msg[], summarize: (prompt: string, text: string) => Promise<string>, keep = 10): Promise<Msg[] | null> {
   const parts = splitForCompaction(msgs, keep)
   if (!parts) return null
-  const first = msgs[0].content.find((b) => b.type === 'text') as { text: string } | undefined
+  const firstText = originalRequestOf(msgs)
   const oldText = transcript(parts.old)
   const summary = await summarize(SUMMARY_PROMPT, oldText)
   const s = summary.trim()
@@ -186,6 +281,6 @@ export async function buildCompacted(msgs: Msg[], summarize: (prompt: string, te
     if (s.length < SUMMARY_MIN_CHARS) return null
     if (paths.filter((p) => s.includes(p)).length < 1) return null
   }
-  const text = `${COMPACTION_HEADER}\nالطلب الأصلي: ${(first?.text ?? '').slice(0, 3000)}\n\n${summary}\n\n(الحالة الحالية محفوظة؛ التفاصيل الكاملة في .agent/PROJECT.md وTODO.md.)`
+  const text = `${COMPACTION_HEADER}\nالطلب الأصلي: ${firstText.slice(0, 3000)}\n\n${summary}\n\n(الحالة الحالية محفوظة؛ التفاصيل الكاملة في .agent/PROJECT.md وTODO.md.)`
   return [{ role: 'user', origin: 'compaction', content: [{ type: 'text', text }] }, ...parts.recent]
 }

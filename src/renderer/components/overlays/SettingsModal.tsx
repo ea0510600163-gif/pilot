@@ -1,9 +1,10 @@
 import { Bot, Boxes, CreditCard, Gauge, Settings2, Sparkles, X, type LucideIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Lang } from '@shared/types'
 import { useStore, type SettingsTab } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
 import ProviderForm from '@/components/ProviderForm'
+import { confirmAction } from '@/components/ConfirmDialog'
 import Modal from './Modal'
 import ProvidersTab from './settings/ProvidersTab'
 import PromptsTab from './settings/PromptsTab'
@@ -73,14 +74,43 @@ export default function SettingsModal() {
   const { lang } = useLang()
 
   const [editing, setEditing] = useState<string | 'new' | null>(null)
+  const [promptsDirty, setPromptsDirty] = useState(false)
+  const [editingDirty, setEditingDirty] = useState(false)
+
+  useEffect(() => {
+    if (editing && editing !== 'new' && !providers.some((p) => p.id === editing)) setEditing(null)
+  }, [editing, providers])
 
   if (!settings) return null
+
+  const confirmDiscard = async (): Promise<boolean> => confirmAction({
+    title: L(lang, 'تجاهل التغييرات غير المحفوظة؟', 'Discard unsaved changes?'),
+    message: L(lang, 'لديك تعديلات لم تُحفظ بعد. إغلاقها الآن سيلغيها نهائياً.', 'You have edits that have not been saved yet. Closing now will discard them permanently.'),
+    confirmLabel: L(lang, 'تجاهل التغييرات', 'Discard changes'),
+    tone: 'coral'
+  })
+
+  const tryCloseSettings = async () => {
+    if (settingsTab === 'prompts' && promptsDirty && !(await confirmDiscard())) return
+    setOverlay(null)
+  }
+
+  const trySwitchTab = async (id: SettingsTab) => {
+    if (id === settingsTab) return
+    if (settingsTab === 'prompts' && promptsDirty && !(await confirmDiscard())) return
+    openSettingsTab(id)
+  }
+
+  const closeEditing = async () => {
+    if (editingDirty && !(await confirmDiscard())) return
+    setEditing(null)
+  }
 
   if (editing) {
     const provider = providers.find((p) => p.id === editing)
     return (
-      <Modal key={editing} title={provider?.name ?? L(lang, 'إضافة مزوّد', 'Add provider')} size={provider ? 'sm' : 'lg'} onClose={() => setEditing(null)}>
-        <ProviderForm initial={provider} onDone={() => setEditing(null)} onCancel={() => setEditing(null)} />
+      <Modal key={editing} title={provider?.name ?? L(lang, 'إضافة مزوّد', 'Add provider')} size={provider ? 'sm' : 'lg'} onClose={() => void closeEditing()}>
+        <ProviderForm initial={provider} onDone={() => setEditing(null)} onCancel={() => void closeEditing()} onDirty={setEditingDirty} />
       </Modal>
     )
   }
@@ -88,7 +118,7 @@ export default function SettingsModal() {
   const active = SETTINGS_TABS.find((t) => t.id === settingsTab) ?? SETTINGS_TABS[0]
 
   return (
-    <Modal key="settings" title={L(lang, 'الإعدادات', 'Settings')} onClose={() => setOverlay(null)} size="lg" bare>
+    <Modal key="settings" title={L(lang, 'الإعدادات', 'Settings')} onClose={() => void tryCloseSettings()} size="lg" bare>
       <div className="set-shell">
         <aside className="set-rail">
           <div className="set-brand">
@@ -102,8 +132,10 @@ export default function SettingsModal() {
                 key={id}
                 type="button"
                 role="tab"
+                id={`settings-tab-${id}`}
+                aria-controls={`settings-panel-${id}`}
                 aria-selected={settingsTab === id}
-                onClick={() => openSettingsTab(id)}
+                onClick={() => void trySwitchTab(id)}
                 className="set-nav-item"
               >
                 <span className="set-nav-icon"><Icon size={16} /></span>
@@ -127,12 +159,12 @@ export default function SettingsModal() {
               <h3 className="set-main-title">{active.label[lang]}</h3>
               <p className="set-main-desc">{active.desc[lang]}</p>
             </div>
-            <button className="icon-btn set-close" onClick={() => setOverlay(null)} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}><X size={17} /></button>
+            <button className="icon-btn set-close" onClick={() => void tryCloseSettings()} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}><X size={17} /></button>
           </header>
 
-          <div className="set-scroll" key={settingsTab} role="tabpanel" aria-label={active.label[lang]}>
+          <div className="set-scroll" key={settingsTab} id={`settings-panel-${active.id}`} role="tabpanel" aria-labelledby={`settings-tab-${active.id}`}>
             {settingsTab === 'providers' && <ProvidersTab onEdit={setEditing} />}
-            {settingsTab === 'prompts' && <PromptsTab />}
+            {settingsTab === 'prompts' && <PromptsTab onDirty={setPromptsDirty} />}
             {settingsTab === 'skills' && <SkillsTab />}
             {settingsTab === 'subscription' && <SubscriptionTab />}
             {settingsTab === 'system' && <SystemTab />}

@@ -13,7 +13,7 @@ export default function PlanCard() {
   if (!plan.length) return null
   const p = planProgress(plan)
   const allDone = p.total > 0 && p.done === p.total
-  if (allDone && !running) return null
+  if (allDone && !running && !open) return null
 
   return (
     <div className="plan-card" data-open={open} data-live={running}>

@@ -21,7 +21,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: npm run test:all
       - run: node --experimental-vm-modules scripts/check-billing-parse.mjs
       - uses: denoland/setup-deno@v2
         with:

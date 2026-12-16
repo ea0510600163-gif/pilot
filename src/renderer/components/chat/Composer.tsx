@@ -13,6 +13,7 @@ import { skillLabel, skillDesc } from '@/lib/skillDisplay'
 import { skillInitial, skillTone } from '@/lib/skillTone'
 import { PlatformIcon, platformAccent } from '@/lib/platforms'
 import { L, useLang } from '@/lib/i18n'
+import type { WorkspaceLayout } from '@/components/WorkspaceRail'
 
 const phaseOf = (lang: Lang, phase: Phase): string => {
   switch (phase) {
@@ -58,7 +59,7 @@ interface SlashCommand {
   run: () => void
 }
 
-export default function Composer({ sessionId, wide = false }: { sessionId: string | null; wide?: boolean }) {
+export default function Composer({ sessionId, wide = false, onLayout }: { sessionId: string | null; wide?: boolean; onLayout?: (l: WorkspaceLayout) => void }) {
   const { lang } = useLang()
   const running = useStore((s) => s.running)
   const anyRunning = useStore((s) => s.running || s.sessions.some((x) => x.running))
@@ -140,15 +141,16 @@ export default function Composer({ sessionId, wide = false }: { sessionId: strin
       { id: 'settings', label: L(lang, 'الإعدادات', 'Settings'), hint: L(lang, 'المزوّدون والنماذج والحدود', 'Providers, models, and limits'), run: () => openSettingsTab('providers') },
       { id: 'projects', label: L(lang, 'المشاريع', 'Projects'), hint: L(lang, 'فتح درج المشاريع', 'Open the projects drawer'), run: () => useStore.getState().setOverlay('projects') },
       { id: 'new', label: L(lang, 'محادثة جديدة', 'New chat'), hint: L(lang, 'بدء شات فارغ', 'Start an empty chat'), run: () => void useStore.getState().newSession() },
-      { id: 'preview', label: L(lang, 'المعاينة', 'Preview'), hint: L(lang, 'فتح لوحة المعاينة الحيّة', 'Open the live preview panel'), run: () => useStore.getState().focusTab('preview') },
-      { id: 'code', label: L(lang, 'الكود', 'Code'), hint: L(lang, 'فتح شجرة الملفات', 'Open the file tree'), run: () => useStore.getState().focusTab('code') },
-      { id: 'terminal', label: L(lang, 'الطرفية', 'Terminal'), hint: L(lang, 'فتح طرفية العمليات', 'Open the process terminal'), run: () => useStore.getState().focusTab('terminal') },
-      { id: 'log', label: L(lang, 'سجل الوكيل', 'Agent log'), hint: L(lang, 'فتح سجل الأدوات والتنبيهات', 'Open the tools and alerts log'), run: () => useStore.getState().focusTab('log') }
+      { id: 'preview', label: L(lang, 'المعاينة', 'Preview'), hint: L(lang, 'فتح لوحة المعاينة الحيّة', 'Open the live preview panel'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('preview') } },
+      { id: 'code', label: L(lang, 'الكود', 'Code'), hint: L(lang, 'فتح شجرة الملفات', 'Open the file tree'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('code') } },
+      { id: 'terminal', label: L(lang, 'الطرفية', 'Terminal'), hint: L(lang, 'فتح طرفية العمليات', 'Open the process terminal'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('terminal') } },
+      { id: 'log', label: L(lang, 'سجل الوكيل', 'Agent log'), hint: L(lang, 'فتح سجل الأدوات والتنبيهات', 'Open the tools and alerts log'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('log') } },
+      { id: 'workbench', label: L(lang, 'بيئة العمل', 'Workbench'), hint: L(lang, 'خط الإنتاج والمونتاج والتدقيق', 'Pipeline, montage, and audits'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('workbench') } }
     ]
     const q = (slash ?? '').trim().toLowerCase()
     if (!q) return all
     return all.filter((c) => c.id.startsWith(q) || c.label.toLowerCase().includes(q))
-  }, [slash, openSettingsTab, lang])
+  }, [slash, openSettingsTab, lang, onLayout])
 
   const slashSkills = useMemo(() => {
     const q = (slash ?? '').trim().toLowerCase()
@@ -266,7 +268,11 @@ export default function Composer({ sessionId, wide = false }: { sessionId: strin
         const image = await readImageFile(f)
         if (image) next.push(image)
       }
-      if (next.length && pickedSession === sessionRef.current) setImages((cur) => [...cur, ...next].slice(0, 6))
+      if (next.length && pickedSession === sessionRef.current) {
+        const room = Math.max(0, 6 - images.length)
+        if (next.length > room) notify(L(lang, `الحد الأقصى 6 صور — أُرفق ${room} وتُجاهل الباقي`, `Maximum 6 images — attached ${room} and skipped the rest`), 'warn')
+        setImages((cur) => [...cur, ...next].slice(0, 6))
+      }
     } finally {
       readingRef.current -= 1
       setReading(readingRef.current)
@@ -292,9 +298,15 @@ export default function Composer({ sessionId, wide = false }: { sessionId: strin
         }
       }
       const checked = validateImages(newImgs)
-      if (checked.error) notify(checked.error, 'warn')
-      else if (newImgs.length) setImages((cur) => [...cur, ...newImgs].slice(0, 6))
+      if (checked.error) notify(checked.message?.[lang] ?? checked.error, 'warn')
+      else if (newImgs.length) {
+        const room = Math.max(0, 6 - images.length)
+        if (newImgs.length > room) notify(L(lang, `الحد الأقصى 6 صور — أُرفق ${room} وتُجاهل الباقي`, `Maximum 6 images — attached ${room} and skipped the rest`), 'warn')
+        setImages((cur) => [...cur, ...newImgs].slice(0, 6))
+      }
       if (newFiles.length) {
+        const added = newFiles.filter((f) => !pickedFiles.some((p) => p.path === f.path)).length
+        if (pickedFiles.length + added > 10) notify(L(lang, 'الحد الأقصى 10 ملفات — تُجاهل الزيادة', 'Maximum 10 files — extras were skipped'), 'warn')
         setPickedFiles((cur) => {
           const map = new Map(cur.map((f) => [f.path, f]))
           for (const f of newFiles) map.set(f.path, f)
@@ -386,6 +398,15 @@ export default function Composer({ sessionId, wide = false }: { sessionId: strin
   return (
     <div className="composer-shell">
       <PlanCard />
+      {!hasMessages && !running && !noModel && !text && !activeSkill && !pickedFolder && !pickedFiles.length && !images.length && mode === 'studio' && (
+        <button type="button" className="btn btn-ghost mb-2 t-xs text-mute" onClick={() => {
+          updateText(L(lang, 'أنشئ صفحة عربية لمقهى مع قائمة أسعار وزر تواصل، ثم اعرضها في المعاينة.', 'Build a café page with a menu, prices and a contact button, then open a live preview.'))
+          ta.current?.focus()
+        }}>
+          <Sparkles size={14} />
+          {L(lang, 'جرّب مثالًا لبناء صفحة مقهى', 'Try a café website prompt')}
+        </button>
+      )}
       <div
         className="composer-box"
         data-running={running}
@@ -541,10 +562,10 @@ export default function Composer({ sessionId, wide = false }: { sessionId: strin
             } else setSlash(null)
           }}
           onPaste={(e) => {
-            const file = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))?.getAsFile()
-            if (file) {
+            const files = Array.from(e.clipboardData?.items ?? []).filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter((f): f is File => !!f)
+            if (files.length) {
               e.preventDefault()
-              void pickImageFiles([file])
+              void pickImageFiles(files)
             }
           }}
           onKeyDown={(e) => {
@@ -886,7 +907,7 @@ export default function Composer({ sessionId, wide = false }: { sessionId: strin
                 <Square size={10} fill="currentColor" />
               </button>
             </div>
-          ) : wide ? (
+          ) : (
             <button
               type="button"
               className="dictation-btn"
@@ -897,7 +918,7 @@ export default function Composer({ sessionId, wide = false }: { sessionId: strin
             >
               <Mic size={15} />
             </button>
-          ) : null}
+          )}
           {usage && usage.window > 0 && (
             <div ref={usageWrap} className="relative">
               <button

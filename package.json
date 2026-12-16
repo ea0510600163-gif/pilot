@@ -1,7 +1,7 @@
 {
   "name": "nt-studio",
   "productName": "Pilot",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "بيئة عمل مكتبية عامة لنموذج ذكاء اصطناعي: ملفات وتنفيذ ومتصفح وتحكم كامل بالكمبيوتر",
   "main": "./out/main/index.js",
   "author": "NT",
@@ -14,9 +14,11 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
-    "test": "node --import ./tests/register-hooks.mjs --test \"tests/*.test.mjs\"",
+    "test": "node --import ./tests/register-hooks.mjs --test --test-concurrency=4 --test-reporter=dot \"tests/core/*.test.mjs\"",
+    "test:all": "node --import ./tests/register-hooks.mjs --test --test-concurrency=4 \"tests/*.test.mjs\" \"tests/core/*.test.mjs\"",
     "verify:agent-fixes": "node scripts/verify-agent-fixes.mjs",
-    "test:opencode": "node --test tests/opencode.test.mjs",
+    "check:billing": "node --experimental-vm-modules scripts/check-billing-parse.mjs",
+    "build:pages": "npm run check:billing && node scripts/build-pages.mjs",
     "dist": "electron-vite build && electron-builder --win",
     "postinstall": "electron-builder install-app-deps || exit 0"
   },
@@ -41,6 +43,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^5.0.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
@@ -57,6 +60,9 @@
     "zustand": "^5.0.0"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
+    "electron-updater": "^6.8.11",
+    "three": "^0.187.0"
   }
 }

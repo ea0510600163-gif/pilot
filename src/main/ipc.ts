@@ -1,20 +1,19 @@
-import { accountState, accountWallet, activateAccountLicense, deleteAccount, openAccountCheckout, signOutAccount, startAccountSignIn } from './account'
+import { accountState, accountActivity, accountWallet, activateAccountLicense, deleteAccount, openAccountCheckout, signOutAccount, startAccountSignIn } from './account'
 import { deleteAccountChats } from './accountSync'
-import { app, dialog, ipcMain, shell } from 'electron'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'fs'
-import { readdir } from 'fs/promises'
-import { basename, extname, isAbsolute, join, relative, resolve } from 'path'
-import type { AppInfo, Bounds, ComputerControlAction, DeviceKind, FileNode, ImageAttachment, IntegrationId, LoadedSession, ModelRef, PickedFile, PickedFolder, ProviderInput, SessionMode, SkillInfo } from '@shared/types'
+import { app, clipboard, dialog, ipcMain, shell } from 'electron'
+import { existsSync, mkdirSync } from 'fs'
+import { open as openFile, readFile as readFileAsync, readdir, stat as statAsync } from 'fs/promises'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'path'
+import type { AppInfo, Bounds, ComputerControlAction, DeviceKind, FileNode, ImageAttachment, IntegrationId, LoadedSession, ModelRef, PermissionMode, PickedFile, PickedFolder, ProviderInput, SessionMode, SkillInfo } from '@shared/types'
 import { isIntegrationId } from '@shared/integrations'
 import { validateImages } from '@shared/images'
-import { isLocalUrl } from '@shared/trusted'
 import { answerAsk, runAgent } from './agent/loop'
 import { DEFAULT_SETTINGS } from './config'
 import { toChatItems } from './agent/chatItems'
 import { lastUserRequest } from './agent/context'
 import { AGENT_CORE } from './agent/agentPrompt'
 import { CORE } from './agent/prompt'
-import { Session, allLive, archiveSessionsForProject, autoArchiveSessions, createSession, deleteAllSessions, deleteSessionPermanent, deleteSessionsForProject, forkSession, getSession, latestSessionForProject, listSessions, openOrCreate, pruneEmptySessions, renameSession, rewindSession, searchSessions, setSessionArchived, setSessionPinned } from './agent/session'
+import { Session, allLive, archiveSessionsForProject, beginRewind, createSession, deleteAllSessions, deleteSessionPermanent, deleteSessionsForProject, endRewind, forkSession, getSession, latestSessionForProject, latestSessionIdForProject, listSessions, openOrCreate, renameSession, rewindSession, searchSessions, setSessionArchived, setSessionPinned, sweepSessions } from './agent/session'
 import { deleteSkill, importSkillFile, listSkills, saveSkill } from './agent/skills'
 import { addCustomMcp, cancelIntegration, connectIntegration, disconnectIntegration, importMcpServers, listCustomMcps, listIntegrations, refreshIntegration, removeCustomMcp, scanMcpImports, submitIntegrationClient, submitIntegrationToken } from './integrations/hub'
 import { callLlm, fetchModelList } from './providers/llm'
@@ -26,12 +25,21 @@ import { floatingHud } from './desktop/floatingHud'
 import { db } from './store/db'
 import { getKey, getProvider, getSettings, listProviders, removeProvider, resolveModel, saveProvider, setSettings } from './store/providers'
 import { processes } from './tools/processes'
+import { transcribeAudio } from './transcribe'
+import { writeAppConfigFile } from './tools/app'
+import { importStockFile, listStock, readSceneFile, resolveStockPreview, stockFileFor, writeSceneFile } from './tools/game'
+import { writeSiteTokensFile } from './tools/site'
+import { assetUrlFor, failExportJob, finishExportJob, montageOutAbs, requestTimelineRender, resolveTimelineFrame, writeExportFrames, writeTimelineFile } from './tools/montage'
 import { answerApproval } from './tools/permission'
 import { skillsDir } from './tools/skills'
 import { errMsg, underDir } from './util/index'
+import { installedBrowserIds } from './util/openExternal'
 import { log } from './logger'
 import { SKIP_DIRS, deleteProject, getProject, importProject, listProjects, listRemovedProjects, purgeProject, restoreProject, restoreToCheckpoint, setProjectPinned, undoLast } from './workspace/projects'
 import { getWindow, send } from './bus'
+
+const IPC_TEXT_CAP = 2_000_000
+const PERMISSION_MODES: readonly PermissionMode[] = ['plan', 'ask', 'edit', 'guarded', 'full']
 
 const IMAGE_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -51,19 +59,29 @@ function sessionFor(id: string): Session {
   throw new Error('الجلسة غير موجودة')
 }
 
+async function deleteCloudChats(ids: string[]): Promise<void> {
+  try {
+    await deleteAccountChats(ids)
+  } catch (e) {
+    log.warn('تعذّر حذف المحادثات السحابية', errMsg(e))
+  }
+}
+
 async function tree(dir: string, root: string, depth: number, counter: { n: number }): Promise<FileNode[]> {
   let ents: import('fs').Dirent[]
   try { ents = await readdir(dir, { withFileTypes: true }) } catch { return [] }
   ents.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
-  const out: FileNode[] = []
+  const slots: Array<FileNode | Promise<FileNode>> = []
   for (const e of ents) {
     if (++counter.n > 1500) break
     if (e.isDirectory()) {
       if (SKIP_DIRS.has(e.name) && e.name !== '.agent') continue
-      out.push({ name: e.name, path: relative(root, join(dir, e.name)).replace(/\\/g, '/'), dir: true, children: depth > 0 ? await tree(join(dir, e.name), root, depth - 1, counter) : [] })
-    } else out.push({ name: e.name, path: relative(root, join(dir, e.name)).replace(/\\/g, '/'), dir: false })
+      const childDir = join(dir, e.name)
+      const node: FileNode = { name: e.name, path: relative(root, childDir).replace(/\\/g, '/'), dir: true, children: [] }
+      slots.push(depth > 0 ? tree(childDir, root, depth - 1, counter).then((children) => ({ ...node, children })) : Promise.resolve(node))
+    } else slots.push({ name: e.name, path: relative(root, join(dir, e.name)).replace(/\\/g, '/'), dir: false })
   }
-  return out
+  return Promise.all(slots)
 }
 
 export function registerIpc() {
@@ -72,14 +90,6 @@ export function registerIpc() {
     const w = own()
     return !!w && !w.isDestroyed() && e.sender === w.webContents
   }
-  const fromPane = (e: Electron.IpcMainInvokeEvent): boolean => {
-    if (!preview.hosts(e.sender)) return false
-    try {
-      return isLocalUrl(e.senderFrame?.url ?? '')
-    } catch {
-      return false
-    }
-  }
   const fromHud = (e: Electron.IpcMainInvokeEvent): boolean => {
     try {
       return floatingHud.owns(e.sender)
@@ -87,10 +97,10 @@ export function registerIpc() {
       return false
     }
   }
-  const h = (channel: string, fn: (...a: any[]) => unknown, studioOnly = true) => {
+  const h = (channel: string, fn: (...a: any[]) => unknown) => {
     if (ipcMain.listenerCount(channel)) throw new Error(`القناة مسجَّلة مسبقاً: ${channel}`)
     ipcMain.handle(channel, (e, ...args) => {
-      if (!fromStudio(e) && (studioOnly || !fromPane(e))) throw new Error('مصدر غير موثوق')
+      if (!fromStudio(e)) throw new Error('مصدر غير موثوق')
       return fn(e, ...args)
     })
   }
@@ -104,9 +114,10 @@ export function registerIpc() {
 
   h('account:state', () => accountState())
   h('account:wallet', () => accountWallet())
+  h('account:activity', () => accountActivity())
   h('account:activateLicense', (_e, licenseKey: string) => activateAccountLicense(licenseKey))
-  h('account:signIn', () => startAccountSignIn())
-  h('account:openCheckout', (_e, plan: string | null) => openAccountCheckout(plan === 'starter' || plan === 'plus' || plan === 'pro' ? plan : null))
+  h('account:signIn', () => startAccountSignIn(getSettings().language))
+  h('account:openCheckout', (_e, plan: string | null) => openAccountCheckout(plan === 'starter' || plan === 'plus' || plan === 'pro' ? plan : null, getSettings().language))
   h('account:signOut', () => signOutAccount())
   h('account:delete', () => deleteAccount())
 
@@ -152,8 +163,9 @@ export function registerIpc() {
   h('settings:get', () => getSettings())
   h('settings:set', (_e, patch) => {
     const next = setSettings(patch)
-    if (patch && 'language' in patch) floatingHud.setLanguage(next.language)
-    if (patch && 'permissionMode' in patch) {
+    const isPatchObject = patch !== null && typeof patch === 'object'
+    if (isPatchObject && 'language' in patch) floatingHud.setLanguage(next.language)
+    if (isPatchObject && 'permissionMode' in patch) {
       for (const s of allLive()) {
         if (s.permissionModeOverride) {
           s.setPermissionOverride(null, null)
@@ -199,7 +211,7 @@ export function registerIpc() {
     return { imported, failed }
   })
 
-  h('projects:list', () => listProjects().map((p) => ({ ...p, sessionId: latestSessionForProject(p.id)?.id ?? null })))
+  h('projects:list', () => listProjects().map((p) => ({ ...p, sessionId: latestSessionIdForProject(p.id) })))
   const attachProject = (s: Session, projectId: string): Session => {
     const p = getProject(projectId)
     if (p) {
@@ -231,7 +243,9 @@ export function registerIpc() {
   })
   h('projects:undo', async (_e, projectId: string) => {
     const p = getProject(projectId)
-    return p ? (await undoLast(p.dir)).text : 'مشروع غير موجود'
+    if (!p) return 'مشروع غير موجود'
+    if ([...allLive()].some((s) => s.projectId === projectId && s.running)) throw new Error('أوقف التنفيذ الجاري في المشروع قبل التراجع عنه.')
+    return (await undoLast(p.dir)).text
   })
   h('projects:reveal', (_e, projectId: string) => {
     const p = getProject(projectId)
@@ -245,9 +259,9 @@ export function registerIpc() {
     processes.killUnder(p.dir)
     const { purged } = purgeProject(projectId)
     if (!purged) return { purged: false, sessions: 0 }
+    await deleteCloudChats(droppedIds)
     const sessions = deleteSessionsForProject(projectId)
     for (const id of droppedIds) floatingHud.dropSession(id)
-    void deleteAccountChats(droppedIds).catch(() => {})
     return { purged: true, sessions }
   }
   h('projects:delete', async (_e, projectId: string): Promise<{ removed: boolean; sessions: number }> => {
@@ -262,9 +276,14 @@ export function registerIpc() {
     let removed = 0
     let sessions = 0
     const failed: string[] = []
+    for (const s of allLive()) {
+      if (!s.running) continue
+      s.pending.length = 0
+      processes.killByOwner(s.id)
+      s.abortAll()
+    }
     for (const p of listProjects()) {
       try {
-        if ([...allLive()].some((s) => s.projectId === p.id && s.running)) throw new Error('يوجد تنفيذ جارٍ في المشروع')
         sessions += archiveSessionsForProject(p.id)
         deleteProject(p.id)
         removed++
@@ -290,8 +309,7 @@ export function registerIpc() {
     return value
   })
   h('sessions:openLatest', (_e, mode?: SessionMode) => {
-    pruneEmptySessions()
-    autoArchiveSessions(getSettings().autoArchiveDays ?? 0)
+    sweepSessions(getSettings().autoArchiveDays ?? 0)
     const value = loaded(openOrCreate(mode ?? 'studio'))
     floatingHud.selectSession(value.session.id)
     return value
@@ -302,14 +320,33 @@ export function registerIpc() {
     return value
   })
   h('sessions:list', () => {
-    pruneEmptySessions()
-    autoArchiveSessions(getSettings().autoArchiveDays ?? 0)
+    sweepSessions(getSettings().autoArchiveDays ?? 0)
     return listSessions()
   })
   h('sessions:rename', (_e, id: string, title: string) => renameSession(id, String(title ?? '')))
   h('sessions:setPinned', (_e, id: string, pinned: boolean) => setSessionPinned(id, pinned === true))
   h('sessions:setArchived', (_e, id: string, archived: boolean) => setSessionArchived(id, archived === true))
-  h('sessions:deletePermanent', (_e, id: string) => deleteSessionPermanent(id))
+  h('sessions:setPermissionMode', (_e, id: string, mode: unknown) => {
+    const s = sessionFor(id)
+    const valid = mode === null || (typeof mode === 'string' && (PERMISSION_MODES as readonly string[]).includes(mode))
+    if (!valid) throw new Error('وضع صلاحية غير صالح')
+    s.permissionModeOverride = mode as PermissionMode | null
+    s.save(true)
+    send('agent:event', { t: 'permission_mode', sessionId: s.id, mode: s.permissionModeOverride })
+    return s.info()
+  })
+  h('sessions:deletePermanent', async (_e, id: string) => {
+    renderedOutBySession.delete(id)
+    chosenOutBySession.delete(id)
+    const sid = typeof id === 'string' ? id : ''
+    const cur = sid ? getSession(sid) : undefined
+    if (cur) {
+      if (cur.running) throw new Error('أوقف المهمة قبل حذفها')
+      if (!cur.archived) throw new Error('الحذف الدائم للمحادثات المؤرشفة فقط — أرشفها أولاً')
+      await deleteCloudChats([sid])
+    }
+    return deleteSessionPermanent(id)
+  })
   h('sessions:fork', (_e, id: string) => {
     const value = loaded(forkSession(id))
     floatingHud.selectSession(value.session.id)
@@ -319,23 +356,39 @@ export function registerIpc() {
     const idx = Number(msgIndex)
     const target = getSession(id)
     if (!target) throw new Error('المحادثة غير موجودة')
-    const at = Number.isInteger(idx) && idx >= 0 && idx < target.messages.length ? target.messages[idx].at : undefined
-    let filesNote = ''
-    if (restoreFiles === true && target.project && at) {
-      const outcome = await restoreToCheckpoint(target.project.dir, new Date(at).toISOString())
-      filesNote = outcome.text
+    const lock = beginRewind(id)
+    if (!lock) throw new Error('تعذّر التراجع الآن — المهمة تعمل أو تراجع آخر جارٍ على هذه المحادثة')
+    try {
+      const at = Number.isInteger(idx) && idx >= 0 && idx < target.messages.length ? target.messages[idx].at : undefined
+      let filesNote = ''
+      if (restoreFiles === true && target.project && at) {
+        const outcome = await restoreToCheckpoint(target.project.dir, new Date(at).toISOString())
+        if (outcome.code !== 0) throw new Error(outcome.text)
+        filesNote = outcome.text
+      }
+      const { session, removed } = rewindSession(id, idx, lock)
+      const value = loaded(session)
+      floatingHud.selectSession(value.session.id)
+      const note = getSettings().language === 'en' ? `Removed ${removed} message${removed === 1 ? '' : 's'} after this point.` : `حُذفت ${removed} رسالة بعد هذه النقطة.`
+      return { ...value, rewindNote: `${note}${filesNote ? ` ${filesNote}` : ''}` }
+    } finally {
+      endRewind(id, lock)
     }
-    const { session, removed } = rewindSession(id, idx)
-    const value = loaded(session)
-    floatingHud.selectSession(value.session.id)
-    return { ...value, rewindNote: `حُذفت ${removed} رسالة بعد هذه النقطة.${filesNote ? ` ${filesNote}` : ''}` }
   })
   h('sessions:search', (_e, query: string) => searchSessions(String(query ?? '')))
-  h('sessions:deleteAll', () => {
+  h('sessions:deleteAll', async () => {
+    renderedOutBySession.clear()
+    chosenOutBySession.clear()
     const ids = listSessions().map((s) => s.id)
-    const removed = deleteAllSessions()
+    for (const s of allLive()) {
+      if (!s.running) continue
+      s.pending.length = 0
+      processes.killByOwner(s.id)
+      s.abortAll()
+    }
+    const removed = deleteAllSessions(true)
     floatingHud.clearConversation()
-    if (removed > 0) void deleteAccountChats(ids).catch(() => {})
+    if (ids.length) void deleteCloudChats(ids)
     return removed
   })
   h('sessions:integrations', (_e, id: string, ids: unknown) => {
@@ -348,9 +401,14 @@ export function registerIpc() {
 
   h('agent:send', (_e, id: string, text: string, model?: ModelRef, images?: ImageAttachment[]) => {
     const s = sessionFor(id)
+    if (typeof text !== 'string' || text.length > IPC_TEXT_CAP) throw new Error('نص الرسالة غير صالح أو كبير جداً')
     const safe = validateImages(images ?? [])
     if (safe.error) throw new Error(safe.error)
-    if (s.running) s.pending.push({ text, images: safe.ok })
+    if (s.running) {
+      if (s.pending.length >= 20) throw new Error('قائمة الرسائل المنتظرة ممتلئة — انتظر انتهاء العمل الحالي')
+      if (s.pending.some((p) => p.text === text)) log.warn('أُرسل النص نفسه مجدداً أثناء العمل وأُضيف إلى قائمة الانتظار', s.id)
+      s.pending.push({ text, images: safe.ok })
+    }
     else
       void runAgent(s, { userText: text, model, images: safe.ok }).catch((e) => {
         log.error('فشل تشغيل الوكيل', errMsg(e))
@@ -415,7 +473,7 @@ export function registerIpc() {
     answerAsk(session, askId, value)
   }
   h('agent:answer', (_e, askId: string, value: string) => answerQuestion(askId, value))
-  h('permission:answer', (_e, requestId: string, ok: boolean) => answerApproval(requestId, ok), true)
+  h('permission:answer', (_e, requestId: string, answer: unknown) => answerApproval(requestId, answer))
   const integrationId = (v: unknown): IntegrationId => {
     if (!isIntegrationId(v)) throw new Error('منصة تكامل غير معروفة')
     return v
@@ -448,16 +506,20 @@ export function registerIpc() {
   h('preview:reload', () => preview.reload())
   h('preview:external', () => preview.external())
   h('preview:close', () => preview.close())
-  h('preview:state', () => preview.state, false)
+  h('preview:state', () => preview.state)
 
   desktopController.setStopHandler((sessionId?: string) => {
-    const target = sessionId ? getSession(sessionId) : allLive().find((s) => s.running)
-    if (target) {
-      target.pending.length = 0
-      processes.killByOwner(target.id)
-      target.abortAll()
-      send('agent:event', { t: 'notice', sessionId: target.id, level: 'warn', text: 'أُوقف إيجنت الكمبيوتر.' })
+    const ownerId = desktopController.snapshot().ownerSessionId
+    if (!ownerId || (sessionId && sessionId !== ownerId)) {
+      log.warn('رُفض إيقاف سطح المكتب بلا جلسة مالكة نشطة', sessionId ?? ownerId ?? '')
+      return
     }
+    const target = getSession(ownerId)
+    if (!target?.running) return
+    target.pending.length = 0
+    processes.killByOwner(target.id)
+    target.abortAll()
+    send('agent:event', { t: 'notice', sessionId: target.id, level: 'warn', text: 'أُوقف إيجنت الكمبيوتر.' })
   })
 
   h('computer:state', () => desktopController.snapshot())
@@ -500,6 +562,7 @@ export function registerIpc() {
     userData: app.getPath('userData'),
     logsDir: join(app.getPath('userData'), 'logs')
   }))
+  h('app:browsers', () => installedBrowserIds())
   h('app:openDataFolder', async (_e, which: 'data' | 'logs') => {
     const dir = which === 'logs' ? join(app.getPath('userData'), 'logs') : app.getPath('userData')
     mkdirSync(dir, { recursive: true })
@@ -512,16 +575,24 @@ export function registerIpc() {
     const dir = s.project?.dir ?? getSettings().workspaceRoot
     return dir && existsSync(dir) ? tree(dir, dir, 4, { n: 0 }) : []
   })
-  h('fs:read', (_e, id: string, path: string) => {
+  h('fs:read', async (_e, id: string, path: string) => {
     const s = sessionFor(id)
     const base = s.project?.dir ?? getSettings().workspaceRoot
     const full = isAbsolute(path) ? resolve(path) : join(base, path)
     if (!underDir(base, full)) throw new Error('المسار خارج مساحة المشروع')
-    if (!existsSync(full)) throw new Error('الملف غير موجود')
-    const st = statSync(full)
-    if (st.size > 1_500_000) return `(ملف كبير: ${(st.size / 1024).toFixed(0)}KB)`
-    const buf = readFileSync(full)
-    return buf.subarray(0, 4000).includes(0) ? '(ملف ثنائي)' : buf.toString('utf8')
+    let fh: Awaited<ReturnType<typeof openFile>>
+    try { fh = await openFile(full, 'r') } catch { throw new Error('الملف غير موجود') }
+    try {
+      const st = await fh.stat()
+      if (!st.isFile()) throw new Error('المسار ليس ملفاً')
+      if (st.size > 1_500_000) return `(ملف كبير: ${(st.size / 1024).toFixed(0)}KB)`
+      const buf = Buffer.alloc(Math.min(st.size, 1_500_000))
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+      const data = buf.subarray(0, bytesRead)
+      return data.subarray(0, 4000).includes(0) ? '(ملف ثنائي)' : data.toString('utf8')
+    } finally {
+      await fh.close().catch(() => {})
+    }
   })
   h('fs:pickFiles', async (): Promise<PickedFile[]> => {
     const w = own()
@@ -533,20 +604,22 @@ export function registerIpc() {
     if (res.canceled || !res.filePaths.length) return []
     const out: PickedFile[] = []
     let previewBudget = 24_000
+    let skipped = 0
+    let failed = 0
     for (const p of res.filePaths.slice(0, 10)) {
       try {
-        const st = statSync(p)
-        if (!st.isFile()) continue
+        const st = await statAsync(p)
+        if (!st.isFile()) { skipped++; continue }
         const ext = extname(p).toLowerCase()
         const mime = IMAGE_MIME[ext]
         if (mime && st.size <= 4 * 1024 * 1024) {
-          const data = readFileSync(p).toString('base64')
+          const data = (await readFileAsync(p)).toString('base64')
           out.push({ path: p, name: basename(p), size: st.size, image: { mediaType: mime, data } })
           continue
         }
         let previewText: string | undefined
         if (st.size <= 250_000 && previewBudget > 0) {
-          const buf = readFileSync(p)
+          const buf = await readFileAsync(p)
           if (!buf.subarray(0, 2000).includes(0)) {
             const full = buf.toString('utf8').slice(0, 12000)
             const take = Math.min(full.length, previewBudget)
@@ -555,8 +628,13 @@ export function registerIpc() {
           }
         }
         out.push({ path: p, name: basename(p), size: st.size, preview: previewText })
-      } catch {}
+      } catch (e) {
+        failed++
+        log.warn('تعذّر إرفاق ملف مختار', `${basename(p)}: ${errMsg(e)}`)
+      }
     }
+    const truncated = res.filePaths.length > 10 ? res.filePaths.length - 10 : 0
+    if (truncated || skipped || failed) log.warn('تُركت ملفات مختارة بلا إرفاق', `${truncated} تجاوزت حد 10 ملفات، ${skipped} ليست ملفات، ${failed} تعذّرت قراءتها`)
     return out
   })
   h('fs:pickFolder', async (): Promise<PickedFolder | null> => {
@@ -570,7 +648,7 @@ export function registerIpc() {
     const dir = res.filePaths[0]
     let entries: string[] = []
     try {
-      entries = readdirSync(dir, { withFileTypes: true })
+      entries = (await readdir(dir, { withFileTypes: true }))
         .slice(0, 40)
         .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
     } catch {}
@@ -578,9 +656,191 @@ export function registerIpc() {
   })
 
   h('term:procs', () => processes.list())
-  h('term:replay', (_e, id: string) => processes.get(id)?.buf ?? '')
+  h('term:replay', (_e, id: string, since?: unknown) => {
+    const p = typeof id === 'string' ? processes.get(id) : undefined
+    if (!p) return { text: '', total: 0, dropped: 0 }
+    const from = typeof since === 'number' && Number.isFinite(since) ? Math.max(0, Math.floor(since)) : 0
+    const unread = p.total - from
+    const avail = p.buf.length
+    const dropped = Math.max(0, unread - avail)
+    const text = dropped > 0 ? p.buf : unread <= 0 ? '' : p.buf.slice(avail - unread)
+    return { text, total: p.total, dropped }
+  })
   h('term:input', (_e, id: string, data: string) => processes.get(id)?.write(data))
   h('term:stop', (_e, id: string) => processes.stop(id))
+  h('clipboard:writeText', (_e, text: unknown) => {
+    if (typeof text !== 'string' || !text || text.length > 1_000_000) return false
+    clipboard.writeText(text)
+    return true
+  })
+  h('dictation:transcribe', (_e, audio: unknown, mime: unknown, lang: unknown) => {
+    const data = typeof audio === 'string' ? audio : ''
+    if (data.length > 32_000_000) throw new Error('التسجيل الصوتي كبير جداً')
+    return transcribeAudio(data, typeof mime === 'string' ? mime : 'audio/webm', lang === 'en' ? 'en' : 'ar')
+  })
+  const renderedOutBySession = new Map<string, string>()
+  const chosenOutBySession = new Map<string, string>()
+  h('montage:chooseOut', async (_e, id: string) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir) return null
+    const result = await dialog.showSaveDialog(getWindow()!, {
+      title: 'حفظ الفيديو المصدر',
+      defaultPath: montageOutAbs(dir) ?? join(dir, 'out', 'montage.mp4'),
+      filters: [
+        { name: 'MP4 Video', extensions: ['mp4'] },
+        { name: 'WebM Video', extensions: ['webm'] },
+        { name: 'MOV Video', extensions: ['mov'] },
+        { name: 'MKV Video', extensions: ['mkv'] }
+      ]
+    })
+    if (result.canceled || !result.filePath) {
+      chosenOutBySession.delete(id)
+      return null
+    }
+    chosenOutBySession.set(id, result.filePath)
+    return result.filePath
+  })
+  h('montage:render', async (_e, id: string, out: unknown, codec: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir) return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
+    const outStr = typeof out === 'string' ? out : ''
+    const userChosen = outStr !== '' && chosenOutBySession.get(id) === outStr
+    if (userChosen) chosenOutBySession.delete(id)
+    const result = await requestTimelineRender(dir, {
+      out: outStr,
+      codec: typeof codec === 'string' ? codec : '',
+      userChosen
+    })
+    if (result.ok && result.out) renderedOutBySession.set(id, result.out)
+    return result
+  })
+  h('montage:openOut', async (_e, id: string) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir) return 'لا يوجد مجلد مشروع لهذه الجلسة'
+    const target = renderedOutBySession.get(id) ?? montageOutAbs(dir)
+    if (!target) return 'لا يوجد مسار إخراج صالح في الخط الزمني'
+    if (!existsSync(target)) return `لم يُصدَّر أي فيديو بعد — المسار المتوقع: ${target}`
+    const err = await shell.openPath(dirname(target))
+    return err || null
+  })
+  h('montage:writeTimeline', (_e, id: string, content: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir || typeof content !== 'string' || content.length > IPC_TEXT_CAP) {
+      const reason = !dir ? 'لا يوجد مجلد مشروع لهذه الجلسة' : typeof content !== 'string' ? 'محتوى الخط الزمني ليس نصاً' : 'محتوى الخط الزمني كبير جداً'
+      log.warn('تعذّر حفظ الخط الزمني', reason)
+      return { ok: false, message: reason }
+    }
+    const r = writeTimelineFile(dir, content)
+    if (!r.ok) log.warn('تعذّر حفظ الخط الزمني', r.message)
+    return r
+  })
+  h('montage:writeFrames', (_e, jobId: unknown, frames: unknown) => {
+    if (typeof jobId !== 'string' || !Array.isArray(frames) || frames.length > 64) {
+      log.warn('تعذّر حفظ إطارات التصدير', typeof jobId !== 'string' ? 'jobId غير صالح' : !Array.isArray(frames) ? 'الإطارات ليست قائمة' : `دفعة إطارات كبيرة جداً (${frames.length})`)
+      return { ok: false, written: 0, skipped: Array.isArray(frames) ? frames.length : 0 }
+    }
+    const list = (frames as Array<{ i?: unknown; data?: unknown }>)
+      .filter((f) => Number.isInteger(f?.i) && f?.data instanceof ArrayBuffer && (f.data as ArrayBuffer).byteLength > 0 && (f.data as ArrayBuffer).byteLength <= 16 * 1024 * 1024)
+      .map((f) => ({ i: f.i as number, data: new Uint8Array(f.data as ArrayBuffer) }))
+    const dropped = frames.length - list.length
+    if (dropped > 0) {
+      log.warn('تعذّر حفظ إطارات التصدير', `تُركت ${dropped} من ${frames.length} إطاراً غير صالحة (معرّف أو بيانات أو حجم)`)
+      return { ok: false, written: 0, skipped: frames.length }
+    }
+    const r = writeExportFrames(jobId, list)
+    if (!r.ok) log.warn('تعذّر حفظ إطارات التصدير', 'مهمة التصدير غير موجودة أو منتهية')
+    return { ok: r.ok && r.skipped === 0, written: r.written, skipped: dropped + r.skipped }
+  })
+  h('montage:finishExport', (_e, jobId: unknown) => {
+    if (typeof jobId !== 'string') return { ok: false, message: 'jobId غير صالح' }
+    return finishExportJob(jobId)
+  })
+  h('montage:failExport', (_e, jobId: unknown, message: unknown) => {
+    if (typeof jobId !== 'string') return false
+    failExportJob(jobId, typeof message === 'string' && message ? message : 'فشل التصدير في الواجهة')
+    return true
+  })
+  h('montage:frameResult', (_e, requestId: unknown, result: unknown) => {
+    if (typeof requestId !== 'string' || !result || typeof result !== 'object') return false
+    const { scene, data, error } = result as Record<string, unknown>
+    if (typeof scene !== 'string') return false
+    if (typeof data === 'string' && data.length <= 12_000_000) return resolveTimelineFrame(requestId, { scene: scene.slice(0, 200), data })
+    return resolveTimelineFrame(requestId, { scene: scene.slice(0, 200), error: typeof error === 'string' && error ? error.slice(0, 2000) : 'لم يُرجع العارض صورة' })
+  })
+  h('game:stock', () =>
+    listStock().map((it) => ({ id: it.id, name: it.name, category: it.category, rigged: it.rigged, animations: it.animations, description: it.description, tags: it.tags }))
+  )
+  h('game:stockPreviewResult', (_e, requestId: unknown, data: unknown) => {
+    if (typeof requestId !== 'string' || typeof data !== 'string') return false
+    return resolveStockPreview(requestId, data)
+  })
+  h('game:stockUrl', (_e, id: unknown) => {
+    if (typeof id !== 'string') return null
+    const found = stockFileFor(id)
+    return found ? assetUrlFor(found.abs) : null
+  })
+  h('game:importStock', (_e, id: string, modelId: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir || typeof modelId !== 'string') return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
+    const r = importStockFile(dir, modelId)
+    return { ok: r.ok, message: r.message, rel: r.rel }
+  })
+  h('game:readScene', (_e, id: string) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir) return { state: 'missing' as const }
+    const r = readSceneFile(dir)
+    if (r.state === 'ok') return { state: 'ok' as const, raw: r.raw }
+    if (r.state === 'missing') return { state: 'missing' as const }
+    return { state: 'error' as const, message: r.message }
+  })
+  h('game:writeScene', (_e, id: string, content: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir || typeof content !== 'string' || content.length > IPC_TEXT_CAP) {
+      const reason = !dir ? 'لا يوجد مجلد مشروع لهذه الجلسة' : typeof content !== 'string' ? 'محتوى المشهد ليس نصاً' : 'محتوى المشهد كبير جداً'
+      log.warn('تعذّر حفظ مشهد اللعبة', reason)
+      return { ok: false, message: reason }
+    }
+    const r = writeSceneFile(dir, content)
+    if (!r.ok) log.warn('تعذّر حفظ مشهد اللعبة', r.message)
+    return r
+  })
+  h('site:writeTokens', (_e, id: string, content: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir || typeof content !== 'string') return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
+    if (content.length > IPC_TEXT_CAP) return { ok: false, message: 'المحتوى كبير جداً' }
+    return writeSiteTokensFile(dir, content)
+  })
+  h('app:writeConfig', (_e, id: string, content: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir || typeof content !== 'string') return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
+    if (content.length > IPC_TEXT_CAP) return { ok: false, message: 'المحتوى كبير جداً' }
+    return writeAppConfigFile(dir, content)
+  })
+  h('montage:assetUrl', async (_e, id: string, rel: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir || typeof rel !== 'string' || !rel.trim()) return null
+    const abs = isAbsolute(rel) ? resolve(rel) : join(dir, rel)
+    if (!underDir(dir, abs)) return null
+    const ext = extname(abs).toLowerCase()
+    const allowed = ['.mp4', '.webm', '.mov', '.mkv', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp3', '.wav', '.m4a', '.aac', '.opus', '.glb', '.gltf']
+    if (!allowed.includes(ext)) return null
+    try {
+      if (!(await statAsync(abs)).isFile()) return null
+    } catch {
+      return null
+    }
+    return assetUrlFor(abs)
+  })
 
   db()
 }

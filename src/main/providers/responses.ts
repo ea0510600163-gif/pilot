@@ -6,8 +6,24 @@ import { type Block, type ImageData, LlmError, type LlmResult, type LlmRequest, 
 import { newResponsesState, reduceResponses } from './responsesParse'
 import { truncationVerdict } from './truncation'
 
+export const CREDENTIAL_HEADERS = new Set(['authorization', 'x-api-key', 'api-key', 'x-opencode-session'])
+
+export function stripHeaders(headers: Record<string, string>, names: ReadonlySet<string>): void {
+  for (const k of Object.keys(headers)) if (names.has(k.toLowerCase())) delete headers[k]
+}
+
+export function assignHeadersLast(headers: Record<string, string>, src: Record<string, string> | undefined): void {
+  if (!src) return
+  stripHeaders(headers, new Set(Object.keys(src).map((k) => k.toLowerCase())))
+  for (const [k, v] of Object.entries(src)) headers[k] = v
+}
+
 function imageUrl(im: ImageData): string {
   return `data:${im.mediaType};base64,${im.data}`
+}
+
+function validImage(im: ImageData): boolean {
+  return typeof im?.data === 'string' && im.data.length > 0 && typeof im?.mediaType === 'string' && /^image\/[\w.+-]+$/i.test(im.mediaType)
 }
 
 function toResponsesInput(msgs: Msg[], vision: boolean): any[] {
@@ -22,12 +38,15 @@ function toResponsesInput(msgs: Msg[], vision: boolean): any[] {
     }
     for (const b of m.content) {
       if (b.type === 'tool_result') {
-        out.push({ type: 'function_call_output', call_id: b.tool_use_id, output: b.content || '(لا مخرجات)' })
-        if (vision && b.images?.length) out.push({ role: 'user', content: b.images.map((im) => ({ type: 'input_image', image_url: imageUrl(im) })) })
+        const sent = vision ? (b.images ?? []).filter(validImage) : []
+        const dropped = (b.images?.length ?? 0) > sent.length
+        out.push({ type: 'function_call_output', call_id: b.tool_use_id, output: (b.content || '(لا مخرجات)') + (dropped ? '\n(صورة مرفقة لا يمكن إرسالها لهذا النموذج)' : '') })
+        if (sent.length) out.push({ role: 'user', content: sent.map((im) => ({ type: 'input_image', image_url: imageUrl(im) })) })
       } else if (b.type === 'text' && b.text.trim()) {
         out.push({ role: 'user', content: [{ type: 'input_text', text: b.text }] })
-      } else if (b.type === 'image' && vision) {
-        out.push({ role: 'user', content: [{ type: 'input_image', image_url: imageUrl(b) }] })
+      } else if (b.type === 'image') {
+        if (vision && validImage(b)) out.push({ role: 'user', content: [{ type: 'input_image', image_url: imageUrl(b) }] })
+        else out.push({ role: 'user', content: [{ type: 'input_text', text: '(صورة مرفقة لا يمكن إرسالها لهذا النموذج)' }] })
       }
     }
   }
@@ -37,11 +56,10 @@ function toResponsesInput(msgs: Msg[], vision: boolean): any[] {
 export async function responses(req: LlmRequest, onText: (s: string) => void, onThinking: (s: string) => void, onToolStart: (id: string, name: string) => void, vision: boolean, native: boolean): Promise<LlmResult> {
   const { provider, model } = req.target
   const url = endpointUrl(provider.baseUrl, 'responses', 'responses', provider.barePath)
-  const headers: Record<string, string> = {
-    ...authHeaders('responses', provider.baseUrl, provider.apiKey),
-    ...opencodeHeaders(provider.opencode, req.sessionId),
-    ...provider.headers
-  }
+  const headers: Record<string, string> = { ...provider.headers }
+  stripHeaders(headers, CREDENTIAL_HEADERS)
+  assignHeadersLast(headers, opencodeHeaders(provider.opencode, req.sessionId))
+  assignHeadersLast(headers, authHeaders('responses', provider.baseUrl, provider.apiKey))
   const body: any = {
     model: model.id,
     instructions: req.system,
@@ -78,6 +96,6 @@ export async function responses(req: LlmRequest, onText: (s: string) => void, on
   }
   const hasCalls = content.some((b) => b.type === 'tool_use')
   const brokenArgs = content.some((b) => b.type === 'tool_use' && b.input?.__parse_error)
-  const truncated = truncationVerdict({ finish: st.maxTokens ? 'max_tokens' : '', usageOutput: st.usage.output ?? 0, estimatedChars: st.text.length, maxTokens: req.maxTokens, toolArgs: brokenArgs })
+  const truncated = truncationVerdict({ finish: st.maxTokens ? 'max_tokens' : '', usageOutput: st.usage.output ?? 0, estimatedChars: st.text.length + st.thinking.length + [...st.calls.values()].reduce((n, c) => n + c.args.length, 0), maxTokens: req.maxTokens, toolArgs: brokenArgs })
   return { content, stop: truncated ? 'max_tokens' : hasCalls ? 'tool_use' : 'end', truncated, usage: st.usage }
 }

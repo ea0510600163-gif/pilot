@@ -5,6 +5,7 @@ import { useStore } from '@/lib/store'
 import { useLang } from '@/lib/i18n'
 import { errText } from '@/components/settingsShared'
 import { highlightCode, loadHljs, type Hljs } from '@/lib/highlight'
+import { copyText } from '@/lib/clipboard'
 import Empty from './Empty'
 
 function findDefaultFile(nodes: FileNode[]): string {
@@ -23,7 +24,7 @@ function findDefaultFile(nodes: FileNode[]): string {
   for (const p of preferred) {
     if (flat.includes(p)) return p
   }
-  return ''
+  return flat[0] ?? ''
 }
 
 function TreeView({
@@ -130,6 +131,7 @@ export default function CodePane() {
     }
     try {
       const nextTree = await window.nt.fs.tree(sessionId)
+      if (useStore.getState().sessionId !== sessionId) return
       setTree(nextTree)
       setTreeErr('')
       setSel((curSel) => {
@@ -139,6 +141,7 @@ export default function CodePane() {
         return def
       })
     } catch (e) {
+      if (useStore.getState().sessionId !== sessionId) return
       setTree([])
       setTreeErr(lang === 'ar' ? `تعذّر جلب شجرة ملفات المشروع: ${errText(e)}` : `Could not load the project file tree: ${errText(e)}`)
     }
@@ -179,24 +182,29 @@ export default function CodePane() {
   }, [sel, sessionId, treeRev, req, lang, tab])
 
   useEffect(() => {
+    if (tab !== 'code') return
     let alive = true
-    void loadHljs().then((m) => alive && setHl(() => m))
+    void loadHljs().then((m) => alive && setHl(() => m)).catch(() => undefined)
     return () => { alive = false }
-  }, [])
+  }, [tab])
 
   const view = useMemo(() => {
     const ext = sel.split('.').pop()?.toLowerCase() ?? ''
     return highlightCode(hl, src, ext)
   }, [src, sel, hl])
   const lines = src ? src.split('\n').length : 0
+  const truncatedFile = src.startsWith('(ملف كبير:')
+  const binaryFile = src === '(ملف ثنائي)'
+  const noticeFile = truncatedFile || binaryFile
 
   const copyCode = async () => {
     if (!src) return
-    try {
-      await navigator.clipboard.writeText(src)
+    if (await copyText(src)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch {}
+    } else {
+      useStore.getState().notify(lang === 'ar' ? 'تعذّر النسخ إلى الحافظة' : 'Could not copy to clipboard', 'error')
+    }
   }
 
   return (
@@ -233,7 +241,7 @@ export default function CodePane() {
             <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-hair bg-bg/95 px-4 py-2 backdrop-blur @max-[520px]:px-2">
               <FileIcon size={13} className="shrink-0 text-faint" />
               <span className="mono min-w-0 flex-1 truncate t-xs text-mute" dir="ltr">{sel}</span>
-              {!loading && !readErr && (
+              {!loading && !readErr && !noticeFile && (
                 <>
                   <span className="num shrink-0 t-2xs text-faint">{lang === 'ar' ? `${lines} سطراً` : `${lines} lines`}</span>
                   <button
@@ -265,6 +273,14 @@ export default function CodePane() {
                   <p className="mx-4 mt-3 flex items-center gap-1.5 t-xs text-mute">
                     <Info size={12} className="shrink-0" />
                     {lang === 'ar' ? 'ملف كبير جداً — عُرض نصّاً مجرّداً بلا تلوين.' : 'Very large file — shown as plain text with no highlighting.'}
+                  </p>
+                )}
+                {noticeFile && (
+                  <p className="toast mx-4 mt-3 t-xs" data-level="warn">
+                    <Info size={14} className="shrink-0" />
+                    <span>{binaryFile
+                      ? (lang === 'ar' ? 'هذا ملف ثنائي — لا يُعرض كنصّ ولا يُنسخ محتواه من هنا.' : 'This is a binary file — it is not shown as text and its contents are not copied from here.')
+                      : (lang === 'ar' ? 'هذا الملف أكبر من حدّ القراءة في العارض — افتحه بأداة الملفات أو قسّمه، ولا يُنسخ هنا محتوى نائب.' : 'This file exceeds the viewer read limit — open it with the file tools or split it; no placeholder content is copied here.')}</span>
                   </p>
                 )}
                 <div className="code-view flex py-3">

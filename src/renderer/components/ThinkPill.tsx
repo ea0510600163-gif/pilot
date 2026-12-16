@@ -24,7 +24,7 @@ const ThinkPill = memo(function ThinkPill({
     if (!hasText) return ''
     const lines = trimmed.split('\n').map((l) => l.trim()).filter(Boolean)
     const last = lines[lines.length - 1] ?? ''
-    return last.replace(/^[#*>-]+\s*/, '').slice(0, 120)
+    return Array.from(last.replace(/^[#*>-]+\s*/, '')).slice(0, 120).join('')
   }, [trimmed, hasText])
 
   const toggle = () => {
@@ -44,7 +44,7 @@ const ThinkPill = memo(function ThinkPill({
         aria-controls={hasText ? bodyId : undefined}
         aria-label={lang === 'ar' ? 'تفكير النموذج' : 'Model thinking'}
         data-open={open}
-        className={`ev-row ev-tool group flex w-full items-center gap-2 r-2 px-2 py-1 text-start transition ${hasText ? 'cursor-pointer' : 'cursor-default'}`}
+        className={`ev-row ev-tool group flex items-center gap-2 r-2 px-2 py-1 text-start transition ${hasText ? 'cursor-pointer' : 'cursor-default'}`}
       >
         <span className={`ev-icon ${live ? 'text-brass-hi' : 'text-faint'}`}>
           <Brain size={15} strokeWidth={1.8} />
@@ -58,7 +58,6 @@ const ThinkPill = memo(function ThinkPill({
         {hasText && (
           <ChevronDown size={12} className={`ev-chevron shrink-0 transition ${open ? 'rotate-180 opacity-90' : ''}`} />
         )}
-        <span className="flex-1" />
         {hasText && (
           <span className="ev-time num shrink-0 t-2xs">
             {trimmed.length > 999 ? `${(trimmed.length / 1000).toFixed(1)}k` : `${trimmed.length}`}

@@ -22,16 +22,29 @@ export default function SkillsTab() {
   const { lang } = useLang()
 
   const [editingSkill, setEditingSkill] = useState<SkillDraft | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [savingSkill, setSavingSkill] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
 
-  useEffect(() => { void refreshSkills().catch(() => {}) }, [refreshSkills])
+  useEffect(() => { void refreshSkills().catch((e) => notify(lang === 'ar' ? `تعذّر تحميل المهارات: ${errText(e)}` : `Could not load skills: ${errText(e)}`, 'error')) }, [refreshSkills, notify, lang])
 
   const handleSaveSkillForm = async () => {
-    if (!editingSkill) return
+    if (!editingSkill || savingSkill) return
     if (!editingSkill.label.trim() || !editingSkill.content.trim()) {
       notify(lang === 'ar' ? 'أدخل اسم المهارة ومحتواها أولاً' : 'Enter the skill name and content first', 'warn')
       return
     }
+    const candidateId = editingId ?? (editingSkill.id.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || editingSkill.label.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60))
+    if (!editingId && candidateId && skills.some((s) => s.id === candidateId)) {
+      const ok = await confirmAction({
+        title: lang === 'ar' ? 'استبدال مهارة موجودة؟' : 'Replace an existing skill?',
+        message: lang === 'ar' ? `يوجد مهارة بالمعرّف «${candidateId}» — الحفظ سيستبدل محتواها الحالي نهائياً.` : `A skill with id "${candidateId}" already exists — saving will permanently replace its content.`,
+        confirmLabel: lang === 'ar' ? 'استبدال' : 'Replace',
+        tone: 'coral'
+      })
+      if (!ok) return
+    }
+    setSavingSkill(true)
     try {
       const saved = await saveSkill({
         id: editingSkill.id || editingSkill.label,
@@ -42,9 +55,12 @@ export default function SkillsTab() {
         content: editingSkill.content
       })
       setEditingSkill(null)
+      setEditingId(null)
       notify(lang === 'ar' ? `حُفظت المهارة: ${skillLabel(saved, lang)}` : `Skill saved: ${skillLabel(saved, lang)}`, 'info')
     } catch (e) {
       notify(lang === 'ar' ? `تعذّر حفظ المهارة: ${errText(e)}` : `Could not save skill: ${errText(e)}`, 'error')
+    } finally {
+      setSavingSkill(false)
     }
   }
 
@@ -76,7 +92,7 @@ export default function SkillsTab() {
           icon={WandSparkles}
           title={editingSkill.id ? (lang === 'ar' ? `تعديل المهارة: ${editingSkill.id}` : `Edit skill: ${editingSkill.id}`) : (lang === 'ar' ? 'إنشاء مهارة جديدة' : 'Create new skill')}
           desc={lang === 'ar' ? 'المحتوى بالإنجليزية، والعنوان والوصف بالعربية للعرض فقط في الواجهة العربية.' : 'Content stays English; the Arabic title and summary are display metadata for the Arabic UI.'}
-          action={<button type="button" className="icon-btn" aria-label={lang === 'ar' ? 'إغلاق المحرر' : 'Close editor'} onClick={() => setEditingSkill(null)}><X size={15} /></button>}
+          action={<button type="button" className="icon-btn" aria-label={lang === 'ar' ? 'إغلاق المحرر' : 'Close editor'} onClick={() => { setEditingSkill(null); setEditingId(null) }}><X size={15} /></button>}
         >
           <div className="set-grid set-grid-2">
             <div>
@@ -96,9 +112,11 @@ export default function SkillsTab() {
                 dir="ltr"
                 className="field mono"
                 value={editingSkill.id}
+                readOnly={editingId !== null}
                 onChange={(e) => setEditingSkill({ ...editingSkill, id: e.target.value })}
                 placeholder="futuristic-ui-architect"
               />
+              <p className="set-hint mt-1">{editingId !== null ? (lang === 'ar' ? 'المعرّف ثابت أثناء التعديل — تغييره كان سيُنشئ مهارة جديدة بدل تعديل هذه.' : 'The id is fixed while editing — changing it would create a new skill instead of editing this one.') : (lang === 'ar' ? 'يُطبَّع تلقائياً (أحرف صغيرة وشرطات). فارغاً يُشتق من العنوان.' : 'Normalized automatically (lowercase, dashes). Empty derives it from the title.')}</p>
             </div>
             <div>
               <label className="set-label" htmlFor="skill-label-ar">{lang === 'ar' ? 'العنوان بالعربية (اختياري)' : 'Arabic title (optional)'}</label>
@@ -145,8 +163,8 @@ export default function SkillsTab() {
             />
           </div>
           <div className="set-actions set-actions-end">
-            <button type="button" className="btn btn-ghost" onClick={() => setEditingSkill(null)}>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</button>
-            <button type="button" className="btn btn-brass" onClick={() => void handleSaveSkillForm()}>
+            <button type="button" className="btn btn-ghost" disabled={savingSkill} onClick={() => { setEditingSkill(null); setEditingId(null) }}>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</button>
+            <button type="button" className="btn btn-brass" disabled={savingSkill} onClick={() => void handleSaveSkillForm()}>
               <Check size={14} /> {lang === 'ar' ? 'حفظ المهارة' : 'Save skill'}
             </button>
           </div>
@@ -175,7 +193,7 @@ export default function SkillsTab() {
             <button
               type="button"
               className="btn btn-brass"
-              onClick={() => setEditingSkill({ id: '', label: '', labelAr: '', description: '', descriptionAr: '', content: '' })}
+              onClick={() => { setEditingId(null); setEditingSkill({ id: '', label: '', labelAr: '', description: '', descriptionAr: '', content: '' }) }}
             >
               <Plus size={15} /> {lang === 'ar' ? 'إضافة مهارة يدوياً' : 'Add skill manually'}
             </button>
@@ -225,7 +243,7 @@ export default function SkillsTab() {
                       type="button"
                       className="icon-btn"
                       title={lang === 'ar' ? 'تعديل المهارة' : 'Edit skill'}
-                      onClick={() => setEditingSkill({ id: s.id, label: s.label, labelAr: s.labelAr ?? '', description: s.description, descriptionAr: s.descriptionAr ?? '', content: s.content })}
+                      onClick={() => { setEditingId(s.id); setEditingSkill({ id: s.id, label: s.label, labelAr: s.labelAr ?? '', description: s.description, descriptionAr: s.descriptionAr ?? '', content: s.content }) }}
                     >
                       <FilePen size={15} />
                     </button>

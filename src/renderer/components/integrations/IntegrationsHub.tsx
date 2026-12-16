@@ -6,6 +6,7 @@ import { useStore } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
 import { PlatformIcon, platformAccent } from '@/lib/platforms'
 import { confirmAction } from '@/components/ConfirmDialog'
+import { maskSecrets } from '@/lib/redact'
 import Modal from '@/components/overlays/Modal'
 
 const STATUS: Record<IntegrationStatus, { ar: string; en: string }> = {
@@ -45,11 +46,12 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
     if (state.status !== 'connecting') setToken('')
   }, [state.status])
 
-  const run = async (action: () => Promise<void>, failure: string) => {
+  const run = async (action: () => Promise<void>, failure: string, afterSuccess?: () => void) => {
     if (busy) return
     setBusy(true)
     try {
       await action()
+      afterSuccess?.()
     } catch (e) {
       notify(`${failure}: ${e instanceof Error ? e.message : String(e)}`, 'error')
     } finally {
@@ -137,10 +139,11 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
                 className="field mono"
                 dir="ltr"
                 type="password"
+                disabled={busy}
                 value={token}
                 placeholder={L(lang, 'الصق التوكن هنا', 'Paste the token here')}
                 onChange={(e) => setToken(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && token.trim() && void run(() => submitToken(state.id, token), L(lang, 'تعذّر التحقق من التوكن', 'Could not verify the token'))}
+                onKeyDown={(e) => e.key === 'Enter' && token.trim() && void run(() => submitToken(state.id, token), L(lang, 'تعذّر التحقق من التوكن', 'Could not verify the token'), () => setToken(''))}
               />
             </div>
           )}
@@ -152,11 +155,12 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
                 className="field mono"
                 dir="ltr"
                 type="password"
+                disabled={busy}
                 value={token}
                 placeholder={L(lang, 'الصق التوكن هنا', 'Paste the token here')}
                 onChange={(e) => setToken(e.target.value)}
               />
-              <button className="btn" disabled={busy || !token.trim()} onClick={() => void run(() => submitToken(state.id, token), L(lang, 'تعذّر التحقق من التوكن', 'Could not verify the token'))}>
+              <button className="btn" disabled={busy || !token.trim()} onClick={() => void run(() => submitToken(state.id, token), L(lang, 'تعذّر التحقق من التوكن', 'Could not verify the token'), () => setToken(''))}>
                 {L(lang, 'حفظ المفتاح', 'Save key')}
               </button>
             </div>
@@ -174,6 +178,7 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
               <input
                 className="field mono"
                 dir="ltr"
+                disabled={busy}
                 value={clientId}
                 placeholder="Client ID"
                 onChange={(e) => setClientId(e.target.value)}
@@ -182,6 +187,7 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
                 className="field mono"
                 dir="ltr"
                 type="password"
+                disabled={busy}
                 value={clientSecret}
                 placeholder="Client Secret"
                 onChange={(e) => setClientSecret(e.target.value)}
@@ -189,7 +195,7 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
             </div>
           )}
 
-          {state.status === 'error' && state.detail && <p className="int-error">{state.detail}</p>}
+          {state.status === 'error' && state.detail && <p className="int-error">{maskSecrets(state.detail ?? '')}</p>}
 
           <footer className="int-actions">
             {state.status === 'disconnected' && (
@@ -200,12 +206,12 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
             {state.status === 'connecting' && (
               <>
                 {state.needsToken && (
-                  <button className="btn btn-brass" disabled={busy || !token.trim()} onClick={() => void run(() => submitToken(state.id, token), L(lang, 'تعذّر التحقق من التوكن', 'Could not verify the token'))}>
+                  <button className="btn btn-brass" disabled={busy || !token.trim()} onClick={() => void run(() => submitToken(state.id, token), L(lang, 'تعذّر التحقق من التوكن', 'Could not verify the token'), () => setToken(''))}>
                     {L(lang, 'تحقق وربط', 'Verify and connect')}
                   </button>
                 )}
                 {state.needsClient && (
-                  <button className="btn btn-brass" disabled={busy || !canSubmitClient} onClick={() => void run(() => submitClient(state.id, clientId, clientSecret), L(lang, 'تعذّر متابعة الربط', 'Could not continue connecting'))}>
+                  <button className="btn btn-brass" disabled={busy || !canSubmitClient} onClick={() => void run(() => submitClient(state.id, clientId, clientSecret), L(lang, 'تعذّر متابعة الربط', 'Could not continue connecting'), () => setClientSecret(''))}>
                     {L(lang, 'متابعة الربط', 'Continue')}
                   </button>
                 )}
@@ -292,17 +298,25 @@ function CustomMcpsSection() {
   const [command, setCommand] = useState('')
   const [argsText, setArgsText] = useState('')
   const [envText, setEnvText] = useState('')
+  const [headersText, setHeadersText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [removing, setRemoving] = useState<string | null>(null)
   const [sources, setSources] = useState<McpImportSource[] | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [importTarget, setImportTarget] = useState<'global' | 'project'>('global')
   const [importBusy, setImportBusy] = useState(false)
   const [importNote, setImportNote] = useState('')
 
-  const load = () => {
-    void window.nt.integrations.listCustom().then(setList).catch(() => {})
+  const load = (showError = false) => {
+    void window.nt.integrations.listCustom().then(setList).catch(() => {
+      if (showError) notify(L(lang, 'تعذّر تحميل قائمة الموصلات المخصصة', 'Could not load custom connectors'), 'error')
+    })
   }
-  useEffect(load, [])
+  useEffect(() => {
+    load(true)
+    const off = window.nt.on('integrations:changed', () => load())
+    return off
+  }, [])
 
   const parseRecord = (text: string): Record<string, string> | undefined => {
     const out: Record<string, string> = {}
@@ -316,15 +330,45 @@ function CustomMcpsSection() {
     return Object.keys(out).length ? out : undefined
   }
 
+  const parseArgs = (text: string): string[] => {
+    const out: string[] = []
+    let cur = ''
+    let quote = ''
+    let escaped = false
+    let started = false
+    for (const ch of text) {
+      if (escaped) { cur += ch; escaped = false; continue }
+      if (ch === '\\' && quote === '"') { escaped = true; continue }
+      if (quote) {
+        if (ch === quote) quote = ''
+        else cur += ch
+        continue
+      }
+      if (ch === '"' || ch === "'") { quote = ch; started = true; continue }
+      if (/\s/.test(ch)) {
+        if (started || cur) { out.push(cur); cur = ''; started = false }
+        continue
+      }
+      cur += ch
+      started = true
+    }
+    if (escaped) cur += '\\'
+    if (started || cur) out.push(cur)
+    return out
+  }
+
+  const canAdd = name.trim().length > 0 && (transport === 'http' ? url.trim().length > 0 : command.trim().length > 0)
+
   const add = async () => {
-    if (busy || !name.trim()) return
+    if (busy || !canAdd) return
     setBusy(true)
     try {
-      const args = argsText.trim() ? argsText.trim().split(/\s+/).filter(Boolean) : []
+      const args = parseArgs(argsText)
       const updated = await window.nt.integrations.addCustom({
         name: name.trim(),
         transport,
         url: transport === 'http' ? url.trim() : undefined,
+        headers: transport === 'http' ? parseRecord(headersText) : undefined,
         command: transport === 'stdio' ? command.trim() : undefined,
         args: transport === 'stdio' ? args : undefined,
         env: transport === 'stdio' ? parseRecord(envText) : undefined
@@ -335,6 +379,7 @@ function CustomMcpsSection() {
       setCommand('')
       setArgsText('')
       setEnvText('')
+      setHeadersText('')
       notify(L(lang, 'أُضيف الموصل المخصص وبدأ الربط.', 'Custom connector added; connecting.'), 'info')
     } catch (e) {
       notify(`${L(lang, 'تعذّرت إضافة الموصل', 'Could not add connector')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
@@ -344,17 +389,21 @@ function CustomMcpsSection() {
   }
 
   const remove = async (slug: string, display: string) => {
-    const ok = await confirmAction({
-      title: L(lang, `حذف الموصل «${display}»`, `Delete connector "${display}"`),
-      message: L(lang, 'ستُحذف إعدادات الخادم المحفوظة وتُزال أدواته من الوكيل نهائيًا. يمكنك إضافته مجددًا في أي وقت.', 'The saved server settings are deleted and its tools are removed from the agent permanently. You can add it again anytime.'),
-      confirmLabel: L(lang, 'حذف', 'Delete'),
-      tone: 'coral'
-    })
-    if (!ok) return
+    if (removing) return
+    setRemoving(slug)
     try {
+      const ok = await confirmAction({
+        title: L(lang, `حذف الموصل «${display}»`, `Delete connector "${display}"`),
+        message: L(lang, 'ستُحذف إعدادات الخادم المحفوظة وتُزال أدواته من الوكيل نهائيًا. يمكنك إضافته مجددًا في أي وقت.', 'The saved server settings are deleted and its tools are removed from the agent permanently. You can add it again anytime.'),
+        confirmLabel: L(lang, 'حذف', 'Delete'),
+        tone: 'coral'
+      })
+      if (!ok) return
       setList(await window.nt.integrations.removeCustom(slug))
     } catch (e) {
       notify(`${L(lang, 'تعذّر حذف الموصل', 'Could not delete connector')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
+    } finally {
+      setRemoving(null)
     }
   }
 
@@ -363,9 +412,7 @@ function CustomMcpsSection() {
     try {
       const found = await window.nt.integrations.scanMcpImports()
       setSources(found)
-      const initial = new Set<string>()
-      for (const s of found) for (const sv of s.servers) if (!sv.skipReason) initial.add(`${s.id}\n${sv.name}`)
-      setSelected(initial)
+      setSelected(new Set())
       setImportNote(found.length ? '' : L(lang, 'لم تُعثر على إعدادات MCP في أي تطبيق آخر على هذا الجهاز.', 'No MCP settings found in any other app on this machine.'))
     } catch (e) {
       notify(`${L(lang, 'تعذّر فحص إعدادات MCP', 'Could not scan MCP settings')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
@@ -388,7 +435,9 @@ function CustomMcpsSection() {
       if (res.imported.length) parts.push(L(lang, `استُوردت: ${res.imported.join('، ')}`, `Imported: ${res.imported.join(', ')}`))
       if (res.skipped.length) parts.push(L(lang, `تُركت (موجودة مسبقًا): ${res.skipped.map((x) => x.name).join('، ')}`, `Skipped (already exists): ${res.skipped.map((x) => x.name).join(', ')}`))
       if (res.failed.length) parts.push(L(lang, `فشلت: ${res.failed.map((x) => `${x.name} (${x.error})`).join('، ')}`, `Failed: ${res.failed.map((x) => `${x.name} (${x.error})`).join(', ')}`))
-      setImportNote(parts.join(' · ') || L(lang, 'لا شيء للاستيراد.', 'Nothing to import.'))
+      const note = parts.join(' · ') || L(lang, 'لا شيء للاستيراد.', 'Nothing to import.')
+      await scanImports()
+      setImportNote(note)
     } catch (e) {
       notify(`${L(lang, 'تعذّر الاستيراد', 'Could not import')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
     } finally {
@@ -419,11 +468,11 @@ function CustomMcpsSection() {
               <span className="int-name">{m.name}</span>
               <span className="int-status" data-status={m.status}>{STATUS[m.status][lang]}</span>
               <span className="num t-2xs text-faint">{m.tools.length} {L(lang, 'أداة', 'tools')}</span>
-              <button type="button" className="btn btn-ghost" onClick={() => void remove(m.slug, m.name)}>
+              <button type="button" className="btn btn-ghost" disabled={removing !== null} onClick={() => void remove(m.slug, m.name)}>
                 <Unplug size={13} /> {L(lang, 'حذف', 'Remove')}
               </button>
             </div>
-            <p className="int-desc" dir="auto">{m.transport === 'http' ? m.url : `${m.command ?? ''}`}{m.detail ? ` — ${m.detail}` : ''}</p>
+            <p className="int-desc" dir="auto">{m.transport === 'http' ? m.url : `${m.command ?? ''}`}{m.detail ? ` — ${maskSecrets(m.detail)}` : ''}</p>
           </article>
         ))}
       </div>
@@ -441,27 +490,33 @@ function CustomMcpsSection() {
             </select>
           </label>
           {transport === 'http' ? (
-            <label className="flex min-w-52 flex-1 flex-col gap-1">
-              <span className="t-2xs text-faint">{L(lang, 'رابط الخادم', 'Server URL')}</span>
-              <input className="field mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" dir="ltr" />
-            </label>
+            <>
+              <label className="flex min-w-52 flex-1 flex-col gap-1">
+                <span className="t-2xs text-faint">{L(lang, 'رابط الخادم', 'Server URL')}</span>
+                <input className="field mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" dir="ltr" />
+              </label>
+              <label className="flex min-w-44 flex-1 flex-col gap-1">
+                <span className="t-2xs text-faint">{L(lang, 'الترويسات KEY=value لكل سطر (اختياري)', 'Headers KEY=value per line (optional)')}</span>
+                <textarea className="field mono" rows={2} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder="Authorization=Bearer …" dir="ltr" />
+              </label>
+            </>
           ) : (
             <>
               <label className="flex min-w-44 flex-1 flex-col gap-1">
                 <span className="t-2xs text-faint">{L(lang, 'الأمر', 'Command')}</span>
-                <input className="field mono" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx -y @modelcontextprotocol/server-filesystem" dir="ltr" />
+                <input className="field mono" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" dir="ltr" />
               </label>
               <label className="flex min-w-36 flex-1 flex-col gap-1">
-                <span className="t-2xs text-faint">{L(lang, 'الحجج (مسافة بينها)', 'Args (space-separated)')}</span>
-                <input className="field mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="/path/to/dir" dir="ltr" />
+                <span className="t-2xs text-faint">{L(lang, 'الحجج (مسافة بينها، وعلامات التنصيص تحفظ المسافات)', 'Args (space-separated, quotes preserve spaces)')}</span>
+                <input className="field mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="-y @modelcontextprotocol/server-filesystem /path/to/dir" dir="ltr" />
               </label>
               <label className="flex min-w-36 flex-1 flex-col gap-1">
                 <span className="t-2xs text-faint">{L(lang, 'البيئة KEY=value لكل سطر', 'Env KEY=value per line')}</span>
-                <input className="field mono" value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="API_KEY=…" dir="ltr" />
+                <textarea className="field mono" rows={2} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="API_KEY=…" dir="ltr" />
               </label>
             </>
           )}
-          <button type="button" className="btn btn-brass" disabled={busy || !name.trim()} onClick={() => void add()}>
+          <button type="button" className="btn btn-brass" disabled={busy || !canAdd} onClick={() => void add()}>
             {busy ? <LoaderCircle size={13} className="spin" /> : <Plug size={13} />}
             {L(lang, 'إضافة وربط', 'Add & connect')}
           </button>
@@ -498,11 +553,17 @@ function CustomMcpsSection() {
                   {src.servers.map((sv) => {
                     const key = `${src.id}\n${sv.name}`
                     const disabled = !!sv.skipReason
+                    const envShown = sv.envKeys.slice(0, 3)
+                    const envExtra = sv.envKeys.length - envShown.length
+                    const headerShown = sv.headerKeys.slice(0, 3)
+                    const headerExtra = sv.headerKeys.length - headerShown.length
                     return (
                       <label key={key} className="int-chip" style={{ opacity: disabled ? 0.5 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}>
                         <input type="checkbox" checked={selected.has(key)} disabled={disabled} onChange={() => togglePick(key)} />
                         <span dir="ltr">{sv.name}</span>
                         <span className="t-2xs text-faint">{sv.transport}{sv.skipReason ? ` · ${sv.skipReason}` : ''}</span>
+                        {sv.envKeys.length > 0 && <span dir="ltr" className="t-2xs text-faint" title={maskSecrets(sv.envKeys.join(', '))}>{`${L(lang, 'البيئة', 'Env')}: ${maskSecrets(envShown.join(', '))}${envExtra > 0 ? ` +${envExtra}` : ''}`}</span>}
+                        {sv.headerKeys.length > 0 && <span dir="ltr" className="t-2xs text-faint" title={maskSecrets(sv.headerKeys.join(', '))}>{`${L(lang, 'الترويسات', 'Headers')}: ${maskSecrets(headerShown.join(', '))}${headerExtra > 0 ? ` +${headerExtra}` : ''}`}</span>}
                       </label>
                     )
                   })}
@@ -511,7 +572,7 @@ function CustomMcpsSection() {
             ))}
           </div>
         )}
-        {importNote && <p className="int-desc" style={{ marginTop: 6 }}>{importNote}</p>}
+        {importNote && <p className="int-desc" style={{ marginTop: 6 }}>{maskSecrets(importNote)}</p>}
       </div>
     </section>
   )

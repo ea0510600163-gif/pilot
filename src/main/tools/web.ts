@@ -1,14 +1,21 @@
+import { lookup } from 'dns/promises'
 import { clip } from '../util/index'
 import { isAppPort } from '../ports'
 import { preview } from '../preview/index'
-import { isLocalUrl } from '../../shared/trusted'
+import { isLocalHost } from '../../shared/trusted'
 import { normalizeWebTarget } from '../util/webUrl'
 import { Tool, fail, ok, schema } from './types'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
 const ENT: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ', '&#x27;': "'" }
-const decode = (s: string) => s.replace(/&(?:amp|lt|gt|quot|nbsp|#39|#x27);/g, (m) => ENT[m] ?? m).replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
+const decode = (s: string) =>
+  s
+    .replace(/&(?:amp|lt|gt|quot|nbsp|#39|#x27);/g, (m) => ENT[m] ?? m)
+    .replace(/&#(?:x([0-9a-fA-F]+)|(\d+));/g, (_m, hex, dec) => {
+      const c = hex ? parseInt(hex, 16) : Number(dec)
+      return c >= 1 && c <= 0x10ffff ? String.fromCodePoint(c) : ''
+    })
 const strip = (s: string) => decode(s.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
 
 function htmlToText(html: string, baseUrl = ''): string {
@@ -16,6 +23,7 @@ function htmlToText(html: string, baseUrl = ''): string {
   let s = html
     .replace(/<(script|style|noscript|svg|nav|footer|iframe)[\s\S]*?<\/\1>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style)[\s\S]*$/i, '')
   s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) => {
     pres.push(decode(String(inner).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')))
     return `\n\n@@NT_PRE_${pres.length - 1}@@\n\n`
@@ -58,32 +66,59 @@ async function readCapped(res: Response, max: number, charset = 'utf-8'): Promis
     }
   })()
   let out = ''
+  let hitCap = false
   try {
-    while (out.length < max) {
+    for (;;) {
       const { done, value } = await reader.read()
       if (done) break
       out += dec.decode(value, { stream: true })
+      if (out.length > max) {
+        hitCap = true
+        break
+      }
     }
+    if (!hitCap) out += dec.decode()
   } finally {
     try { await reader.cancel() } catch {}
   }
-  return { text: out.slice(0, max), hitCap: out.length >= max }
+  return { text: out.slice(0, max), hitCap }
 }
 
 const SEARCH_HTML_MAX = 1_500_000
 const FETCH_HOPS = 5
 
+async function assertPublicUrl(raw: string): Promise<URL> {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    throw new Error(`رابط غير صالح: ${raw}`)
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`بروتوكول مرفوض (${u.protocol}) — يقرأ web_fetch رابطي http/https العامة فقط`)
+  if (u.username || u.password) throw new Error('رابط ببيانات اعتماد مضمّنة مرفوض — أزل اسم المستخدم وكلمة السر من الرابط')
+  if (isLocalHost(u.hostname)) throw new Error(`عنوان محلي أو خاص بالشبكة (${u.hostname}) — القراءة مرفوضة لحماية خدمات هذا الجهاز`)
+  const host = u.hostname.replace(/^\[|\]$/g, '')
+  let addrs: { address: string }[]
+  try {
+    addrs = await lookup(host, { all: true, verbatim: true })
+  } catch {
+    throw new Error(`تعذّر التحقق من عنوان ${host} (فشل DNS) — رُفض الجلب احتياطياً`)
+  }
+  if (!addrs.length || addrs.some((a) => isLocalHost(a.address)))
+    throw new Error(`العنوان ${host} يُحلّ إلى عنوان محلي أو خاص بالشبكة (${addrs.map((a) => a.address).join(', ')}) — القراءة مرفوضة لحماية خدمات هذا الجهاز`)
+  return u
+}
+
 async function fetchPublic(rawUrl: string, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
   let current = rawUrl
   for (let hop = 0; hop < FETCH_HOPS; hop++) {
-    const res = await fetch(current, { headers, redirect: 'manual', signal })
+    const u = await assertPublicUrl(current)
+    const res = await fetch(u.href, { headers, redirect: 'manual', signal })
     if (res.status < 300 || res.status >= 400) return res
     const loc = res.headers.get('location')
     try { await res.body?.cancel() } catch {}
     if (!loc) return res
-    const next = new URL(loc, current).href
-    if (isLocalUrl(next)) throw new Error(`أعاد ${current} تحويلاً إلى عنوان محلي (${next}) — القراءة مرفوضة لحماية خدمات هذا الجهاز`)
-    current = next
+    current = new URL(loc, u.href).href
   }
   throw new Error(`تجاوز الرابط الحد الأقصى لسلسلة التحويلات (${FETCH_HOPS})`)
 }
@@ -95,15 +130,19 @@ async function ddg(q: string, signal: AbortSignal): Promise<Hit[]> {
     body: new URLSearchParams({ q }).toString(),
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
   })
+  if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`)
   const { text: html } = await readCapped(res, SEARCH_HTML_MAX)
   const hits: Hit[] = []
   const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(html)) && hits.length < 10) {
+  while ((m = re.exec(html)) && hits.length < 25) {
     let url = decode(m[1])
     const u = /uddg=([^&]+)/.exec(url)
-    if (u) url = decodeURIComponent(u[1])
-    else if (url.startsWith('//')) url = 'https:' + url
+    if (u) {
+      try {
+        url = decodeURIComponent(u[1])
+      } catch {}
+    } else if (url.startsWith('//')) url = 'https:' + url
     hits.push({ title: strip(m[2]), url, snippet: strip(m[3] ?? '') })
   }
   return hits
@@ -111,11 +150,12 @@ async function ddg(q: string, signal: AbortSignal): Promise<Hit[]> {
 
 async function bing(q: string, signal: AbortSignal): Promise<Hit[]> {
   const res = await fetch('https://www.bing.com/search?q=' + encodeURIComponent(q), { headers: { 'user-agent': UA }, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
+  if (!res.ok) throw new Error(`Bing HTTP ${res.status}`)
   const { text: html } = await readCapped(res, SEARCH_HTML_MAX)
   const hits: Hit[] = []
   const re = /<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<p[^>]*>([\s\S]*?)<\/p>)?[\s\S]*?<\/li>/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(html)) && hits.length < 10) hits.push({ title: strip(m[2]), url: decode(m[1]), snippet: strip(m[3] ?? '') })
+  while ((m = re.exec(html)) && hits.length < 25) hits.push({ title: strip(m[2]), url: decode(m[1]), snippet: strip(m[3] ?? '') })
   return hits
 }
 
@@ -136,7 +176,7 @@ export const webTools: Tool[] = [
       const q = String(i.query)
       const settled = await Promise.allSettled([ddg(q, ctx.signal), bing(q, ctx.signal)])
       let hits: Hit[] = []
-      let lastErr = ''
+      const errs: string[] = []
       const seen = new Set<string>()
       for (const r of settled) {
         if (r.status === 'fulfilled') {
@@ -145,7 +185,7 @@ export const webTools: Tool[] = [
             seen.add(h.url)
             hits.push(h)
           }
-        } else lastErr = (r.reason as Error).message
+        } else errs.push((r.reason as Error).message)
       }
       const domains: string[] = Array.isArray(i.allowed_domains) ? i.allowed_domains.map((d: unknown) => String(d)).filter(Boolean) : []
       if (domains.length)
@@ -157,9 +197,15 @@ export const webTools: Tool[] = [
             return false
           }
         })
+      const beforeFilter = hits.length
       hits = hits.slice(0, Math.min(Math.max(Number(i.max_results) || 10, 1), 25))
-      if (!hits.length) return fail(`لم تُرجع محركات البحث نتائج${lastErr ? ` (${lastErr})` : ''}. جرّب صياغة أخرى أو web_fetch لصفحة التوثيق مباشرة.`)
-      return ok(hits.map((h, k) => `${k + 1}. ${h.title}\n   ${h.url}\n   ${h.snippet}`).join('\n'))
+      if (!hits.length)
+        return fail(
+          beforeFilter
+            ? `أرجعت محركات البحث ${beforeFilter} نتيجة لكن مرشّح allowed_domains (${domains.join(', ')}) استبعدها كلها. وسّع المرشّح أو احذفه ثم أعد البحث.`
+            : `لم تُرجع محركات البحث نتائج${errs.length ? ` (${errs.join('؛ ')})` : ''}. جرّب صياغة أخرى أو web_fetch لصفحة التوثيق مباشرة.`
+        )
+      return ok(hits.map((h, k) => `${k + 1}. ${h.title}\n   ${h.url}\n   ${h.snippet}`).join('\n') + (errs.length ? `\n(ملاحظة: تعذّر أحد محركي البحث: ${errs.join('؛ ')} — النتائج أعلاه من المحرك الآخر فقط.)` : ''))
     }
   },
   {
@@ -169,7 +215,15 @@ export const webTools: Tool[] = [
     schema: schema({ url: { type: 'string', description: 'HTTP/HTTPS URL to fetch' }, max_chars: { type: 'number', description: 'Max characters to return (default 40000, max 80000)' } }, ['url']),
     async run(i, ctx) {
       const rawUrl = String(i.url).trim()
-      if (isLocalUrl(rawUrl))
+      let parsed: URL
+      try {
+        parsed = new URL(rawUrl)
+      } catch {
+        return fail(`رابط غير صالح: ${rawUrl}. أعطِ رابط http(s) كاملاً، أو ابحث عبر web_search ثم web_fetch بنتيجته.`)
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+        return fail(`بروتوكول مرفوض (${parsed.protocol}) — web_fetch يقرأ http/https العامة فقط. لملف محلي استخدم read_file، ولصفحة محلية preview_open ثم browser_snapshot.`)
+      if (isLocalHost(parsed.hostname))
         return fail(`هذا الرابط محلي (${rawUrl}) — web_fetch يقرأ الويب العام فقط. لصفحة تعمل على هذا الجهاز استخدم preview_open ثم browser_snapshot، ولمحتوى ملف محلي استخدم read_file.`)
       try {
         const res = await fetchPublic(rawUrl, { 'user-agent': UA, accept: 'text/html,application/json,text/plain,*/*' }, AbortSignal.any([ctx.signal, AbortSignal.timeout(25000)]))
@@ -204,6 +258,8 @@ export const webTools: Tool[] = [
         const u = new URL(target)
         if (isAppPort(Number(u.port || 0)))
           return fail(`المنفذ ${u.port} هو منفذ Pilot نفسه. للمشاريع المحلية استخدم preview_open، وللويب العام رابطاً خارجياً.`)
+        if (isLocalHost(u.hostname))
+          return fail(`الوجهة ${target} محلية أو على الشبكة الخاصة — web_open للويب العام. لصفحة على هذا الجهاز استخدم preview_open (port أو path).`)
       } catch {
         return fail(`تعذّر فهم الوجهة "${i.target}". أعطِ رابط http(s) كاملاً أو عبارة بحث واضحة.`)
       }

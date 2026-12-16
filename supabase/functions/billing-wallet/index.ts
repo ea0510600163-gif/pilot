@@ -20,6 +20,7 @@ Deno.serve(async (req) => {
     if (pendingError) throw new Error('pending_payments_lookup_failed')
 
     let paymentStatus: string | undefined
+    let progressed = false
     const saleIds = [...new Set([...pending.map((payment) => payment.sale_id), ...(body?.sale_id ? [body.sale_id] : [])])]
     if (paymentConfigured()) {
       for (let offset = 0; offset < saleIds.length; offset += 4) {
@@ -28,11 +29,21 @@ Deno.serve(async (req) => {
           if (saleId === body?.sale_id) paymentStatus = payment.status
         }))
       }
+      if (pending.length > 0) {
+        const { data: attemptedRows, error: attemptedError } = await admin.from('gumroad_payments')
+          .select('user_id').in('sale_id', pending.map((payment) => payment.sale_id))
+        if (attemptedError) throw new Error('pending_payments_lookup_failed')
+        progressed = (attemptedRows ?? []).some((payment) => payment.user_id)
+      }
     }
     const { count: remaining, error: remainingError } = await admin.from('gumroad_payments').select('sale_id', { count: 'exact', head: true })
       .eq('buyer_email', email).is('user_id', null)
     if (remainingError) throw new Error('pending_payments_lookup_failed')
-    if ((remaining ?? 0) > 0) return json({ error: 'wallet_sync_incomplete', remaining }, 503, { 'cache-control': 'no-store' })
+    if ((remaining ?? 0) > 0) {
+      if (progressed) return json({ error: 'wallet_sync_incomplete', remaining }, 503, { 'cache-control': 'no-store' })
+      paymentStatus ??= 'sync_incomplete'
+      console.error('NT Studio wallet sync deferred: pending payments remain unapplied')
+    }
     const { data, error } = await admin.from('profiles')
       .select('credits, reserved, plan_id, subscription_status, current_period_end, updated_at, lifetime_access').eq('user_id', user.id).maybeSingle()
     if (error) throw new Error('wallet_lookup_failed')

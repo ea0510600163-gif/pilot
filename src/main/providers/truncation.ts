@@ -19,5 +19,6 @@ export function truncationVerdict({
 }): boolean {
   const outTokens = estimateOutputTokens(usageOutput, estimatedChars)
   const nearBudget = maxTokens > 0 && outTokens >= Math.floor(maxTokens * 0.9)
-  return finish === 'length' || finish === 'max_tokens' || (!finish && (nearBudget || toolArgs))
+  const f = typeof finish === 'string' ? finish.trim().toLowerCase() : ''
+  return f === 'length' || f === 'max_tokens' || f === 'max_output_tokens' || (!f && (nearBudget || toolArgs))
 }

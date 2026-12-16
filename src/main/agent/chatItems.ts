@@ -1,6 +1,7 @@
 import type { ChatItem } from '@shared/types'
-import type { Block, Msg } from '../providers/types'
+import { type Block, type Msg, opaqueReasoning } from '../providers/types'
 import { originOf } from './context'
+import { normalizeTodoStatus } from '@shared/types'
 
 const MAX_ITEM_CHARS = 6000
 
@@ -10,7 +11,7 @@ export function promoteReasoningAnswer(content: Block[]): Block[] {
   const joined = content
     .filter((b): b is Extract<Block, { type: 'thinking' }> => b.type === 'thinking')
     .map((b) => b.text)
-    .filter((t) => t.trim())
+    .filter((t) => t.trim() && opaqueReasoning(t) !== true)
     .join('\n\n')
     .trim()
   return joined ? [{ type: 'text', text: joined }] : content
@@ -24,7 +25,8 @@ export function toChatItems(msgs: Msg[]): ChatItem[] {
   let curTask: string | undefined
   let curTaskText = ''
   const applyPlan = (rawItems: unknown) => {
-    const list = Array.isArray(rawItems) ? (rawItems as { text: string; status: string }[]) : []
+    const raw = Array.isArray(rawItems) ? (rawItems as { text: string; status: string }[]) : []
+    const list = raw.map((x) => ({ text: x.text, status: normalizeTodoStatus(x.status) }))
     const doingIdx = list.findIndex((x) => x.status === 'doing')
     if (doingIdx < 0) {
       if (curTask) items.push({ kind: 'task', id: `k${n++}`, text: curTaskText, status: 'done' })
@@ -54,12 +56,12 @@ export function toChatItems(msgs: Msg[]): ChatItem[] {
       else if (origin === 'compaction') items.push({ kind: 'notice', id: `n${n++}`, level: 'info', text: 'جرى تلخيص الجزء القديم من المحادثة لتوفير السياق.', task: curTask, taskText: curTaskText })
       else items.push({ kind: 'notice', id: `n${n++}`, level: 'info', text, task: curTask, taskText: curTaskText })
     } else {
-      const hasThinking = m.content.some((b) => b.type === 'thinking' && b.text.trim())
+      const hasThinking = m.content.some((b) => b.type === 'thinking' && b.text.trim() && opaqueReasoning(b.text) !== true)
       const hasText = m.content.some((b) => b.type === 'text' && b.text.trim())
       const hasToolUse = m.content.some((b) => b.type === 'tool_use')
       const promoteThinking = hasThinking && !hasText && !hasToolUse
       for (const b of m.content) {
-        if (b.type === 'thinking' && b.text.trim()) {
+        if (b.type === 'thinking' && b.text.trim() && opaqueReasoning(b.text) !== true) {
           const text = b.text.length > MAX_ITEM_CHARS ? `${b.text.slice(0, MAX_ITEM_CHARS)}…` : b.text
           if (promoteThinking) items.push({ kind: 'assistant', id: `a${n++}`, text, task: curTask, taskText: curTaskText })
           else items.push({ kind: 'thinking', id: `h${n++}`, text, task: curTask, taskText: curTaskText })

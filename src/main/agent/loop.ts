@@ -1,26 +1,31 @@
-import type { AgentEvent, BudgetStopReason, ImageAttachment, ModelInfo, ModelRef, Phase, ProjectInfo, RunEndReason, Settings, TodoItem } from '@shared/types'
+import { normalizeTodoStatus } from '@shared/types'
+import type { AgentEvent, AskRequest, BudgetStopReason, ImageAttachment, IntegrationId, ModelInfo, ModelRef, Phase, ProjectInfo, RunEndReason, Settings, TodoItem } from '@shared/types'
 import { compactAtThreshold, FALLBACK_ATTEMPTS, IDLE_MS_PATIENT, LIMITS, PRIMARY_ATTEMPTS, SUMMARIZER_ATTEMPTS, idleMsForAttempt } from '../config'
 import { send } from '../bus'
 import { log, redact } from '../logger'
 import { isLocalBaseUrl } from '../../shared/trusted'
-import { PLATFORMS, isConnectorEnabled } from '@shared/integrations'
-import { integrationToolEntry } from '../integrations/toolIndex'
+import { isMadarEndpoint } from '../../shared/endpoint'
+import { PLATFORMS, isConnectorEnabled, parseIntegrationTool } from '@shared/integrations'
+import { integrationToolEntry, toolIndexVersion } from '../integrations/toolIndex'
 import { callLlm } from '../providers/llm'
 import { withRetry } from '../providers/retry'
 import { Block, LlmError, LlmResult, Msg, ToolSchema } from '../providers/types'
 import { ResolvedTarget, getSettings, listVisionModel, resolveModel } from '../store/providers'
 import { db } from '../store/db'
+import { readGlobalMemory } from '../store/globalMemory'
 import { allTools, getTool, toSchemas } from '../tools/registry'
+import { integrationTools } from '../integrations/tools'
+import { activeToolGroups, selectTools } from '../tools/toolGroups'
 import type { ToolContext, ToolResult } from '../tools/types'
 import { abortError, clip, errMsg, isAbort, resolvePath, uid } from '../util/index'
 import { checkpoint, logToolCallTrimmed, touchProject } from '../workspace/projects'
-import { buildCompacted, contextTokensOf, dropStaleImages, estimateTokens, persistable, shrinkOld } from './context'
+import { buildCompacted, contextTokensOf, dropStaleImages, estimateTokens, persistable, persistableAll, shrinkOld } from './context'
 import { LoopGuard, normalizeTarget } from './loopGuard'
 import { actionsDigest, agentMemorySection, createAgentMemory, recordAction, recordAgentFile, setAgentGoal } from './agentMemory'
 import { longTermSection, recordTaskOutcome } from './agentNotes'
 import { pickModelRef } from './modelRef'
 import { buildSystemPrompt } from './prompt'
-import { Session, anyOtherAgentRunning, isDefaultSessionTitle } from './session'
+import { Session, anyOtherAgentRunning, isDefaultSessionTitle, isRewindLocked } from './session'
 import { addCost } from '../providers/cost'
 import { promoteReasoningAnswer } from './chatItems'
 import { opencodeSessionKey } from '../providers/opencode/sessionKey'
@@ -43,6 +48,10 @@ function describeUse(u: { name: string; input?: unknown }): string {
   return `${u.name}:${String(i.action ?? '')}${c}${detail}`
 }
 
+function shotStateText(sh: { width: number; height: number; cursorX: number; cursorY: number; handX: number; handY: number; activeTitle?: string }): string {
+  return `[حالة سطح المكتب الآن (${sh.width}×${sh.height}) | مؤشر النظام عند (${sh.cursorX}, ${sh.cursorY}) | يد الروبوت عند (${sh.handX}, ${sh.handY}) | النافذة النشطة: «${sh.activeTitle || 'سطح المكتب'}»]`
+}
+
 function lastAssistantText(s: Session): string {
   for (let k = s.messages.length - 1; k >= 0; k--) {
     const m = s.messages[k]
@@ -53,8 +62,19 @@ function lastAssistantText(s: Session): string {
   return ''
 }
 
+function askPlainText(req: AskRequest): string {
+  const head = req.title?.trim()
+  const lines = req.questions.map((q, idx) => {
+    const rows = [`${idx + 1}. ${q.question}`]
+    for (const o of q.options ?? []) rows.push(`   - ${o.label}${o.description ? ` — ${o.description}` : ''}`)
+    return rows.join('\n')
+  })
+  return [head, ...lines].filter(Boolean).join('\n')
+}
+
 const SYNTHETIC_TOOL = '__invalid_call'
 const TRUNCATION_STALL_LIMIT = 5
+const PENDING_CAP = 20
 
 function makeCtx(s: Session, signal: AbortSignal, vision: boolean, model: () => ModelInfo): ToolContext {
   return {
@@ -74,9 +94,9 @@ function makeCtx(s: Session, signal: AbortSignal, vision: boolean, model: () => 
       emit({ t: 'project_bound', sessionId: s.id, project: p })
     },
     setPlan(items: TodoItem[]) {
-      s.plan = items
+      s.plan = items.map((t) => ({ id: t.id, text: t.text, status: normalizeTodoStatus(t.status) }))
       s.save()
-      emit({ t: 'plan', sessionId: s.id, items })
+      emit({ t: 'plan', sessionId: s.id, items: s.plan })
     },
     setPhase(phase: Phase, label?: string) {
       emit({ t: 'status', sessionId: s.id, phase, label })
@@ -84,7 +104,7 @@ function makeCtx(s: Session, signal: AbortSignal, vision: boolean, model: () => 
     permissionMode() {
       return s.permissionModeOverride ?? getSettings().permissionMode
     },
-    ask(question, options) {
+    ask(req) {
       return new Promise<string>((resolve) => {
         const askId = uid('ask_')
         const done = (v: string) => {
@@ -97,7 +117,15 @@ function makeCtx(s: Session, signal: AbortSignal, vision: boolean, model: () => 
         s.asks.set(askId, done)
         signal.addEventListener('abort', onAbort, { once: true })
         emit({ t: 'status', sessionId: s.id, phase: 'waiting', label: 'بانتظار إجابتك' })
-        emit({ t: 'ask', sessionId: s.id, askId, question, options })
+        emit({
+          t: 'ask',
+          sessionId: s.id,
+          askId,
+          question: askPlainText(req),
+          title: req.title,
+          questions: req.questions,
+          options: req.questions[0]?.options?.map((o) => o.label)
+        })
       })
     }
   }
@@ -145,8 +173,6 @@ async function runOne(s: Session, use: Extract<Block, { type: 'tool_use' }>, ctx
 }
 
 const PARALLEL_FILE_MUTATIONS = new Set(['write_file', 'edit_file', 'make_dir'])
-const EARLY_ROW_TOOLS = new Set(['write_file', 'edit_file'])
-
 async function execTools(s: Session, calls: Extract<Block, { type: 'tool_use' }>[], ctx: ToolContext): Promise<Map<string, ToolResult>> {
   const out = new Map<string, ToolResult>()
   const isReadPar = (c: (typeof calls)[number]) => !!getTool(c.name)?.parallel
@@ -197,6 +223,24 @@ interface Active {
   fallback: ResolvedTarget | null
   current: ResolvedTarget
   sessionId: string
+}
+
+function toolGroupsFor(s: Session): { active: Set<string>; connected: IntegrationId[] } {
+  const perm = s.permissionModeOverride ?? getSettings().permissionMode
+  const connected = [...new Set(integrationTools(s.integrations).map((t) => parseIntegrationTool(t.name)?.platform).filter((p): p is IntegrationId => !!p))]
+  return { active: activeToolGroups(s.messages, s.mode, perm), connected }
+}
+
+function stopNotice(e: unknown, t: ResolvedTarget, msg: string): string {
+  const who = `«${t.model.id}» من ${t.provider.name}`
+  const detail = `\nتفاصيل المزوّد: ${msg}`
+  if (!(e instanceof LlmError)) return `توقف الوكيل: ${msg}. حالتك محفوظة ويمكنك الضغط على «استئناف».`
+  if (e.kind === 'model') return `النموذج ${who} لم يعد متاحاً لدى المزوّد. اختر نموذجاً آخر من قائمة النماذج أعلى المحادثة ثم اضغط «استئناف» — عملك محفوظ.${detail}`
+  if (e.kind === 'auth') return `رفض ${t.provider.name} مفتاح الوصول. حدّث المفتاح من الإعدادات ← المزوّدون، أو اختر نموذجاً من مزوّد آخر، ثم اضغط «استئناف».${detail}`
+  if (e.kind === 'billing') return `${msg.startsWith('HTTP') ? `رصيدك لدى ${t.provider.name} لا يكفي لهذا الطلب. اشحن الرصيد لدى المزوّد أو اختر نموذجاً آخر، ثم اضغط «استئناف».${detail}` : msg}`
+  if (e.status === 429) return `النموذج ${who} مزدحم أو تجاوزت حد الطلبات لديه، وفشلت إعادة المحاولة التلقائية. انتظر دقيقة أو اختر نموذجاً آخر، ثم اضغط «استئناف» — عملك محفوظ.${detail}`
+  if (e.retryable) return `انقطع الاتصال بالنموذج ${who} أكثر من مرة. تحقق من الإنترنت أو اختر نموذجاً آخر، ثم اضغط «استئناف» — عملك محفوظ.${detail}`
+  return `توقف الوكيل: ${msg}. حالتك محفوظة ويمكنك الضغط على «استئناف».`
 }
 
 function sameTarget(a: ResolvedTarget, b: ResolvedTarget): boolean {
@@ -252,7 +296,7 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
                   emit({ t: 'thinking_delta', sessionId: s.id, id: thinkId, text: d })
                 },
                 onToolStart: (id, name) => {
-                  if (EARLY_ROW_TOOLS.has(name)) emit({ t: 'tool_pending', sessionId: s.id, callId: id, name })
+                  emit({ t: 'tool_pending', sessionId: s.id, callId: id, name })
                 }
               }
             )
@@ -282,7 +326,8 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
   } catch (e) {
     if (isAbort(e) || !(e instanceof LlmError)) throw e
     const retryableFail = e.retryable || e.status === 404 || e.kind === 'auth'
-    if (e.kind !== 'context' && retryableFail && a.fallback && !sameTarget(a.current, a.fallback)) {
+    const needsVision = s.mode === 'agent' || s.messages.some((m) => m.content.some((b) => b.type === 'image' || (b.type === 'tool_result' && !!b.images?.length)))
+    if (e.kind !== 'context' && retryableFail && a.fallback && (!needsVision || a.fallback.model.vision) && !sameTarget(a.current, a.fallback)) {
       a.current = a.fallback
       a.sessionId = opencodeSessionKey(a.current.provider.id, s.projectId)
       emit({ t: 'notice', sessionId: s.id, level: 'warn', text: `فشل النموذج الأساسي بشكل متكرر؛ التحويل إلى النموذج الاحتياطي (${a.fallback.model.id}).` })
@@ -297,7 +342,8 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
         mode: s.mode,
         memory: memoryFor(s),
         display: desktopController.displayFacts(),
-        integrations: s.integrations
+        integrations: s.integrations,
+        toolGroups: toolGroupsFor(s)
       })
       return await attemptWith(a.current, FALLBACK_ATTEMPTS)
     }
@@ -347,6 +393,13 @@ async function generateTitle(s: Session, a: Active, userText: string, signal: Ab
 }
 
 function persistPush(s: Session, msgs: Msg[]) {
+  if (msgs.some((m) => m.content.some((b) => b.type === 'image'))) {
+    const combined = [...s.messages, ...msgs]
+    db().msgReplace(s.id, persistableAll(combined))
+    s.messages = combined
+    s.save()
+    return
+  }
   db().msgAppend(s.id, msgs.map(persistable))
   s.messages.push(...msgs)
   s.save()
@@ -355,8 +408,10 @@ function persistPush(s: Session, msgs: Msg[]) {
 function drainPending(s: Session) {
   if (!s.pending.length) return
   const items = s.pending.splice(0)
+  const kept = items.length > PENDING_CAP ? items.slice(-PENDING_CAP) : items
+  if (kept.length < items.length) emit({ t: 'notice', sessionId: s.id, level: 'warn', text: `أُسقطت ${items.length - kept.length} رسائل موجّهة قديمة أثناء العمل (تجاوزت حد ${PENDING_CAP}) وبقيت الأحدث.` })
   const blocks: Block[] = []
-  for (const item of items) {
+  for (const item of kept) {
     const t = typeof item === 'string' ? item : item.text
     if (t?.trim()) blocks.push({ type: 'text', text: `[توجيه من المستخدم أثناء العمل]\n${t.trim()}` })
     const imgs = typeof item === 'string' ? undefined : item.images
@@ -378,23 +433,6 @@ function truncationAdvice(times: number): string {
     : base
 }
 
-function stableJson(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`
-  if (v && typeof v === 'object') {
-    const o = v as Record<string, unknown>
-    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stableJson(o[k])}`).join(',')}}`
-  }
-  return JSON.stringify(v) ?? 'undefined'
-}
-
-function repeatedToolCallReminder(toolName: string, times: number): string {
-  return [
-    `You have called ${toolName} with the same input ${times} times in a row.`,
-    'Do not repeat the exact same tool call again unless the user explicitly asked you to retry it unchanged.',
-    'Use the existing result to take a different next step, explain the blocker, or ask the user for guidance.'
-  ].join('\n')
-}
-
 function toolCallBudgetReminder(count: number): string {
   return [
     `This turn has already made ${count} tool calls.`,
@@ -403,7 +441,7 @@ function toolCallBudgetReminder(count: number): string {
 }
 
 function todoReminder(plan: TodoItem[]): string {
-  const head = "The TodoWrite tool hasn't been used recently. If you're working on tasks that would benefit from tracking progress, consider using the TodoWrite tool to track progress. Also consider cleaning up the todo list if has become stale and no longer matches what you are working on. Only use it if it's relevant to the current work. This is just a gentle reminder - ignore if not applicable."
+  const head = "The todo_write tool hasn't been used recently. If you're working on tasks that would benefit from tracking progress, consider using the todo_write tool to track progress. Also consider cleaning up the todo list if has become stale and no longer matches what you are working on. Only use it if it's relevant to the current work. This is just a gentle reminder - ignore if not applicable."
   if (!plan.length) return head
   const list = plan.map((t) => `- [${t.status}] ${t.text}`).join('\n')
   return `${head}\n\nHere are the existing contents of your todo list:\n\n[${list}]`
@@ -435,7 +473,18 @@ interface RunOptions {
 
 export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
   if (s.running) {
-    if (opts.userText || opts.images?.length) s.pending.push({ text: opts.userText ?? '', images: opts.images })
+    if (opts.userText || opts.images?.length) {
+      if (s.pending.length >= PENDING_CAP) {
+        s.pending.splice(0, s.pending.length - PENDING_CAP + 1)
+        emit({ t: 'notice', sessionId: s.id, level: 'warn', text: `تجمعت رسائل موجّهة كثيرة أثناء العمل؛ أُبقيت الأحدث (بحد ${PENDING_CAP}).` })
+      }
+      s.pending.push({ text: opts.userText ?? '', images: opts.images })
+    }
+    return
+  }
+  if (isRewindLocked(s)) {
+    emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'جارٍ التراجع عن هذه المحادثة (استعادة الملفات) — انتظر انتهاء التراجع ثم أعد الإرسال.' })
+    emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
   }
   if (s.mode === 'agent' && anyOtherAgentRunning(s.id)) {
@@ -450,7 +499,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
     emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
   }
-  if (!primary.provider.apiKey && !primary.provider.keyless && !isLocalBaseUrl(primary.provider.baseUrl)) {
+  if (!primary.provider.apiKey && !primary.provider.keyless && !isLocalBaseUrl(primary.provider.baseUrl) && !isMadarEndpoint(primary.provider.baseUrl)) {
     emit({ t: 'notice', sessionId: s.id, level: 'error', text: `مفتاح API غير محفوظ للمزود «${primary.provider.name}».` })
     emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
@@ -458,12 +507,12 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
   s.model = { providerId: primary.provider.id, modelId: primary.model.id }
   const sessionKey = opencodeSessionKey(primary.provider.id, s.projectId)
   const fallbackTarget = resolveModel(settings.fallbackModel)
-  const fallback = fallbackTarget && (fallbackTarget.provider.apiKey || fallbackTarget.provider.keyless || isLocalBaseUrl(fallbackTarget.provider.baseUrl)) ? fallbackTarget : null
+  const fallback = fallbackTarget && (fallbackTarget.provider.apiKey || fallbackTarget.provider.keyless || isLocalBaseUrl(fallbackTarget.provider.baseUrl) || isMadarEndpoint(fallbackTarget.provider.baseUrl)) ? fallbackTarget : null
   const active: Active = { fallback, current: primary, sessionId: sessionKey }
   log.info(`run start: ${active.current.provider.name}/${active.current.model.id} رسائل=${s.messages.length} مشروع=${s.projectId ?? 'لا'} session=${sessionKey}`)
   const images = (opts.images ?? []).filter((im) => im.mediaType.startsWith('image/') && im.data)
-  if (images.length && !active.current.model.vision) {
-    const visionFallback = active.fallback?.model.vision && (active.fallback.provider.apiKey || active.fallback.provider.keyless || isLocalBaseUrl(active.fallback.provider.baseUrl)) ? active.fallback : null
+  if ((images.length || s.mode === 'agent') && !active.current.model.vision) {
+    const visionFallback = active.fallback?.model.vision && (active.fallback.provider.apiKey || active.fallback.provider.keyless || isLocalBaseUrl(active.fallback.provider.baseUrl) || isMadarEndpoint(active.fallback.provider.baseUrl)) ? active.fallback : null
     const visionPrimary = listVisionModel()
     const visionTarget = visionFallback ?? visionPrimary
     if (visionTarget && !sameTarget(active.current, visionTarget)) {
@@ -489,15 +538,69 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
   let brokenStalls = 0
   let planReminderSent = false
   let planOpenAtEnd = false
-  let anomalyWarnings = 0
   let budgetWarned = false
   let toolCallsTotal = 0
-  let repeatSig = ''
-  let repeatStreak = 0
+  let compactFailAt = -1
+  let compactFailures = 0
+  let compactBreakerOpen = false
   let lastTodoStep = 0
   let lastTodoReminderStep = -99
   let titlePromise: Promise<string> | null = null
   let derivedTitle = ''
+  let cachedSystem = ''
+  let cachedSystemKey = ''
+  let cachedSchemas: ToolSchema[] | null = null
+  let cachedToolsChars = 0
+  let cachedSchemasKey = ''
+
+  const schemasFor = (): ToolSchema[] => {
+    const groups = toolGroupsFor(s).active
+    const k = `${[...groups].sort().join(',')}|${(s.integrations ?? []).join(',')}#${toolIndexVersion()}`
+    if (!cachedSchemas || k !== cachedSchemasKey) {
+      cachedSchemas = toSchemas(selectTools(allTools(s.integrations), groups))
+      cachedToolsChars = JSON.stringify(cachedSchemas).length
+      cachedSchemasKey = k
+    }
+    return cachedSchemas
+  }
+
+  const systemFor = async (): Promise<string> => {
+    const memAgent = memoryFor(s)
+    const toolGroups = toolGroupsFor(s)
+    const disp = desktopController.displayFacts()
+    const perm = s.permissionModeOverride ?? settings.permissionMode
+    const key = JSON.stringify([
+      s.mode,
+      perm,
+      active.current.model.id,
+      active.current.model.contextWindow,
+      active.current.model.vision,
+      active.current.model.tools,
+      settings.workspaceRoot,
+      settings.persona ?? '',
+      settings.studioPrompt ?? '',
+      settings.agentPrompt ?? '',
+      settings.maxOutputTokens,
+      s.project?.id ?? '',
+      s.project?.dir ?? '',
+      s.project?.name ?? '',
+      s.project?.stack ?? '',
+      s.plan,
+      disp.logical.w,
+      disp.logical.h,
+      disp.physical.w,
+      disp.physical.h,
+      (s.integrations ?? []).join(','),
+      toolIndexVersion(),
+      [...toolGroups.active].sort().join(','),
+      memAgent ?? longTermSection(),
+      JSON.stringify(readGlobalMemory().prefs)
+    ])
+    if (cachedSystem && key === cachedSystemKey) return cachedSystem
+    cachedSystem = await buildSystemPrompt({ settings, permissionMode: perm, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memAgent, display: disp, integrations: s.integrations, toolGroups })
+    cachedSystemKey = key
+    return cachedSystem
+  }
 
   try {
     if (s.mode === 'agent') {
@@ -506,7 +609,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
 
     if (s.mode === 'agent' && opts.userText?.trim()) {
       if (!s.memory) s.memory = createAgentMemory(opts.userText)
-      else if (!s.plan.length) setAgentGoal(s.memory, opts.userText)
+      else setAgentGoal(s.memory, opts.userText)
       s.save()
     }
 
@@ -521,14 +624,11 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       const blocks: Block[] = []
       if (opts.userText) blocks.push({ type: 'text', text: opts.userText })
       for (const im of images) blocks.push({ type: 'image', mediaType: im.mediaType, data: im.data })
-      if (s.mode === 'agent' && active.current.model.vision && !images.length) {
+      if (s.mode === 'agent' && !images.length) {
         try {
           const initShot = await desktopController.screenshot(true)
-          blocks.push({
-            type: 'text',
-            text: `[لقطة شاشة حية لسطح المكتب الآن (${initShot.width}×${initShot.height}) | مؤشر النظام عند (${initShot.cursorX}, ${initShot.cursorY}) | يد الروبوت عند (${initShot.handX}, ${initShot.handY}) | النافذة النشطة: «${initShot.activeTitle || 'سطح المكتب'}»]`
-          })
-          blocks.push({ type: 'image', mediaType: initShot.mediaType, data: initShot.data })
+          blocks.push({ type: 'text', text: shotStateText(initShot) })
+          if (active.current.model.vision) blocks.push({ type: 'image', mediaType: initShot.mediaType, data: initShot.data })
         } catch (e) {
           log.warn('تعذّر التقاط لقطة سطح المكتب عند بدء الجلسة', errMsg(e))
         }
@@ -536,14 +636,13 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       persistPush(s, [{ role: 'user', origin: 'human', content: blocks, at: Date.now() }])
     } else if (s.mode === 'agent') {
       const digest = s.memory ? actionsDigest(s.memory) : ''
-      const blocks: Block[] = [{ type: 'text', text: `[استئناف العمل]\n${digest ? `${digest}\n` : ''}الحالة الحالية معروضة في لقطة الشاشة المرفقة.` }]
-      if (active.current.model.vision) {
-        try {
-          const shot = await desktopController.screenshot(true)
-          blocks.push({ type: 'image', mediaType: shot.mediaType, data: shot.data })
-        } catch (e) {
-          log.warn('تعذّر التقاط لقطة سطح المكتب عند الاستئناف', errMsg(e))
-        }
+      const blocks: Block[] = [{ type: 'text', text: `[استئناف العمل]\n${digest ? `${digest}\n` : ''}حالة الشاشة الحالية في النص والصورة التاليين إن وُجدا.` }]
+      try {
+        const shot = await desktopController.screenshot(true)
+        blocks.push({ type: 'text', text: shotStateText(shot) })
+        if (active.current.model.vision) blocks.push({ type: 'image', mediaType: shot.mediaType, data: shot.data })
+      } catch (e) {
+        log.warn('تعذّر التقاط لقطة سطح المكتب عند الاستئناف', errMsg(e))
       }
       persistPush(s, [{ role: 'user', origin: 'system', content: blocks, at: Date.now() }])
     } else s.save()
@@ -560,13 +659,12 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
               text: 'The human has taken over and made changes. A fresh screenshot reflects the current screen state.\n[استلم المستخدم التحكم بالماوس والكيبورد مؤقتاً وأجرى تعديلات على الشاشة. اللقطة المرفقة تعرض الحالة الحالية.]'
             }
           ]
-          if (active.current.model.vision) {
-            try {
-              const fresh = await desktopController.screenshot(true)
-              takeoverBlocks.push({ type: 'image', mediaType: fresh.mediaType, data: fresh.data })
-            } catch (e) {
-              log.warn('تعذّر التقاط لقطة بعد استلام التحكم', errMsg(e))
-            }
+          try {
+            const fresh = await desktopController.screenshot(true)
+            takeoverBlocks.push({ type: 'text', text: shotStateText(fresh) })
+            if (active.current.model.vision) takeoverBlocks.push({ type: 'image', mediaType: fresh.mediaType, data: fresh.data })
+          } catch (e) {
+            log.warn('تعذّر التقاط لقطة بعد استلام التحكم', errMsg(e))
           }
           persistPush(s, [{ role: 'user', origin: 'system', content: takeoverBlocks }])
         }
@@ -574,12 +672,12 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
         desktopController.setStatus('thinking')
       }
       s.cumulativeSteps++
-      enforceRunBudget(s, settings, step, runStartedAt)
       drainPending(s)
-      const toolSchemas = toSchemas(allTools(s.integrations))
-      const toolsChars = JSON.stringify(toolSchemas).length
+      enforceRunBudget(s, settings, step, runStartedAt)
+      const toolSchemas = schemasFor()
+      const toolsChars = cachedToolsChars
 
-      let system = await buildSystemPrompt({ settings, permissionMode: s.permissionModeOverride ?? settings.permissionMode, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
+      let system = await systemFor()
       let trimmed = dropStaleImages(s.messages)
       trimmed = shrinkOld(s.messages) || trimmed
       let tokens = estimateTokens(system, s.messages, toolsChars)
@@ -587,12 +685,22 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       emit({ t: 'usage', sessionId: s.id, contextTokens: tokens, contextWindow: win, step, cost: s.cost })
       const compactAt = win * (compactAtThreshold(win, settings.compactAtPercent) / 100)
       if (tokens > compactAt) {
-        const compacted = await compactNow(s, active, signal)
-        if (!compacted) {
+        if (compactBreakerOpen || (compactFailAt >= 0 && s.messages.length < compactFailAt + 6)) {
           trimmed = shrinkOld(s.messages, 4, true) || trimmed
-          emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'تعذّر تلخيص السياق؛ قُلّصت الرسائل القديمة بقوة بدلاً من ذلك.' })
+        } else {
+          const compacted = await compactNow(s, active, signal)
+          if (!compacted) {
+            compactFailAt = s.messages.length
+            compactFailures++
+            if (compactFailures >= 3) compactBreakerOpen = true
+            trimmed = shrinkOld(s.messages, 4, true) || trimmed
+            emit({ t: 'notice', sessionId: s.id, level: 'warn', text: compactBreakerOpen ? 'تعذّر تلخيص السياق ثلاث مرات؛ توقّف الضغط التلقائي لهذه الجولة ويُستخدم التقليص القوي بدلاً منه.' : 'تعذّر تلخيص السياق؛ قُلّصت الرسائل القديمة بقوة بدلاً من ذلك.' })
+          } else {
+            compactFailAt = -1
+            compactFailures = 0
+          }
         }
-        system = await buildSystemPrompt({ settings, permissionMode: s.permissionModeOverride ?? settings.permissionMode, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
+        system = await systemFor()
         tokens = estimateTokens(system, s.messages, toolsChars)
       }
 
@@ -604,18 +712,35 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
           enforceRunBudget(s, settings, step, runStartedAt)
           emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'تجاوز السياق حد النموذج؛ جارٍ التلخيص ثم المحاولة مجدداً.' })
           trimmed = shrinkOld(s.messages, 4, true) || trimmed
-          const compacted = await compactNow(s, active, signal, 6)
+          const compacted = compactBreakerOpen ? false : await compactNow(s, active, signal, 6)
           if (!compacted) {
+            compactFailAt = s.messages.length
+            if (!compactBreakerOpen) {
+              compactFailures++
+              if (compactFailures >= 3) compactBreakerOpen = true
+            }
             shrinkOld(s.messages, 4, true)
             emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'فشل تلخيص السياق؛ قُلّص السجل بقوة قبل إعادة المحاولة.' })
+          } else {
+            compactFailAt = -1
+            compactFailures = 0
           }
-          system = await buildSystemPrompt({ settings, permissionMode: s.permissionModeOverride ?? settings.permissionMode, project: s.project, plan: s.plan, model: active.current.model, mode: s.mode, memory: memoryFor(s), display: desktopController.displayFacts(), integrations: s.integrations })
+          system = await systemFor()
           result = await llmTurn(s, active, system, toolSchemas, signal)
         } else throw e
       }
 
       const ctx = makeCtx(s, signal, active.current.model.vision, () => active.current.model)
       const uses = result.content.filter((b): b is Extract<Block, { type: 'tool_use' }> => b.type === 'tool_use')
+      const seenUseIds = new Set<string>()
+      for (const m of s.messages) for (const b of m.content) if (b.type === 'tool_use') seenUseIds.add(b.id)
+      for (const u of uses) {
+        let id = String(u.id ?? '').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 64)
+        if (!id) id = uid('call_')
+        if (seenUseIds.has(id)) id = `${id.slice(0, 48)}_${uid('d')}`
+        seenUseIds.add(id)
+        u.id = id
+      }
       result.content = promoteReasoningAnswer(result.content)
       const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('').trim()
       if (s.mode === 'agent' && text && desktopController.ownsSession(s.id)) {
@@ -708,23 +833,12 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
         blocks.push({ type: 'text', text: verdict.warning })
       }
       for (const u of uses) {
-        const sig = `${JSON.stringify(u.name)}:${stableJson(u.input)}`
-        if (sig === repeatSig) repeatStreak++
-        else { repeatSig = sig; repeatStreak = 1 }
-        if (repeatStreak === 3 && anomalyWarnings < 3) {
-          anomalyWarnings++
-          blocks.push({ type: 'text', text: repeatedToolCallReminder(u.name, repeatStreak) })
-          emit({ t: 'notice', sessionId: s.id, level: 'warn', text: repeatedToolCallReminder(u.name, repeatStreak) })
-        }
         if (u.name === 'todo_write') lastTodoStep = step
       }
       toolCallsTotal += uses.length
       if (!budgetWarned && settings.maxSteps > 0 && step >= Math.ceil(settings.maxSteps * 0.8)) {
         budgetWarned = true
-        if (anomalyWarnings < 3) {
-          anomalyWarnings++
-          blocks.push({ type: 'text', text: toolCallBudgetReminder(toolCallsTotal) })
-        }
+        blocks.push({ type: 'text', text: toolCallBudgetReminder(toolCallsTotal) })
       }
       if (s.plan.some((t) => t.status !== 'done') && step - lastTodoStep >= 10 && step - lastTodoReminderStep >= 10) {
         lastTodoReminderStep = step
@@ -761,7 +875,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
         )
       const dropped = dropStaleImages(s.messages)
       const shrunk = shrinkOld(s.messages)
-      if (dropped || shrunk || trimmed) db().msgReplace(s.id, s.messages.map(persistable))
+      if (dropped || shrunk || trimmed) db().msgReplace(s.id, persistableAll(s.messages))
       if (s.project) touchProject(s.project.id)
       if (signal.aborted) throw abortError()
     }
@@ -772,9 +886,20 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
     } else if (isAbort(e)) reason = 'stopped'
     else {
       reason = 'error'
+      if (e instanceof LlmError && e.code === 'credit_exhausted') {
+        emit({
+          t: 'credit_exhausted',
+          sessionId: s.id,
+          available: Math.max(0, e.credit?.available ?? 0),
+          charged: e.credit?.charged,
+          unpaid: e.credit?.unpaid,
+          requestId: e.credit?.requestId,
+          resumable: true
+        })
+      }
       const msg = e instanceof LlmError ? e.message : errMsg(e)
       log.error('انتهت جولة الوكيل بخطأ', msg)
-      emit({ t: 'notice', sessionId: s.id, level: 'error', text: `توقف الوكيل: ${msg}. حالتك محفوظة ويمكنك الضغط على «استئناف».` })
+      emit({ t: 'notice', sessionId: s.id, level: 'error', text: stopNotice(e, active.current, msg) })
     }
   } finally {
     s.running = false
@@ -795,7 +920,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
     } catch (e) {
       log.warn('تعذّر إنهاء جلسة سطح المكتب', errMsg(e))
     }
-    if (s.mode === 'agent' && reason === 'done' && s.memory?.goal) {
+    if (s.mode === 'agent' && reason === 'done' && !planOpenAtEnd && !s.plan.some((t) => t.status !== 'done') && s.memory?.goal) {
       try {
         recordTaskOutcome(s.memory.goal, lastAssistantText(s), s.memory.files.map((f) => f.path))
       } catch (e) {
@@ -832,7 +957,7 @@ async function compactNow(s: Session, a: Active, signal: AbortSignal, keep = 10)
       const first = compacted[0]?.content[0]
       if (digest && first && first.type === 'text') first.text += `\n\n${digest}`
     }
-    db().msgReplace(s.id, compacted.map(persistable))
+    db().msgReplace(s.id, persistableAll(compacted))
     s.messages = compacted
     emit({ t: 'notice', sessionId: s.id, level: 'info', text: 'جرى تلخيص الجزء القديم من المحادثة للحفاظ على السياق.' })
     return true
@@ -871,7 +996,7 @@ function repairDangling(s: Session) {
   }
   if (repaired) {
     s.messages = rebuilt
-    db().msgReplace(s.id, rebuilt.map(persistable))
+    db().msgReplace(s.id, persistableAll(rebuilt))
     s.save()
   }
 }

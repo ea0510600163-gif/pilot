@@ -1,5 +1,11 @@
 import type { AgentEvent, ComputerAgentStatus } from '@shared/types'
 
+function tailText(text: string): string {
+  const sliced = text.length > 4000 ? text.slice(-4000) : text
+  const first = sliced.charCodeAt(0)
+  return first >= 0xdc00 && first <= 0xdfff ? sliced.slice(1) : sliced
+}
+
 export class HudConversation {
   sessionId = ''
   message = ''
@@ -65,11 +71,13 @@ export class HudConversation {
         this.activity = ''
         this.tool = ''
         break
-      case 'text_delta': this.message = (this.message + event.text).slice(-4000); break
+      case 'text_delta': this.message = tailText(this.message + event.text); break
       case 'assistant_done':
-        if (event.text !== undefined) this.message = event.text.slice(-4000)
+        if (event.text !== undefined) this.message = tailText(event.text)
         break
-      case 'ask': this.questions.set(event.askId, event.question); break
+      case 'ask':
+        if (this.questions.size < 32 || this.questions.has(event.askId)) this.questions.set(event.askId, event.question)
+        break
       case 'ask_answered': this.questions.delete(event.askId); break
       case 'status':
         if (event.phase !== 'idle') this.status = event.phase === 'waiting' ? 'waiting' : event.phase === 'acting' || event.phase === 'testing' ? 'acting' : 'thinking'

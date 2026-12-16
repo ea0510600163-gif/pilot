@@ -1,6 +1,7 @@
 import type {
   AgentEvent,
   AppInfo,
+  ApprovalAnswer,
   ApprovalRequest,
   Bounds,
   ComputerControlAction,
@@ -19,6 +20,7 @@ import type {
   McpImportSource,
   ModelInfo,
   ModelRef,
+  PermissionMode,
   PickedFile,
   PickedFolder,
   PreviewState,
@@ -50,7 +52,10 @@ export const EVENT_CHANNELS = [
   'skills:changed',
   'integrations:changed',
   'permission:request',
-  'window:state'
+  'window:state',
+  'montage:exportJob',
+  'montage:frameRequest',
+  'game:stockPreview'
 ] as const
 export type EventChannel = (typeof EVENT_CHANNELS)[number]
 
@@ -82,6 +87,16 @@ export interface AccountActivation {
   delta?: number
 }
 
+export interface AccountActivityEntry {
+  id: number
+  delta: number
+  reason: 'usage' | 'gumroad_payment' | 'signup_bonus' | 'other'
+  balance: number
+  at: string
+  model: string | null
+  plan: string | null
+}
+
 export interface AccountWalletEvent {
   wallet: AccountWallet | null
   error: string | null
@@ -91,6 +106,7 @@ export interface NtApi {
   account: {
     state(): Promise<AccountState>
     wallet(): Promise<AccountWallet>
+    activity(): Promise<AccountActivityEntry[]>
     activateLicense(licenseKey: string): Promise<AccountActivation>
     signIn(): Promise<void>
     signOut(): Promise<void>
@@ -143,6 +159,7 @@ export interface NtApi {
     rename(sessionId: string, title: string): Promise<SessionInfo>
     setPinned(sessionId: string, pinned: boolean): Promise<SessionInfo>
     setArchived(sessionId: string, archived: boolean): Promise<SessionInfo>
+    setPermissionMode(sessionId: string, mode: PermissionMode | null): Promise<SessionInfo>
     deletePermanent(sessionId: string): Promise<boolean>
     fork(sessionId: string): Promise<LoadedSession>
     rewind(sessionId: string, msgIndex: number, restoreFiles: boolean): Promise<LoadedSession>
@@ -157,7 +174,7 @@ export interface NtApi {
     emergencyStop(): Promise<void>
   }
   permission: {
-    answer(requestId: string, ok: boolean): Promise<void>
+    answer(requestId: string, answer: ApprovalAnswer): Promise<void>
   }
   integrations: {
     list(): Promise<IntegrationState[]>
@@ -207,6 +224,7 @@ export interface NtApi {
   }
   app: {
     info(): Promise<AppInfo>
+    browsers(): Promise<string[]>
     openDataFolder(which: 'data' | 'logs'): Promise<string | null>
   }
   fs: {
@@ -217,11 +235,42 @@ export interface NtApi {
   }
   term: {
     procs(): Promise<ProcInfo[]>
-    replay(procId: string): Promise<string>
+    replay(procId: string, since?: number): Promise<{ text: string; total: number; dropped: number }>
     input(procId: string, data: string): Promise<void>
     stop(procId: string): Promise<void>
+  }
+  clipboard: {
+    writeText(text: string): Promise<boolean>
+  }
+  dictation: {
+    transcribe(audioBase64: string, mimeType: string, lang: string): Promise<string>
+  }
+  montage: {
+    render(sessionId: string, out?: string, codec?: string): Promise<{ ok: boolean; message: string; out?: string }>
+    chooseOut(sessionId: string): Promise<string | null>
+    openOut(sessionId: string): Promise<string | null>
+    writeTimeline(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
+    writeFrames(jobId: string, frames: Array<{ i: number; data: ArrayBuffer }>): Promise<{ ok: boolean; written: number; skipped: number }>
+    finishExport(jobId: string): Promise<{ ok: boolean; message: string }>
+    failExport(jobId: string, message: string): Promise<boolean>
+    frameResult(requestId: string, result: { scene: string; data?: string; error?: string }): Promise<boolean>
+    assetUrl(sessionId: string, rel: string): Promise<string | null>
+  }
+  game: {
+    stock(): Promise<Array<{ id: string; name: string; category: string; rigged: boolean; animations: string[]; description?: string; tags?: string[] }>>
+    stockUrl(id: string): Promise<string | null>
+    sendStockPreview(requestId: string, data: string): Promise<boolean>
+    importStock(sessionId: string, id: string): Promise<{ ok: boolean; message: string; rel?: string }>
+    readScene(sessionId: string): Promise<{ state: 'ok'; raw: string } | { state: 'missing' } | { state: 'error'; message: string }>
+    writeScene(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
+  }
+  site: {
+    writeTokens(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
+  }
+  appConfig: {
+    writeConfig(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
   }
   on<T = unknown>(channel: EventChannel, cb: (payload: T) => void): () => void
 }
 
-export type { AgentEvent, ApprovalRequest }
+export type { AgentEvent, ApprovalAnswer, ApprovalRequest }

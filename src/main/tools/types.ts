@@ -1,4 +1,4 @@
-import type { FileDiff, ModelInfo, PermissionMode, Phase, ProjectInfo, Settings, TodoItem } from '@shared/types'
+import type { AskRequest, FileDiff, ModelInfo, PermissionMode, Phase, ProjectInfo, Settings, TodoItem } from '@shared/types'
 import type { ImageData } from '../providers/types'
 import type { GitOutcome } from '../workspace/projects'
 
@@ -18,7 +18,7 @@ export interface ToolContext {
   cwd(): string
   model(): ModelInfo
   bind(p: ProjectInfo): void
-  ask(question: string, options?: string[]): Promise<string>
+  ask(request: AskRequest): Promise<string>
   plan(): TodoItem[]
   setPlan(items: TodoItem[]): void
   setPhase(p: Phase, label?: string): void
@@ -91,7 +91,8 @@ function exampleValue(p: unknown, depth = 0): unknown {
   }
   if (t === 'object' || (sp.properties && !t)) {
     const props = (sp.properties ?? {}) as Record<string, unknown>
-    return Object.fromEntries(Object.entries(props).map(([k, v]) => [k, exampleValue(v, depth + 1)]))
+    const keys = sp.required?.length ? sp.required : Object.keys(props)
+    return Object.fromEntries(keys.map(k => [k, exampleValue(props[k], depth + 1)]))
   }
   if (t === 'number' || t === 'integer') return 0
   if (t === 'boolean') return false
@@ -99,13 +100,14 @@ function exampleValue(p: unknown, depth = 0): unknown {
   return '<نص>'
 }
 
+const ENUM_ALIASES: Record<string, string> = { in_progress: 'doing' }
+
 function valueIssues(path: string, v: unknown, p: SchemaProp): Issue[] {
   const at = (text: string): Issue[] => [{ path, line: `- ${path}: ${text}` }]
   const types: string[] = p.type === undefined ? [] : Array.isArray(p.type) ? p.type : [p.type]
   if (types.length && !types.some((t) => typeMatches(v, t)))
     return at(`يجب أن يكون ${types.join('|')} لا ${kindOf(v)}، مثال: ${JSON.stringify(exampleValue(p))}`)
-  const enumAliases: Record<string, string> = { in_progress: 'doing' }
-  const canonicalEnumValue = typeof v === 'string' && enumAliases[v] && p.enum?.includes(enumAliases[v]) ? enumAliases[v] : v
+  const canonicalEnumValue = typeof v === 'string' && ENUM_ALIASES[v] && p.enum?.includes(ENUM_ALIASES[v]) ? ENUM_ALIASES[v] : v
   if (p.enum && !p.enum.includes(canonicalEnumValue))
     return at(`القيمة ${JSON.stringify(v)} غير مسموحة، المسموح: ${p.enum.map((e) => JSON.stringify(e)).join(' | ')}`)
   if (typeof v === 'number' || NUMERIC_STRING(v)) {
@@ -141,7 +143,7 @@ function objectIssues(prefix: string, src: Record<string, unknown>, s: SchemaPro
       continue
     }
     const types = p?.type === undefined ? [] : Array.isArray(p.type) ? p.type : [p.type]
-    if (typeof v === 'string' && v.trim() === '' && (types.length === 0 || types.includes('string')))
+    if (typeof v === 'string' && v.trim() === '' && p?.minLength !== 0 && (types.length === 0 || types.includes('string')))
       issues.push({ path: at(k), line: `- ${at(k)}: قيمة فارغة لـ ${propType(p)}${desc}` })
   }
   for (const k of known) {
@@ -171,8 +173,6 @@ export function toolValidationError(tool: Pick<Tool, 'name' | 'schema'>, input: 
     'النداء نفسه بلا تصحيح هذه المشكلات لن يُنفَّذ.'
   ].join('\n')
 }
-
-const ENUM_ALIASES: Record<string, string> = { in_progress: 'doing' }
 
 function coerceValue(v: unknown, p: SchemaProp | undefined): unknown {
   if (!p || v === null || v === undefined) return v

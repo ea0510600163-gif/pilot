@@ -1,10 +1,15 @@
 import type { IntegrationId } from '@shared/types'
 import type { ToolSchema } from '../providers/types'
 import { integrationTools } from '../integrations/tools'
+import { toolIndexVersion } from '../integrations/toolIndex'
 import { browserTools } from './browser'
 import { computerTools } from './computer'
 import { fileTools } from './files'
 import { memoryTools } from './memory'
+import { appTools } from './app'
+import { gameTools } from './game'
+import { montageTools } from './montage'
+import { siteTools } from './site'
 import { planModeTools } from './planMode'
 import { projectTools } from './project'
 import { publishTools } from './publish'
@@ -18,6 +23,7 @@ import { verifyTools } from './verify'
 import { webTools } from './web'
 import { workflowTools } from './workflow'
 import { worktreeTools } from './worktree'
+import { loadToolsTool } from './toolGroups'
 
 export const ALL_TOOLS: Tool[] = [
   ...computerTools,
@@ -35,7 +41,12 @@ export const ALL_TOOLS: Tool[] = [
   ...worktreeTools,
   ...subagentTools,
   ...planModeTools,
-  ...workflowTools
+  ...workflowTools,
+  ...montageTools,
+  ...gameTools,
+  ...siteTools,
+  ...appTools,
+  loadToolsTool
 ]
 
 const BY_NAME = new Map<string, Tool>()
@@ -46,7 +57,15 @@ for (const t of ALL_TOOLS) {
 
 export const allTools = (integrations?: IntegrationId[] | null): Tool[] => [...ALL_TOOLS, ...integrationTools(integrations)]
 
-export const getTool = (name: string): Tool | undefined => BY_NAME.get(name) ?? integrationTools().find((t) => t.name === name)
+let integrationCache: { version: number; byName: Map<string, Tool> } | null = null
+
+function integrationTool(name: string): Tool | undefined {
+  const version = toolIndexVersion()
+  if (integrationCache?.version !== version) integrationCache = { version, byName: new Map(integrationTools().map((t) => [t.name, t])) }
+  return integrationCache.byName.get(name)
+}
+
+export const getTool = (name: string): Tool | undefined => BY_NAME.get(name) ?? integrationTool(name)
 
 export const toSchemas = (tools: Tool[]): ToolSchema[] =>
   tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema }))

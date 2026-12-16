@@ -1,6 +1,6 @@
 const API = 'https://api.gumroad.com/v2'
 const PROTOCOL = '2025-06-18'
-const token = process.env['GUMROAD_ACCESS_TOKEN'] ?? ''
+const token = (process.env['GUMROAD_ACCESS_TOKEN'] ?? '').trim()
 
 type Args = Record<string, unknown>
 
@@ -15,6 +15,12 @@ interface ToolDef {
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
+const requiredId = (v: unknown): string => {
+  const s = str(v)
+  if (!s) throw new Error('معرّف مطلوب')
+  return s
+}
+
 async function call(method: 'GET' | 'PUT', path: string, query?: Record<string, string>, body?: Record<string, unknown>): Promise<unknown> {
   if (!token) throw new Error('لا يوجد توكن Gumroad')
   const url = new URL(API + path)
@@ -26,7 +32,9 @@ async function call(method: 'GET' | 'PUT', path: string, query?: Record<string, 
       accept: 'application/json',
       ...(body ? { 'content-type': 'application/json' } : {})
     },
-    body: body ? JSON.stringify(body) : undefined
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30_000),
+    redirect: 'manual'
   })
   const text = await res.text()
   let data: Record<string, unknown>
@@ -59,9 +67,10 @@ interface Sale {
   recurring_charge?: boolean
 }
 
-async function salesPages(args: Args, maxPages: number): Promise<Sale[]> {
+async function salesPages(args: Args, maxPages: number): Promise<{ sales: Sale[]; pages: number }> {
   const out: Sale[] = []
   let pageKey = str(args.page_key)
+  let pages = 0
   for (let page = 0; page < maxPages; page++) {
     const data = (await call('GET', '/sales', {
       after: str(args.after),
@@ -71,11 +80,12 @@ async function salesPages(args: Args, maxPages: number): Promise<Sale[]> {
       order_id: str(args.order_id),
       page_key: pageKey
     })) as { sales?: Sale[]; next_page_key?: string }
+    pages += 1
     out.push(...(data.sales ?? []))
     if (!data.next_page_key) break
     pageKey = data.next_page_key
   }
-  return out
+  return { sales: out, pages }
 }
 
 const TOOLS: ToolDef[] = [
@@ -98,7 +108,7 @@ const TOOLS: ToolDef[] = [
       required: ['product_id'],
       additionalProperties: false
     },
-    run: (args) => call('GET', `/products/${encodeURIComponent(str(args.product_id))}`)
+    run: (args) => call('GET', `/products/${encodeURIComponent(requiredId(args.product_id))}`)
   },
   {
     name: 'list_sales',
@@ -138,7 +148,7 @@ const TOOLS: ToolDef[] = [
       required: ['sale_id'],
       additionalProperties: false
     },
-    run: (args) => call('GET', `/sales/${encodeURIComponent(str(args.sale_id))}`)
+    run: (args) => call('GET', `/sales/${encodeURIComponent(requiredId(args.sale_id))}`)
   },
   {
     name: 'list_customers',
@@ -158,7 +168,7 @@ const TOOLS: ToolDef[] = [
     async run(args) {
       const requested = Number(args.max_pages)
       const maxPages = Number.isFinite(requested) ? Math.min(30, Math.max(1, Math.floor(requested))) : 10
-      const sales = await salesPages(args, maxPages)
+      const { sales, pages } = await salesPages(args, maxPages)
       const byEmail = new Map<string, { email: string; name: string; purchases: number; total_cents: number; currency: string; last_purchase_at: string; products: Set<string> }>()
       for (const sale of sales) {
         const email = (sale.email || sale.purchase_email || '').toLowerCase()
@@ -173,7 +183,8 @@ const TOOLS: ToolDef[] = [
           products: new Set<string>()
         }
         existing.purchases += 1
-        existing.total_cents += Number(sale.price ?? 0)
+        const amount = Number(sale.price ?? 0)
+        if (Number.isFinite(amount)) existing.total_cents += amount
         if (sale.product_name) existing.products.add(sale.product_name)
         if ((sale.created_at ?? '') > existing.last_purchase_at) existing.last_purchase_at = sale.created_at ?? existing.last_purchase_at
         if (!existing.name && sale.full_name) existing.name = sale.full_name
@@ -182,7 +193,7 @@ const TOOLS: ToolDef[] = [
       const customers = [...byEmail.values()]
         .map((c) => ({ ...c, products: [...c.products] }))
         .sort((a, b) => b.purchases - a.purchases || b.total_cents - a.total_cents)
-      return { success: true, customers, sales_read: sales.length, pages_read: Math.min(maxPages, Math.max(1, Math.ceil(sales.length / 10))) }
+      return { success: true, customers, sales_read: sales.length, pages_read: pages }
     }
   },
   {
@@ -213,10 +224,11 @@ const TOOLS: ToolDef[] = [
     run: (args) => {
       const body: Record<string, unknown> = {}
       if (str(args.name)) body.name = str(args.name)
-      if (str(args.description)) body.description = str(args.description)
-      if (typeof args.price === 'number' && Number.isFinite(args.price)) body.price = args.price
+      if (typeof args.description === 'string') body.description = args.description
+      if (typeof args.price === 'number' && Number.isFinite(args.price) && args.price >= 0) body.price = args.price
       if (typeof args.published === 'boolean') body.published = args.published
-      return call('PUT', `/products/${encodeURIComponent(str(args.product_id))}`, undefined, body)
+      if (!Object.keys(body).length) throw new Error('لا توجد حقول صالحة للتحديث')
+      return call('PUT', `/products/${encodeURIComponent(requiredId(args.product_id))}`, undefined, body)
     }
   }
 ]
@@ -270,7 +282,7 @@ async function handle(msg: Record<string, unknown>): Promise<void> {
     }
     return
   }
-  if (typeof id === 'number') send({ jsonrpc: '2.0', id, error: { code: -32601, message: `طريقة غير مدعومة: ${method}` } })
+  if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code: -32601, message: `طريقة غير مدعومة: ${method}` } })
 }
 
 let buffer = ''
@@ -282,7 +294,7 @@ process.stdin.on('data', (chunk: string) => {
     buffer = buffer.slice(nl + 1)
     if (!line) continue
     try {
-      void handle(JSON.parse(line) as Record<string, unknown>)
+      void handle(JSON.parse(line) as Record<string, unknown>).catch(() => {})
     } catch {}
   }
 })

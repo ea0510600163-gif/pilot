@@ -7,7 +7,7 @@ export interface ImageData {
 
 export type Block =
   | { type: 'text'; text: string }
-  | { type: 'thinking'; text: string; signature?: string }
+  | { type: 'thinking'; text: string; signature?: string; opaque?: string }
   | { type: 'tool_use'; id: string; name: string; input: any }
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean; images?: ImageData[] }
   | { type: 'image'; mediaType: string; data: string }
@@ -59,25 +59,36 @@ export interface LlmHandlers {
   onToolStart?(id: string, name: string): void
 }
 
-type LlmErrorKind = 'context' | 'auth' | 'other'
+export type LlmErrorKind = 'context' | 'auth' | 'billing' | 'credit_exhausted' | 'model' | 'other'
 
 export class LlmError extends Error {
   status?: number
   retryable: boolean
   retryAfterMs?: number
   kind: LlmErrorKind
+  code?: string
+  credit?: { available?: number; charged?: number; unpaid?: number; requestId?: string }
   constructor(
     message: string,
     status?: number,
     retryable = false,
     retryAfterMs?: number,
-    kind: LlmErrorKind = 'other'
+    kind: LlmErrorKind = 'other',
+    credit?: { available?: number; charged?: number; unpaid?: number; requestId?: string }
   ) {
     super(message)
     this.name = 'LlmError'
     this.status = status
     this.retryable = retryable
-    this.retryAfterMs = retryAfterMs
+    this.retryAfterMs = typeof retryAfterMs === 'number' && retryAfterMs >= 0 ? retryAfterMs : undefined
     this.kind = kind
+    this.credit = credit
   }
+}
+
+const OPAQUE_REASONING = /^[A-Za-z0-9+/=._-]+$/
+
+export function opaqueReasoning(s: string): boolean | null {
+  if (!OPAQUE_REASONING.test(s)) return false
+  return s.length >= 48 && /\d/.test(s) && /[A-Z]/.test(s) && /[a-z]/.test(s) ? true : null
 }

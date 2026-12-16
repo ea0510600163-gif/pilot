@@ -1,7 +1,7 @@
 import { handleAccountLink } from './account'
-import { BrowserWindow, app, dialog, session } from 'electron'
+import { BrowserWindow, app, dialog, protocol, session } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { flushAll, getWindow, send, setActivitySink, setWindow } from './bus'
 import { ensureFingerprint } from './env/fingerprint'
 import { registerIpc } from './ipc'
@@ -11,13 +11,19 @@ import { desktopController } from './desktop/controller'
 import { floatingHud } from './desktop/floatingHud'
 import { flushPreviewCookies } from './preview/logins'
 import { initIntegrations, shutdownIntegrations } from './integrations/hub'
-import { flushOnQuit } from './store/db'
+import { db, flushOnQuit } from './store/db'
 import { scheduleAccountChatPull } from './accountSync'
 import { ensureMadarProvider, getSettings, syncOpencodeCatalog, refreshProviderCatalogs, warmSecrets } from './store/providers'
 import { allLive } from './agent/session'
 import { processes } from './tools/processes'
 import { ensureRoot } from './workspace/projects'
 import { openExternalUrl } from './util/openExternal'
+import { registerMontageAssetProtocol } from './tools/montage'
+
+const testUserData = process.env.NT_STUDIO_TEST_USER_DATA?.trim()
+if (testUserData) app.setPath('userData', resolve(testUserData))
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'nt-asset', privileges: { standard: true, stream: true, supportFetchAPI: true, corsEnabled: true } }])
 
 app.commandLine.appendSwitch('force-ui-direction', 'ltr')
 
@@ -37,12 +43,19 @@ function isAppOrigin(raw: string | undefined): boolean {
   if (!raw) return false
   try {
     const url = new URL(raw)
-    if (url.protocol === 'file:') return true
     const devUrl = process.env['ELECTRON_RENDERER_URL']
-    return !!devUrl && url.origin === new URL(devUrl).origin
+    if (devUrl && url.origin === new URL(devUrl).origin) return true
+    if (url.protocol !== 'file:') return false
+    const rendererDir = join(__dirname, '..', 'renderer').replace(/\\/g, '/').toLowerCase()
+    const path = decodeURIComponent(url.pathname).replace(/\\/g, '/').toLowerCase()
+    return path === `/${rendererDir}` || path.startsWith(`${rendererDir}/`) || path.startsWith(`/${rendererDir}/`)
   } catch {
     return false
   }
+}
+
+function deepLinkIn(argv: string[]): string | undefined {
+  return argv.find((arg) => arg.toLowerCase().startsWith('nt-studio://'))
 }
 
 function configureSessionPermissions(ses: Electron.Session) {
@@ -87,6 +100,10 @@ function checkForUpdates() {
 }
 
 function initializeRuntime() {
+  try {
+    const n = db().sweepOrphans?.()
+    if (n) log.info('نُظّفت سجلات قاعدة بيانات يتيمة', n)
+  } catch (e) { log.warn('تعذّر تنظيف السجلات اليتيمة', String(e)) }
   checkForUpdates()
   scheduleAccountChatPull()
   try { ensureRoot() } catch (e) { log.error('تعذّر إنشاء مساحة العمل', String(e)) }
@@ -152,7 +169,12 @@ function createWindow() {
   })
   win.webContents.on('will-navigate', (e, url) => {
     const devUrl = process.env['ELECTRON_RENDERER_URL']
-    const allowed = devUrl ? url.startsWith(devUrl) : url === win.webContents.getURL()
+    let allowed = false
+    try {
+      allowed = devUrl ? new URL(url).origin === new URL(devUrl).origin : url === win.webContents.getURL()
+    } catch {
+      allowed = false
+    }
     if (!allowed) e.preventDefault()
   })
   win.on('closed', () => {
@@ -179,6 +201,7 @@ app.whenReady().then(() => {
     app.quit()
     return
   }
+  registerMontageAssetProtocol()
   app.on('session-created', (ses) => configureSessionPermissions(ses))
   configureSessionPermissions(session.defaultSession)
   try { floatingHud.setLanguage(getSettings().language) } catch (e) { log.warn('تعذّر قراءة لغة الواجهة', String(e)) }
@@ -186,7 +209,7 @@ app.whenReady().then(() => {
   if (app.isPackaged) app.setAsDefaultProtocolClient('nt-studio')
   else app.setAsDefaultProtocolClient('nt-studio', process.execPath, [app.getAppPath()])
   createWindow()
-  const initialLink = process.argv.find((arg) => arg.startsWith('nt-studio://'))
+  const initialLink = deepLinkIn(process.argv)
   if (initialLink) void handleAccountLink(initialLink)
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -194,7 +217,7 @@ app.whenReady().then(() => {
 })
 
 app.on('second-instance', (_event, argv) => {
-  const link = argv.find((arg) => arg.startsWith('nt-studio://'))
+  const link = deepLinkIn(argv)
   if (link) void app.whenReady().then(() => handleAccountLink(link))
   const w = winRef
   if (w && !w.isDestroyed()) {
@@ -209,6 +232,7 @@ app.on('window-all-closed', () => {
 
 let quitFlushed = false
 app.on('before-quit', (e) => {
+  for (const s of allLive()) { s.pending.length = 0; s.abortAll() }
   flushAll()
   for (const s of allLive()) s.save()
   processes.killAll()

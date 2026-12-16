@@ -1,5 +1,6 @@
 import { homedir } from 'os'
 import { join } from 'path'
+import { isBrowserId } from '@shared/browsers'
 import {
   DEFAULT_COMMAND_TIMEOUT_SEC,
   DEFAULT_COMPACT_AT_PERCENT,
@@ -29,6 +30,8 @@ export const DEFAULT_SETTINGS = (): Settings => ({
   permissionAllowedTools: [],
   permissionDisallowedTools: [],
   autoArchiveDays: 0,
+  externalBrowser: '',
+  externalBrowserPrivate: false,
   persona: '',
   studioPrompt: '',
   agentPrompt: '',
@@ -52,47 +55,54 @@ function toolList(v: unknown): string[] {
 }
 
 export function normalizeSettings(s: Settings): Settings {
+  const src = (s && typeof s === 'object' ? s : {}) as Settings
   const d = DEFAULT_SETTINGS()
-  const text = (value: unknown, fallback: string): string => (typeof value === 'string' ? value.trim() : fallback)
+  const text = (value: unknown, fallback: string, max?: number): string => {
+    if (typeof value !== 'string') return fallback
+    const t = value.trim()
+    return max !== undefined && t.length > max ? t.slice(0, max) : t
+  }
   const ref = (value: unknown): ModelRef | null => {
     if (!value || typeof value !== 'object') return null
     const r = value as { providerId?: unknown; modelId?: unknown }
     return typeof r.providerId === 'string' && r.providerId.trim() && typeof r.modelId === 'string' && r.modelId.trim() ? { providerId: r.providerId, modelId: r.modelId } : null
   }
   return {
-    language: s.language === 'en' ? 'en' : 'ar',
-    workspaceRoot: text(s.workspaceRoot, d.workspaceRoot) || d.workspaceRoot,
-    maxSteps: Math.floor(bounded(s.maxSteps, d.maxSteps, 1, 100_000)),
-    commandTimeoutSec: Math.floor(bounded(s.commandTimeoutSec, d.commandTimeoutSec, 1, 86_400)),
-    maxOutputTokens: Math.floor(bounded(s.maxOutputTokens, d.maxOutputTokens, 256, 2_000_000)),
-    compactAtPercent: Math.floor(bounded(s.compactAtPercent, d.compactAtPercent, 10, 99)),
-    maxRunMs: Math.floor(bounded(s.maxRunMs, d.maxRunMs, 60_000, 86_400_000)),
-    maxTotalStepsAcrossResumes: Math.floor(bounded(s.maxTotalStepsAcrossResumes, d.maxTotalStepsAcrossResumes, 1, 1_000_000)),
-    defaultModel: ref(s.defaultModel),
-    fallbackModel: ref(s.fallbackModel),
-    permissionMode: (['plan', 'ask', 'edit', 'guarded', 'full'] as const).includes(s.permissionMode) ? s.permissionMode : 'ask',
-    autoApproveHighRisk: s.autoApproveHighRisk === true,
-    permissionAllowedTools: toolList(s.permissionAllowedTools),
-    permissionDisallowedTools: toolList(s.permissionDisallowedTools),
-    autoArchiveDays: Math.floor(bounded(s.autoArchiveDays, d.autoArchiveDays ?? 0, 0, 3650)),
-    persona: text(s.persona, ''),
-    studioPrompt: text(s.studioPrompt, ''),
-    agentPrompt: text(s.agentPrompt, '')
+    language: src.language === 'en' ? 'en' : 'ar',
+    workspaceRoot: text(src.workspaceRoot, d.workspaceRoot, 4096) || d.workspaceRoot,
+    maxSteps: Math.floor(bounded(src.maxSteps, d.maxSteps, 1, 100_000)),
+    commandTimeoutSec: Math.floor(bounded(src.commandTimeoutSec, d.commandTimeoutSec, 1, 86_400)),
+    maxOutputTokens: Math.floor(bounded(src.maxOutputTokens, d.maxOutputTokens, 256, 2_000_000)),
+    compactAtPercent: Math.floor(bounded(src.compactAtPercent, d.compactAtPercent, 10, 99)),
+    maxRunMs: Math.floor(bounded(src.maxRunMs, d.maxRunMs, 60_000, 86_400_000)),
+    maxTotalStepsAcrossResumes: Math.floor(bounded(src.maxTotalStepsAcrossResumes, d.maxTotalStepsAcrossResumes, 1, 1_000_000)),
+    defaultModel: ref(src.defaultModel),
+    fallbackModel: ref(src.fallbackModel),
+    permissionMode: (['plan', 'ask', 'edit', 'guarded', 'full'] as const).includes(src.permissionMode) ? src.permissionMode : 'ask',
+    autoApproveHighRisk: src.autoApproveHighRisk === true,
+    permissionAllowedTools: toolList(src.permissionAllowedTools),
+    permissionDisallowedTools: toolList(src.permissionDisallowedTools),
+    autoArchiveDays: Math.floor(bounded(src.autoArchiveDays, d.autoArchiveDays ?? 0, 0, 3650)),
+    externalBrowser: isBrowserId(src.externalBrowser) ? src.externalBrowser : '',
+    externalBrowserPrivate: src.externalBrowserPrivate === true,
+    persona: text(src.persona, '', 100_000),
+    studioPrompt: text(src.studioPrompt, '', 100_000),
+    agentPrompt: text(src.agentPrompt, '', 100_000)
   }
 }
 
 export const LIMITS = {
   toolOutputChars: 120000,
   uiOutputChars: 16000,
-  llmConnectMs: 75_000,
+  llmConnectMs: 40_000,
   llmIdleMs: 180_000,
-  llmTotalMs: 600_000,
+  llmTotalMs: 420_000,
   thinkingChars: 100_000,
   retryAttempts: 10
 }
 
-export const PRIMARY_ATTEMPTS = 10
-export const FALLBACK_ATTEMPTS = 5
+export const PRIMARY_ATTEMPTS = 8
+export const FALLBACK_ATTEMPTS = 3
 export const SUMMARIZER_ATTEMPTS = 4
 
 const IDLE_MS_FIRST_ATTEMPTS = 90_000

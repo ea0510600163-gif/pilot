@@ -1,5 +1,6 @@
 import { session } from 'electron'
 import { log } from '../logger'
+import { errMsg } from '../util/index'
 
 export const LOGIN_PARTITION = 'persist:nt-preview'
 export const LOGIN_KEEP_SEC = 31536000
@@ -44,26 +45,33 @@ interface Binding {
   timer: NodeJS.Timeout
 }
 const bound = new WeakMap<Electron.Session, Binding>()
+const chains = new Map<string, Promise<void>>()
 
-async function hardenOne(ses: Electron.Session, cookie: Electron.Cookie, removed: boolean): Promise<void> {
+function toHardenable(cookie: Electron.Cookie): HardenableCookie {
+  return {
+    name: cookie.name,
+    value: cookie.value ?? '',
+    domain: cookie.domain || '',
+    path: cookie.path || '/',
+    secure: cookie.secure,
+    httpOnly: cookie.httpOnly,
+    hostOnly: cookie.hostOnly,
+    sameSite: cookie.sameSite as HardenableCookie['sameSite'],
+    session: cookie.session,
+    expirationDate: cookie.expirationDate
+  }
+}
+
+async function hardenLatest(ses: Electron.Session, captured: HardenableCookie): Promise<void> {
   try {
-    if (removed || !cookie.domain || !cookie.name) return
-    const c: HardenableCookie = {
-      name: cookie.name,
-      value: cookie.value ?? '',
-      domain: cookie.domain,
-      path: cookie.path || '/',
-      secure: cookie.secure,
-      httpOnly: cookie.httpOnly,
-      hostOnly: cookie.hostOnly,
-      sameSite: cookie.sameSite as HardenableCookie['sameSite'],
-      session: cookie.session,
-      expirationDate: cookie.expirationDate
-    }
+    const probe = hardenedCookieDetails(captured)
+    const current = await ses.cookies.get({ url: probe.url, name: probe.name })
+    const target = current.find((x) => x.value === captured.value) ?? (current.length === 1 ? current[0] : undefined)
+    if (!target || !target.domain) return
+    const c = toHardenable(target)
+    if (!c.domain.replace(/^\./, '')) return
     if (!shouldHardenCookie(c, false)) return
     const d = hardenedCookieDetails(c)
-    const current = await ses.cookies.get({ url: d.url, name: d.name })
-    if (!current.some((x) => x.value === d.value)) return
     await ses.cookies.set({
       url: d.url,
       name: d.name,
@@ -75,7 +83,19 @@ async function hardenOne(ses: Electron.Session, cookie: Electron.Cookie, removed
       sameSite: d.sameSite as Electron.CookiesSetDetails['sameSite'],
       expirationDate: d.expirationDate
     })
-  } catch {}
+  } catch (e) {
+    log.warn(`تعذّر تثبيت كوكي الجلسة (${captured.domain} ${captured.name})`, errMsg(e))
+  }
+}
+
+function enqueueHarden(ses: Electron.Session, captured: HardenableCookie): void {
+  const key = `${captured.domain}|${captured.path}|${captured.name}`
+  const prev = chains.get(key) ?? Promise.resolve()
+  const next = prev.catch(() => {}).then(() => hardenLatest(ses, captured))
+  chains.set(key, next)
+  void next.finally(() => {
+    if (chains.get(key) === next) chains.delete(key)
+  })
 }
 
 export function hardenPreviewLogins(wc: Electron.WebContents): void {
@@ -90,11 +110,17 @@ export function hardenPreviewLogins(wc: Electron.WebContents): void {
       log.warn('تعذّر تنظيف UA للمعاينة', String(e))
     }
     const handler = (_e: unknown, c: Electron.Cookie, _cause: string, removed: boolean) => {
-      void hardenOne(ses, c, removed)
+      if (removed || !c.domain || !c.name || !c.domain.replace(/^\./, '')) return
+      const hc = toHardenable(c)
+      if (!shouldHardenCookie(hc, false)) return
+      enqueueHarden(ses, hc)
     }
     ses.cookies.on('changed', handler)
+    let flushing = false
     const timer = setInterval(() => {
-      void ses.cookies.flushStore().catch(() => {})
+      if (flushing) return
+      flushing = true
+      void ses.cookies.flushStore().catch(() => {}).then(() => { flushing = false })
     }, FLUSH_MS)
     timer.unref?.()
     bound.set(ses, { handler, timer })
@@ -116,8 +142,16 @@ export function releasePreviewLogins(): void {
   } catch {}
 }
 
+const FLUSH_TIMEOUT_MS = 5000
+
 export async function flushPreviewCookies(): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
   try {
-    await session.fromPartition(LOGIN_PARTITION).cookies.flushStore()
-  } catch {}
+    await Promise.race([
+      session.fromPartition(LOGIN_PARTITION).cookies.flushStore(),
+      new Promise<void>((res) => { timer = setTimeout(res, FLUSH_TIMEOUT_MS) })
+    ])
+  } catch {} finally {
+    if (timer) clearTimeout(timer)
+  }
 }

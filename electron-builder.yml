@@ -11,6 +11,11 @@ protocols:
   - name: Pilot account
     schemes:
       - nt-studio
+extraResources:
+  - from: node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe
+    to: ffmpeg/ffmpeg.exe
+  - from: node_modules/@ffprobe-installer/win32-x64/ffprobe.exe
+    to: ffmpeg/ffprobe.exe
 asarUnpack:
   - "**/node_modules/better-sqlite3/**"
 npmRebuild: false

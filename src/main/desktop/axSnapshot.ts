@@ -23,13 +23,14 @@ export const DELTA_NODE_RATIO = 0.4
 
 export function flattenElements(elements: AxNode[]): Array<{ element: AxNode; index: number }> {
   const out: Array<{ element: AxNode; index: number }> = []
-  const walk = (els: AxNode[]) => {
-    for (const el of els) {
-      out.push({ element: el, index: out.length })
-      if (el.children) walk(el.children)
-    }
+  const stack: AxNode[] = []
+  for (let i = elements.length - 1; i >= 0; i--) stack.push(elements[i])
+  while (stack.length > 0) {
+    const el = stack.pop() as AxNode
+    out.push({ element: el, index: out.length })
+    const children = el.children ?? []
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
   }
-  walk(elements)
   return out
 }
 
@@ -48,9 +49,6 @@ export function flattenAxTreeWithDepth(
     const children = el.children ?? []
     for (let i = children.length - 1; i >= 0; i--) stack.push({ el: children[i], depth: depth + 1 })
   }
-  const order = new Map<AxNode, number>()
-  out.forEach((el, i) => order.set(el, i))
-  void order
   return { elements: out, depths }
 }
 
@@ -136,19 +134,18 @@ export function diffAxSnapshots(oldSnap: AxSnapshotLike | null | undefined, newS
     const oldList = oldMap.get(sid) ?? []
     if (oldList.length === 0) {
       for (const { element, index } of newList) added.push({ index, role: element.role, title: element.title })
-    } else if (oldList.length === newList.length) {
-      for (let i = 0; i < newList.length; i++) {
+    } else {
+      const paired = Math.min(oldList.length, newList.length)
+      for (let i = 0; i < paired; i++) {
         const changes = materialFieldDiff(oldList[i].element, newList[i].element)
         if (Object.keys(changes).length > 0) {
           updated.push({ index: newList[i].index, role: newList[i].element.role, title: newList[i].element.title, changes })
         }
       }
-    } else if (newList.length > oldList.length) {
-      for (let i = oldList.length; i < newList.length; i++) {
+      for (let i = paired; i < newList.length; i++) {
         added.push({ index: newList[i].index, role: newList[i].element.role, title: newList[i].element.title })
       }
-    } else {
-      for (let i = newList.length; i < oldList.length; i++) {
+      for (let i = paired; i < oldList.length; i++) {
         removed.push({ role: oldList[i].element.role, title: oldList[i].element.title })
       }
     }
@@ -191,7 +188,7 @@ export function decideSnapshotMode(diff: AxDiff | null, opts: SnapshotModeOpts):
   if (!sameBounds(opts.previousWindowBounds ?? undefined, opts.newWindowBounds ?? undefined)) return 'full'
   const changed = diff.added_count + diff.removed_count + diff.updated_count
   if (changed === 0 && !diff.focus_changed) return 'no_change'
-  if (opts.totalElements > 0 && changed / opts.totalElements > DELTA_NODE_RATIO) return 'full'
+  if (changed > 0 && (opts.totalElements === 0 || changed / opts.totalElements > DELTA_NODE_RATIO)) return 'full'
   return 'delta'
 }
 
@@ -229,11 +226,14 @@ export class AxSnapshotCache {
       windows = new Map()
       this.cache.set(pid, windows)
     }
-    windows.set(snapshotWindowKey(snapshot.window ?? {}), { snapshot, stateId })
-  }
-
-  invalidate(pid: number): void {
-    this.cache.delete(pid)
+    const key = snapshotWindowKey(snapshot.window ?? {})
+    windows.delete(key)
+    windows.set(key, { snapshot, stateId })
+    while (windows.size > 8) {
+      const oldest = windows.keys().next().value
+      if (oldest === undefined) break
+      windows.delete(oldest)
+    }
   }
 
   clear(): void {
@@ -254,14 +254,39 @@ function isInteractiveLike(node: AxNode): boolean {
   return (node.actions?.length ?? 0) > 0 || node.editable === true || node.focused === true || node.hasMenu === true
 }
 
-function subtreeHasDescriptiveAttributes(node: AxNode): boolean {
-  if (hasNodeDescriptiveAttributes(node)) return true
-  return (node.children ?? []).some(subtreeHasDescriptiveAttributes)
+function subtreeHasDescriptiveAttributes(root: AxNode): boolean {
+  const stack: AxNode[] = [root]
+  while (stack.length > 0) {
+    const node = stack.pop() as AxNode
+    if (hasNodeDescriptiveAttributes(node)) return true
+    const children = node.children ?? []
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+  }
+  return false
 }
 
-function subtreeHasInteractive(node: AxNode): boolean {
-  if (isInteractiveLike(node)) return true
-  return (node.children ?? []).some(subtreeHasInteractive)
+function subtreeHasInteractive(root: AxNode): boolean {
+  const stack: AxNode[] = [root]
+  while (stack.length > 0) {
+    const node = stack.pop() as AxNode
+    if (isInteractiveLike(node)) return true
+    const children = node.children ?? []
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+  }
+  return false
+}
+
+function collectPreorder(roots: AxNode[]): AxNode[] {
+  const out: AxNode[] = []
+  const stack: AxNode[] = []
+  for (let i = roots.length - 1; i >= 0; i--) stack.push(roots[i])
+  while (stack.length > 0) {
+    const node = stack.pop() as AxNode
+    out.push(node)
+    const children = node.children ?? []
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+  }
+  return out
 }
 
 function isTextOnly(node: AxNode): boolean {
@@ -303,22 +328,24 @@ export function normalizeAxTree(roots: AxNode[]): AxNode[] {
   return tree
 }
 
-function pruneNonDescriptive(nodes: AxNode[]): AxNode[] {
-  const out: AxNode[] = []
-  for (const node of nodes) {
-    const children = node.children ? pruneNonDescriptive(node.children) : undefined
-    const interactive = isInteractiveLike(node)
+function pruneNonDescriptive(roots: AxNode[]): AxNode[] {
+  const order = collectPreorder(roots)
+  const kept = new Map<AxNode, AxNode>()
+  for (let i = order.length - 1; i >= 0; i--) {
+    const node = order[i]
+    const children = node.children
+      ? node.children.map((child) => kept.get(child)).filter((child): child is AxNode => child !== undefined)
+      : undefined
     const keep =
-      interactive ||
-      subtreeHasDescriptiveAttributes({ ...node, children }) ||
+      isInteractiveLike(node) ||
+      subtreeHasDescriptiveAttributes(children ? { ...node, children } : node) ||
       (children ?? []).some(subtreeHasInteractive)
-    if (!keep) continue
-    out.push(withChildren(node, children))
+    if (keep) kept.set(node, withChildren(node, children))
   }
-  return out
+  return roots.map((root) => kept.get(root)).filter((node): node is AxNode => node !== undefined)
 }
 
-function mergeTextOnlySiblings(nodes: AxNode[]): AxNode[] {
+function mergeRunList(nodes: AxNode[]): AxNode[] {
   const out: AxNode[] = []
   let run: AxNode[] = []
   const flushRun = () => {
@@ -331,7 +358,14 @@ function mergeTextOnlySiblings(nodes: AxNode[]): AxNode[] {
         .map((n) => (isTextOnly(n) ? n.title ?? n.value ?? '' : ''))
         .filter((part) => part.length > 0)
         .join(separator)
-      out.push({ ...run[0], title: mergedTitle, value: null })
+      const merged: AxNode = { ...run[0], title: mergedTitle, value: null }
+      for (const n of run) {
+        if (n.actions?.length && !merged.actions?.length) merged.actions = [...n.actions]
+        if (n.focused) merged.focused = true
+        if (n.editable) merged.editable = true
+        if (n.hasMenu) merged.hasMenu = true
+      }
+      out.push(merged)
     }
     run = []
   }
@@ -341,15 +375,34 @@ function mergeTextOnlySiblings(nodes: AxNode[]): AxNode[] {
       continue
     }
     flushRun()
-    out.push(withChildren(node, node.children?.length ? mergeTextOnlySiblings(node.children) : undefined))
+    out.push(node)
   }
   flushRun()
   return out
 }
 
-function flattenRedundantHierarchy(nodes: AxNode[]): AxNode[] {
-  const out: AxNode[] = []
-  for (const node of nodes) {
+function mergeTextOnlySiblings(roots: AxNode[]): AxNode[] {
+  const order = collectPreorder(roots)
+  const merged = new Map<AxNode, AxNode>()
+  for (let i = order.length - 1; i >= 0; i--) {
+    const node = order[i]
+    if (isTextOnly(node) || isAbsorbableInteractiveShred(node)) {
+      merged.set(node, node)
+      continue
+    }
+    const children = node.children?.length
+      ? mergeRunList(node.children.map((child) => merged.get(child) as AxNode))
+      : undefined
+    merged.set(node, withChildren(node, children))
+  }
+  return mergeRunList(roots.map((root) => merged.get(root) as AxNode))
+}
+
+function flattenRedundantHierarchy(roots: AxNode[]): AxNode[] {
+  const order = collectPreorder(roots)
+  const flattened = new Map<AxNode, AxNode>()
+  for (let i = order.length - 1; i >= 0; i--) {
+    const node = order[i]
     let current = node
     for (
       let guard = 0;
@@ -358,9 +411,12 @@ function flattenRedundantHierarchy(nodes: AxNode[]): AxNode[] {
     ) {
       current = current.children?.[0] as AxNode
     }
-    out.push(withChildren(current, current.children?.length ? flattenRedundantHierarchy(current.children) : undefined))
+    const children = current.children?.length
+      ? current.children.map((child) => flattened.get(child) as AxNode)
+      : undefined
+    flattened.set(node, withChildren(current, children))
   }
-  return out
+  return roots.map((root) => flattened.get(root) as AxNode)
 }
 
 export interface DeliveryAttempt {
@@ -392,9 +448,14 @@ export function finalizeDelivery(delivery: DeliveryReceipt | null): DeliveryRece
   )
   const last = sentAttempts[sentAttempts.length - 1]
   if (last) delivery.path = last.path
-  const foregroundAttempt = delivery.attempts.find(
-    (a) => a.path === 'foreground_send_input' && (a.dispatch_status === 'sent' || a.dispatch_status === 'possibly_sent')
-  )
+  let foregroundAttempt: DeliveryAttempt | undefined
+  for (let i = delivery.attempts.length - 1; i >= 0; i--) {
+    const a = delivery.attempts[i]
+    if (a.path === 'foreground_send_input' && (a.dispatch_status === 'sent' || a.dispatch_status === 'possibly_sent')) {
+      foregroundAttempt = a
+      break
+    }
+  }
   if (!foregroundAttempt) {
     delivery.escalated = false
     return delivery
@@ -413,7 +474,7 @@ export function classifyInsertionReadback(
   requested: string
 ): { verify: string; effect: string } {
   if (before === null || after === null) return { verify: 'unreadable', effect: 'unverifiable' }
-  if (before !== after && after.includes(requested)) return { verify: 'changed_contains', effect: 'unverifiable' }
+  if (before !== after && requested.length > 0 && after.includes(requested)) return { verify: 'changed_contains', effect: 'unverifiable' }
   return { verify: 'unchanged', effect: 'unverifiable' }
 }
 
@@ -454,6 +515,7 @@ export const CONTROL_TYPE_TO_KIND: Readonly<Record<string, string>> = Object.fre
   RadioButton: 'radio',
   Hyperlink: 'link',
   Slider: 'slider',
+  Spinner: 'stepper',
   ProgressBar: 'slider',
   Text: 'text',
   StatusBar: 'text',
@@ -470,16 +532,4 @@ export const CONTROL_TYPE_TO_KIND: Readonly<Record<string, string>> = Object.fre
 
 export function uiaControlTypeToKind(controlType: string): string {
   return CONTROL_TYPE_TO_KIND[controlType] ?? ''
-}
-
-export const TEXT_ENTRY_KINDS: ReadonlySet<string> = new Set(['textfield', 'textarea', 'securefield', 'combobox'])
-
-export const VALUE_SET_KINDS: ReadonlySet<string> = new Set([...TEXT_ENTRY_KINDS, 'slider', 'stepper'])
-
-export function isTextEntryKind(kind: string): boolean {
-  return TEXT_ENTRY_KINDS.has(kind)
-}
-
-export function isValueSetKind(kind: string): boolean {
-  return VALUE_SET_KINDS.has(kind)
 }

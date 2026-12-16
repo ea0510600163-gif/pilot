@@ -1,8 +1,10 @@
 import {
+  AlertTriangle,
   AppWindow,
   ArrowUp,
   Check,
   ChevronLeft,
+  Clapperboard,
   Code2,
   FilePlus2,
   FileText,
@@ -17,10 +19,13 @@ import {
   Plug,
   Plus,
   Search,
+  Settings2,
   Sparkles,
   Square,
   Target,
+  TerminalSquare,
   Upload,
+  WandSparkles,
   X
 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -37,48 +42,69 @@ import { skillLabel, skillDesc } from '@/lib/skillDisplay'
 import { skillInitial, skillTone } from '@/lib/skillTone'
 import { PlatformIcon, platformAccent } from '@/lib/platforms'
 import { L, useLang } from '@/lib/i18n'
+import type { WorkspaceLayout } from '@/components/WorkspaceRail'
 import gameCardImg from '@/assets/start-cards/game-3d.jpg'
 import interactiveSiteCardImg from '@/assets/start-cards/interactive-site.jpg'
 import appCardImg from '@/assets/start-cards/app.jpg'
+import videoMontageCardImg from '@/assets/start-cards/video-montage.jpg'
 
 const isAllowedImage = (mediaType: string): boolean =>
   (ALLOWED_IMAGE_TYPES as readonly string[]).includes(mediaType)
 
 const MAX_IMAGE_MB = MAX_IMAGE_BYTES / (1024 * 1024)
 
+interface SlashCommand {
+  id: string
+  label: string
+  hint: string
+  run: () => void
+}
+
 interface Suggestion {
   icon: typeof Gamepad2
   image?: string
+  skillId?: string
   labelAr: string
   labelEn: string
-  promptAr: string
-  promptEn: string
+  promptAr?: string
+  promptEn?: string
+}
+
+const SKILL_ENV: Record<string, string[]> = {
+  'game-3d-pro': ['Three.js', 'Vite + TypeScript', 'glTF + KTX2', 'Blender Pipeline'],
+  'interactive-website': ['Design Tokens', 'WCAG 2.2 AA', 'Core Web Vitals', 'Lighthouse CI'],
+  'app-builder': ['Flutter / RN / Capacitor', 'fastlane CI', 'Store Signing', 'Emulators & Devices'],
+  'video-montage-pro': ['Canvas Engine', 'FFmpeg', 'Code Draw', 'Generated Music']
 }
 
 const SUGGESTIONS: Suggestion[] = [
   {
     icon: Gamepad2,
     image: gameCardImg,
+    skillId: 'game-3d-pro',
     labelAr: 'لعبة 3D',
-    labelEn: '3D Game',
-    promptAr: 'اصنع لي لعبة سيارات عالم مفتوح ثلاثية الأبعاد تعمل في المتصفح، مع تحكم كامل ومتعة حقيقية.',
-    promptEn: 'Build me a 3D open-world car game that runs in the browser, with full controls and real fun.'
+    labelEn: '3D Game'
   },
   {
     icon: Globe,
     image: interactiveSiteCardImg,
+    skillId: 'interactive-website',
     labelAr: 'موقع تفاعلي',
-    labelEn: 'Interactive site',
-    promptAr: 'ابنِ لي موقعًا تفاعليًا ثلاثي الأبعاد بمستوى بصري فاخر.',
-    promptEn: 'Build me an interactive 3D website with a premium visual level.'
+    labelEn: 'Interactive site'
   },
   {
     icon: AppWindow,
     image: appCardImg,
+    skillId: 'app-builder',
     labelAr: 'تطبيق',
-    labelEn: 'App',
-    promptAr: 'اصنع لي تطبيقًا احترافيًا كاملًا لـ',
-    promptEn: 'Build me a complete professional app for'
+    labelEn: 'App'
+  },
+  {
+    icon: Clapperboard,
+    image: videoMontageCardImg,
+    skillId: 'video-montage-pro',
+    labelAr: 'مونتاج فيديو',
+    labelEn: 'Video Montage'
   },
   {
     icon: Code2,
@@ -96,7 +122,7 @@ const SUGGESTIONS: Suggestion[] = [
   }
 ]
 
-export default function StartComposer({ sessionId }: { sessionId: string | null }) {
+export default function StartComposer({ sessionId, onLayout }: { sessionId: string | null; onLayout?: (l: WorkspaceLayout) => void }) {
   const { lang } = useLang()
   const send = useStore((s) => s.send)
   const notify = useStore((s) => s.notify)
@@ -106,11 +132,20 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
   const activeSkill = useStore((s) => s.activeSkill)
   const setActiveSkill = useStore((s) => s.setActiveSkill)
   const importSkills = useStore((s) => s.importSkills)
+  const openSettingsTab = useStore((s) => s.openSettingsTab)
   const integrations = useStore((s) => s.integrations)
   const sessionConnectors = useStore((s) => s.sessionConnectors)
   const setSessionConnectors = useStore((s) => s.setSessionConnectors)
+  const providers = useStore((s) => s.providers)
+  const defaultModel = useStore((s) => s.settings?.defaultModel ?? null)
   const connected = integrations.filter((x) => x.status === 'connected')
   const enabledCount = connected.filter((c) => isConnectorEnabled(sessionConnectors, c.id)).length
+
+  const vision = useMemo(() => {
+    if (!defaultModel) return true
+    const m = providers.find((p) => p.id === defaultModel.providerId)?.models.find((x) => x.id === defaultModel.modelId)
+    return m ? m.vision : true
+  }, [providers, defaultModel])
 
   const [text, setText] = useState('')
   const [images, setImages] = useState<ComposerImage[]>([])
@@ -121,6 +156,8 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
   const [skillQuery, setSkillQuery] = useState('')
   const [importing, setImporting] = useState(false)
   const [reading, setReading] = useState(0)
+  const [slash, setSlash] = useState<string | null>(null)
+  const [slashActive, setSlashActive] = useState(0)
 
   const readingRef = useRef(0)
   const submitting = useRef(false)
@@ -166,6 +203,33 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
     )
   }, [skillQuery, skills])
 
+  const slashCommands = useMemo<SlashCommand[]>(() => {
+    const all: SlashCommand[] = [
+      { id: 'skills', label: L(lang, 'إدارة المهارات', 'Manage skills'), hint: L(lang, 'مكتبة المهارات وإنشاء مهارة جديدة', 'Skill library and creating a new skill'), run: () => openSettingsTab('skills') },
+      { id: 'prompt', label: L(lang, 'تخصيص برومنت الوكلاء', 'Customize agent prompts'), hint: L(lang, 'برومنت الوكيل الباني والمتحكّم بالكمبيوتر', 'Builder and computer-control agent prompts'), run: () => openSettingsTab('prompts') },
+      { id: 'settings', label: L(lang, 'الإعدادات', 'Settings'), hint: L(lang, 'المزوّدون والنماذج والحدود', 'Providers, models, and limits'), run: () => openSettingsTab('providers') },
+      { id: 'projects', label: L(lang, 'المشاريع', 'Projects'), hint: L(lang, 'فتح درج المشاريع', 'Open the projects drawer'), run: () => useStore.getState().setOverlay('projects') },
+      { id: 'new', label: L(lang, 'محادثة جديدة', 'New chat'), hint: L(lang, 'بدء شات فارغ', 'Start an empty chat'), run: () => void useStore.getState().newSession() },
+      { id: 'preview', label: L(lang, 'المعاينة', 'Preview'), hint: L(lang, 'فتح لوحة المعاينة الحيّة', 'Open the live preview panel'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('preview') } },
+      { id: 'code', label: L(lang, 'الكود', 'Code'), hint: L(lang, 'فتح شجرة الملفات', 'Open the file tree'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('code') } },
+      { id: 'terminal', label: L(lang, 'الطرفية', 'Terminal'), hint: L(lang, 'فتح طرفية العمليات', 'Open the process terminal'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('terminal') } },
+      { id: 'log', label: L(lang, 'سجل الوكيل', 'Agent log'), hint: L(lang, 'فتح سجل الأدوات والتنبيهات', 'Open the tools and alerts log'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('log') } },
+      { id: 'workbench', label: L(lang, 'بيئة العمل', 'Workbench'), hint: L(lang, 'خط الإنتاج والمونتاج والتدقيق', 'Pipeline, montage, and audits'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('workbench') } }
+    ]
+    const q = (slash ?? '').trim().toLowerCase()
+    if (!q) return all
+    return all.filter((c) => c.id.startsWith(q) || c.label.toLowerCase().includes(q))
+  }, [slash, openSettingsTab, lang, onLayout])
+
+  const slashSkills = useMemo(() => {
+    const q = (slash ?? '').trim().toLowerCase()
+    if (!q) return skills
+    return skills.filter((s) => s.id.toLowerCase().includes(q) || s.label.toLowerCase().includes(q))
+  }, [slash, skills])
+
+  const slashOpen = slash !== null
+  const slashIndex = Math.max(0, Math.min(slashActive, slashCommands.length + slashSkills.length - 1))
+
   const closeMenu = () => {
     setMenuOpen(false)
     setMenuView('main')
@@ -188,6 +252,21 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
     }
   }
 
+  const applySlashCommand = (c: SlashCommand) => {
+    updateText('')
+    setSlash(null)
+    c.run()
+    ta.current?.focus()
+  }
+
+  const applySlashSkill = (s: SkillInfo) => {
+    setActiveSkill(s)
+    updateText('')
+    setSlash(null)
+    notify(L(lang, `فُعّلت مهارة «${skillLabel(s, lang)}»`, `Skill “${skillLabel(s, lang)}” activated`), 'info')
+    ta.current?.focus()
+  }
+
   useEffect(() => {
     dictation.cancel()
     if (sessionId) {
@@ -203,6 +282,7 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
     setPickedFiles([])
     setPickedFolder(null)
     setMenuOpen(false)
+    setSlash(null)
   }, [sessionId, draftKey])
 
   useEffect(() => {
@@ -249,7 +329,11 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
         const image = await readImageFile(file)
         if (image) next.push(image)
       }
-      if (next.length && pickedSession === sessionRef.current) setImages((cur) => [...cur, ...next].slice(0, 6))
+      if (next.length && pickedSession === sessionRef.current) {
+        const room = Math.max(0, 6 - images.length)
+        if (next.length > room) notify(L(lang, `الحد الأقصى 6 صور — أُرفق ${room} وتُجاهل الباقي`, `Maximum 6 images — attached ${room} and skipped the rest`), 'warn')
+        setImages((cur) => [...cur, ...next].slice(0, 6))
+      }
     } finally {
       readingRef.current -= 1
       setReading(readingRef.current)
@@ -275,9 +359,15 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
         }
       }
       const checked = validateImages(newImages)
-      if (checked.error) notify(checked.error, 'warn')
-      else if (newImages.length) setImages((cur) => [...cur, ...newImages].slice(0, 6))
+      if (checked.error) notify(checked.message?.[lang] ?? checked.error, 'warn')
+      else if (newImages.length) {
+        const room = Math.max(0, 6 - images.length)
+        if (newImages.length > room) notify(L(lang, `الحد الأقصى 6 صور — أُرفق ${room} وتُجاهل الباقي`, `Maximum 6 images — attached ${room} and skipped the rest`), 'warn')
+        setImages((cur) => [...cur, ...newImages].slice(0, 6))
+      }
       if (newFiles.length) {
+        const added = newFiles.filter((file) => !pickedFiles.some((p) => p.path === file.path)).length
+        if (pickedFiles.length + added > 10) notify(L(lang, 'الحد الأقصى 10 ملفات — تُجاهل الزيادة', 'Maximum 10 files — extras were skipped'), 'warn')
         setPickedFiles((cur) => {
           const map = new Map(cur.map((f) => [f.path, f]))
           for (const file of newFiles) map.set(file.path, file)
@@ -366,15 +456,41 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
   }
 
   const applySuggestion = (suggestion: Suggestion) => {
-    const prompt = lang === 'ar' ? suggestion.promptAr : suggestion.promptEn
+    const prompt = (lang === 'ar' ? suggestion.promptAr : suggestion.promptEn) ?? ''
     const current = text.trim()
-    updateText(current ? `${text.replace(/\s+$/, '')} ${prompt}` : prompt)
+    if (!suggestion.skillId) {
+      updateText(current ? `${text.replace(/\s+$/, '')} ${prompt}` : prompt)
+    }
+    if (suggestion.skillId) {
+      onLayout?.('split')
+      useStore.getState().setTab('workbench')
+      const activate = (list: SkillInfo[]): boolean => {
+        const found = list.find((s) => s.id === suggestion.skillId)
+        if (found) setActiveSkill(found)
+        return !!found
+      }
+      if (!activate(skills)) {
+        void useStore
+          .getState()
+          .refreshSkills()
+          .then(() => {
+            if (!activate(useStore.getState().skills)) notify(L(lang, 'لم تُفعّل المهارة المطلوبة — أعد المحاولة من قائمة المهارات', 'The requested skill was not activated — try again from the skills menu'), 'warn')
+          })
+          .catch(() => notify(L(lang, 'تعذّر تحميل المهارات لتفعيل المطلوبة', 'Could not load skills to activate the requested one'), 'error'))
+      }
+    }
     ta.current?.focus()
   }
 
   return (
-    <div className="composer-shell start-composer-shell">
+    <div className="composer-shell start-composer-shell" data-skill={activeSkill?.id ?? ''}>
       <div className="start-composer-box">
+        {images.length > 0 && !vision && (
+          <div role="status" className="mb-2 flex items-start gap-1.5 r-2 border border-brass/45 bg-brass/10 px-[var(--sp-2)] py-[var(--sp-1)] t-xs text-brass-hi">
+            <AlertTriangle size={13} className="mt-px shrink-0" />
+            <span>{L(lang, 'النموذج الحالي لا يرى الصور؛ سيُختار نموذج رؤية تلقائياً إن وُجد، وإلا فقد تُتجاهل الصور.', 'The current model cannot see images; a vision model is selected automatically when available, otherwise images may be ignored.')}</span>
+          </div>
+        )}
         {(activeSkill || pickedFolder || pickedFiles.length > 0 || images.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
             {activeSkill && (
@@ -438,6 +554,68 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
           </div>
         )}
 
+        {slashOpen && (
+          <div className="slash-menu rise" role="listbox" aria-label={L(lang, 'أوامر ومهارات سريعة', 'Quick commands and skills')}>
+            {slashCommands.length > 0 && (
+              <>
+                <p className="px-2 pb-1 pt-0.5 t-2xs text-faint">{L(lang, 'أوامر', 'Commands')}</p>
+                {slashCommands.map((c, i) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    role="option"
+                    aria-selected={i === slashIndex}
+                    data-active={i === slashIndex}
+                    className="slash-item"
+                    onMouseEnter={() => setSlashActive(i)}
+                    onClick={() => applySlashCommand(c)}
+                  >
+                    <span className="slash-icon"><TerminalSquare size={13} /></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-semibold text-ink">{c.label}</span>
+                      <span className="block truncate t-2xs text-mute">{c.hint}</span>
+                    </span>
+                    <span className="mono shrink-0 t-2xs text-faint">/{c.id}</span>
+                  </button>
+                ))}
+              </>
+            )}
+            {slashSkills.length > 0 && (
+              <>
+                <p className="px-2 pb-1 pt-1.5 t-2xs text-faint">{L(lang, 'مهارات', 'Skills')}</p>
+                {slashSkills.map((s, i) => {
+                  const idx = slashCommands.length + i
+                  const isCreator = s.id === 'skill-creator'
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === slashIndex}
+                      data-active={idx === slashIndex}
+                      className="slash-item"
+                      onMouseEnter={() => setSlashActive(idx)}
+                      onClick={() => applySlashSkill(s)}
+                    >
+                      <span className="slash-icon" style={isCreator ? { color: 'var(--color-brass-hi)' } : undefined}>
+                        {isCreator ? <WandSparkles size={13} /> : <Sparkles size={12} />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-semibold text-ink">{skillLabel(s, lang)}</span>
+                        <span className="block truncate t-2xs text-mute">{skillDesc(s, lang)}</span>
+                      </span>
+                      {isCreator && <span className="badge !h-4 !px-1.5 !text-[9px]" data-tone="jade">{L(lang, 'افتراضية', 'Default')}</span>}
+                    </button>
+                  )
+                })}
+              </>
+            )}
+            {slashCommands.length === 0 && slashSkills.length === 0 && (
+              <p className="px-2 py-3 text-center t-xs text-mute">{L(lang, 'لا نتيجة مطابقة', 'No matching results')}</p>
+            )}
+          </div>
+        )}
+
         <textarea
           ref={ta}
           rows={2}
@@ -445,15 +623,42 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
           value={text}
           aria-label={L(lang, 'اكتب طلبك للوكيل', 'Type your request to the agent')}
           disabled={noModel}
-          onChange={(e) => updateText(e.target.value)}
+          onChange={(e) => {
+            const v = e.target.value
+            updateText(v)
+            if (v.startsWith('/') && !v.slice(1).includes(' ')) {
+              setSlash(v.slice(1))
+              setSlashActive(0)
+            } else setSlash(null)
+          }}
           onPaste={(e) => {
-            const file = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))?.getAsFile()
-            if (file) {
+            const files = Array.from(e.clipboardData?.items ?? []).filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter((f): f is File => !!f)
+            if (files.length) {
               e.preventDefault()
-              void pickImageFiles([file])
+              void pickImageFiles(files)
             }
           }}
           onKeyDown={(e) => {
+            if (slashOpen) {
+              const total = slashCommands.length + slashSkills.length
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setSlashActive((a) => (total ? (a + 1) % total : 0))
+                return
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSlashActive((a) => (total ? (a - 1 + total) % total : 0))
+                return
+              }
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                const command = slashCommands[slashIndex]
+                const skill = slashSkills[slashIndex - slashCommands.length]
+                if (command) { e.preventDefault(); applySlashCommand(command); return }
+                if (skill) { e.preventDefault(); applySlashSkill(skill); return }
+              }
+              if (e.key === 'Escape') { e.preventDefault(); setSlash(null); return }
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               void submit()
@@ -462,9 +667,13 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
           placeholder={
             noModel
               ? L(lang, 'اختر نموذجاً من الأسفل أولاً', 'Pick a model below first')
-              : mode === 'agent'
-                ? L(lang, 'اطلب من الإيجنت فتح أي برنامج أو تنفيذ مهمة على جهازك…', 'Ask the agent to open any app or perform a task on your device…')
-                : L(lang, 'اكتب رسالتك هنا…', 'Type your message here…')
+              : activeSkill?.id === 'skill-creator'
+                ? L(lang, 'صف المهارة الاحترافية التي تريد من الوكيل صناعتها وحفظها في التطبيق…', 'Describe the professional skill you want the agent to craft and save in the app…')
+                : activeSkill
+                  ? L(lang, `اكتب طلبك لتنفيذه بمهارة «${skillLabel(activeSkill, lang)}»…`, `Write your request to run with skill “${skillLabel(activeSkill, lang)}”…`)
+                  : mode === 'agent'
+                    ? L(lang, 'اطلب من الإيجنت فتح أي برنامج أو تنفيذ مهمة على جهازك…', 'Ask the agent to open any app or perform a task on your device…')
+                    : L(lang, 'اكتب رسالتك هنا…', 'Type your message here…')
           }
           className={`block max-h-[200px] w-full resize-none bg-transparent outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:bg-bg/40 disabled:opacity-45 ${text ? '' : lang === 'ar' ? 'text-right' : 'text-left'}`}
         />
@@ -639,6 +848,17 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
                       </span>
                       <span className="min-w-0 flex-1">{L(lang, 'إضافة مهارة من جهازك', 'Add skill from local')}</span>
                     </button>
+                    <button
+                      type="button"
+                      className="composer-menu-item"
+                      onClick={() => {
+                        closeMenu()
+                        openSettingsTab('skills')
+                      }}
+                    >
+                      <span className="composer-menu-icon"><Settings2 size={12} /></span>
+                      <span className="min-w-0 flex-1">{L(lang, 'إدارة المهارات', 'Manage skills')}</span>
+                    </button>
                   </div>
                 ) : (
                   <div className="space-y-1">
@@ -674,6 +894,20 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
                         <p className="int-pick-empty">{L(lang, 'لا يوجد موصل متصل بعد.', 'No connector is connected yet.')}</p>
                       )}
                     </div>
+
+                    <div className="composer-menu-sep" />
+
+                    <button
+                      type="button"
+                      className="composer-menu-item"
+                      onClick={() => {
+                        closeMenu()
+                        useStore.getState().setOverlay('integrations')
+                      }}
+                    >
+                      <span className="composer-menu-icon"><Settings2 size={12} /></span>
+                      <span className="min-w-0 flex-1">{L(lang, 'إدارة الموصلات', 'Manage connectors')}</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -724,6 +958,20 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
         </div>
       </div>
 
+      {activeSkill && SKILL_ENV[activeSkill.id] && (
+        <div className="start-env-row" role="status">
+          <span className="start-env-label">
+            <Sparkles size={12} className="shrink-0" />
+            {L(lang, 'بيئة العمل جاهزة', 'Work environment ready')}
+          </span>
+          {SKILL_ENV[activeSkill.id].map((item) => (
+            <span key={item} className="start-env-chip mono" dir="ltr">
+              {item}
+            </span>
+          ))}
+        </div>
+      )}
+
       {mode === 'studio' && (
         <div className="composer-dock">
           <ProjectPicker />
@@ -743,7 +991,7 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
       </div>
 
       <div className="start-cards" aria-label={L(lang, 'ابدأ بمثال', 'Start with an example')}>
-        {SUGGESTIONS.slice(0, 3).map((suggestion, index) => {
+        {SUGGESTIONS.slice(0, 4).map((suggestion, index) => {
           const Icon = suggestion.icon
           return (
             <button
@@ -751,6 +999,7 @@ export default function StartComposer({ sessionId }: { sessionId: string | null 
               type="button"
               className="start-card"
               data-tone={index}
+              data-active={activeSkill?.id === suggestion.skillId ? true : undefined}
               onClick={() => applySuggestion(suggestion)}
             >
               {suggestion.image && (
