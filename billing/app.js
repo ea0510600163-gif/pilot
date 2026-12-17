@@ -1,12 +1,12 @@
-import { SUPABASE_URL, PUBLISHABLE_KEY, createCheckoutTicket } from './config.js?v=4'
+import { SUPABASE_URL, PUBLISHABLE_KEY, createCheckoutTicket } from './config.js?v=109'
 import { clearSessionIfUnchanged, readBrowserSession, restoreSession, sessionFromToken, storeBrowserSession } from './auth-flow.js?v=1'
 import './effects.js?v=2'
 
 import { languageUrl, siteLanguage } from './site-language.js?v=5'
+import { fetchPlans, planDescriptions } from './catalog.js?v=1'
 
 const copy = {
   title: ['باقات Pilot', 'Pilot plans'],
-  madar: ['Pilot', 'Pilot'],
   nav: ['التنقل الرئيسي', 'Main navigation'],
   navHome: ['الرئيسية', 'Home'],
   navAccount: ['تسجيل الدخول', 'Sign in'],
@@ -14,14 +14,10 @@ const copy = {
   navPlans: ['الباقات', 'Plans'],
   navHelp: ['الأسئلة الشائعة', 'FAQ'],
   navDownload: ['التحميل', 'Download'],
-  headline: ['رصيد Pilot… بقدر ما تبني', 'Pilot credits — sized to what you build'],
-  intro: ['كل باقة تشمل Pilot Lite وPilot وPilot Pro وإضافة مزوّدك الخاص. اختر رصيدك الشهري.', 'All plans include Pilot Lite, Pilot and Pilot Pro plus support for your own provider. Choose your monthly credits.'],
-  compare: ['قارن الباقات', 'Compare plans'],
-  wallet: ['رصيد باقة Plus', 'Plus credit allotment'],
+  headline: ['باقات بسيطة. تدفع على قد استخدامك.', 'Simple plans. Pay for what you use.'],
+  intro: ['كل باقة تشمل Pilot Lite و Pilot و Pilot Pro، مع مفاتيح مزوّديك الخاصة.', 'Every plan includes Pilot Lite, Pilot and Pilot Pro, plus your own API keys.'],
   creditUnit: ['كريدت', 'credits'],
-  walletNote: ['يُضاف مع كل دفعة شهرية مؤكدة', 'Added with each confirmed monthly payment'],
-  plansTitle: ['اختر رصيدك الشهري', 'Choose your monthly credits'],
-  plansIntro: ['أسعار بالدولار الأمريكي، وإجمالي نهائي واضح في صفحة Gumroad قبل أي تأكيد.', 'Prices in USD, with the final total shown clearly in Gumroad before you confirm anything.'],
+  plansTitle: ['الباقات', 'Plans'],
   loading: ['جارٍ تحميل الباقات…', 'Loading plans…'],
   unavailable: ['تعذّر تحميل الباقات الآن. يمكنك إعادة المحاولة.', 'We could not load the plans. Please try again.'],
   prelaunch: ['سنفتح الشراء فور اكتمال تجهيز الخدمة — الباقات ظاهرة للمعاينة الآن.', 'Purchases open as soon as the service is ready — plans are previewable now.'],
@@ -68,11 +64,6 @@ const copy = {
   bridgeFailed: ['انتهت صلاحية رابط الدخول من التطبيق. سجّل الدخول من جديد للمتابعة.', 'This app link expired. Sign in again to continue.'],
 }
 
-const descriptions = {
-  starter: ['للمهام الخفيفة والتجربة المنتظمة.', 'For light tasks and regular trying out.'],
-  plus: ['للعمل اليومي على مشروع أو اثنين.', 'For everyday work on a project or two.'],
-  pro: ['للمشاريع الكبيرة والجلسات الطويلة.', 'For big projects and long sessions.']
-}
 
 const hash = new URLSearchParams(location.hash.slice(1))
 const selectedPlan = hash.get('plan')
@@ -147,15 +138,12 @@ function makeCard(plan, baseline) {
   action.type = 'button'
   action.disabled = !plan.checkout_available || checkoutBusy
   action.addEventListener('click', () => openReview(plan))
-  card.append(header, cost, element('p', 'plan-desc', descriptions[plan.id] ? choose(descriptions[plan.id]) : plan.name), credits, action)
+  card.append(header, cost, element('p', 'plan-desc', planDescriptions[plan.id] ? choose(planDescriptions[plan.id]) : plan.name), credits, action)
   return card
 }
 
 function render() {
   const baseline = plans.find((plan) => plan.id === 'starter')
-  const plus = plans.find((plan) => plan.id === 'plus')
-  document.getElementById('preview-wallet').hidden = !plus
-  document.getElementById('preview-credits').textContent = plus ? localNumber(plus.credits) : ''
   const yearlyReady = plans.some((plan) => plan.yearly_price_usd_cents)
   periodSwitch.hidden = !yearlyReady
   if (!yearlyReady) period = 'month'
@@ -213,19 +201,7 @@ async function loadCatalog() {
   catalog.setAttribute('aria-busy', 'true')
   announce('loading')
   try {
-    const response = await fetch(SUPABASE_URL + '/rest/v1/rpc/get_billing_catalog', {
-      method: 'POST',
-      headers: { apikey: PUBLISHABLE_KEY, 'content-type': 'application/json' },
-      body: '{}',
-      signal: AbortSignal.timeout(8000)
-    })
-    if (!response.ok) throw new Error('catalog')
-    const data = await response.json()
-    if (!Array.isArray(data)) throw new Error('catalog')
-    plans = data.filter((plan) => plan && plan.interval === 'month' && typeof plan.id === 'string' &&
-      typeof plan.name === 'string' && Number.isSafeInteger(plan.price_usd_cents) && plan.price_usd_cents > 0 &&
-      Number.isSafeInteger(plan.credits) && plan.credits > 0)
-    if (!plans.length) throw new Error('catalog')
+    plans = await fetchPlans()
     statusKey = plans.some((plan) => plan.checkout_available) ? '' : 'prelaunch'
   } catch {
     plans = []

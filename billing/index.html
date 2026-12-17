@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://odtsddwvillhlzrvsvqt.supabase.co; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://odtsddwvillhlzrvsvqt.supabase.co https://cloudflareinsights.com; img-src 'self' data:; script-src 'self' https://static.cloudflareinsights.com; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="theme-color" content="#1d1d1d">
     <title>Pilot — AI agent for the Windows desktop</title>
     <meta name="description" content="Pilot is an AI agent for the Windows desktop, in English and Arabic: build sites and apps, edit files, run commands and tests, and control apps from one workspace. Free download.">
@@ -27,7 +27,7 @@
     <link rel="alternate" hreflang="en" href="https://ea0510600163-gif.github.io/pilot-billing/">
     <link rel="alternate" hreflang="ar" href="https://ea0510600163-gif.github.io/pilot-billing/?lang=ar">
     <link rel="alternate" hreflang="x-default" href="https://ea0510600163-gif.github.io/pilot-billing/">
-    <link rel="stylesheet" href="./styles.css?v=108">
+    <link rel="stylesheet" href="./styles.css?v=110">
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -85,142 +85,162 @@
   </head>
   <body>
     <header class="bar wrap">
-      <a href="./" class="brand" aria-label="Pilot" data-local-link><img class="mark" src="./assets/icon.png?v=108" width="32" height="32" alt="">Pilot</a>
+      <a href="./" class="brand" aria-label="Pilot" data-local-link><img class="mark" src="./assets/icon.png?v=108" width="28" height="28" alt="">Pilot</a>
       <nav aria-label="Main navigation" data-label="nav">
         <a href="#features" data-text="features">Features</a>
         <a href="./plans.html" data-text="plans" data-local-link>Plans</a>
-        <a href="./download.html" data-text="downloadPage" data-local-link>Download</a>
+        <a href="#downloads" data-text="downloadPage">Download</a>
         <a href="#faq" data-text="faqNav">FAQ</a>
       </nav>
-      <a href="./sign-in.html" class="button secondary nav-account" data-text="signIn" data-local-link>Sign in</a>
-      <button class="language" id="language" type="button" lang="en" aria-label="English">EN</button>
+      <a href="./sign-in.html" class="button nav-account" data-text="signIn" data-local-link>Sign in</a>
+      <button class="language" id="language" type="button" lang="ar" aria-label="العربية">عربي</button>
     </header>
-    <main class="wrap">
-      <section class="hero home-hero">
-        <div class="hero-copy">
-          <p class="model" data-text="platform">An AI workspace for your Windows desktop</p>
-          <h1 data-text="headline">From a brief to a working preview on Windows</h1>
-          <p class="lede" data-text="intro">Ask Pilot to build a storefront or fix a bug. Review file changes, test results and a live preview in one workspace. You decide which actions need approval.</p>
-          <div class="site-actions">
-            <a class="button primary" href="https://github.com/ea0510600163-gif/pilot-billing/releases/download/v1.0.8/Pilot-Setup-1.0.8.exe" data-text="download">Download Pilot free</a>
-            <a class="button secondary" href="./plans.html" data-text="subscribeNow" data-local-link>Subscribe now — from $2.99/mo</a>
-          </div>
-          <p class="hero-proof" data-text="freeLine">Free download · Windows 10/11 · free trial credits on first sign-in</p>
-        </div>
+    <main>
+      <section class="hero-center wrap">
+        <a class="announce" href="./plans.html" data-local-link><b aria-hidden="true">✦</b><span data-text="announce">Yearly plans are here — save up to 30%</span></a>
+        <h1 data-text="headline">Describe it. Pilot builds it.</h1>
+        <p class="lede" data-text="intro">An AI agent for Windows that edits files, runs commands and shows you a live preview — all in one window.</p>
+        <a class="download-card" href="https://github.com/ea0510600163-gif/pilot-billing/releases/download/v1.0.8/Pilot-Setup-1.0.8.exe"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="#f25022" d="M1 1h10.5v10.5H1z"/><path fill="#7fba00" d="M12.5 1H23v10.5H12.5z"/><path fill="#00a4ef" d="M1 12.5h10.5V23H1z"/><path fill="#ffb900" d="M12.5 12.5H23V23H12.5z"/></svg><span><strong data-text="download">Download Pilot</strong><small data-text="downloadSub">Free for Windows 10/11 (x64)</small></span></a>
+        <a class="text-link" href="#downloads" data-text="allDownloads">View all downloads</a>
+      </section>
+      <section class="showcase wrap">
         <div class="agent-stage" id="agent-stage" role="img" aria-label="Demo simulation of the interface">
           <div class="agent-window" id="agent-window">
-            <div class="agent-titlebar">
-              <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span class="agent-tab">pilot · workspace</span>
-              <span class="agent-live"><i aria-hidden="true"></i>Demo</span>
+            <div class="agent-side" aria-hidden="true">
+              <div class="dots"><i></i><i></i><i></i></div>
+              <span data-glyph="+" data-text="newTask">New task</span>
+              <span data-glyph="▢" data-text="projectsNav">Projects</span>
+              <span data-glyph="✦" data-text="skillsNav">Skills</span>
+              <span class="side-label" data-text="tasksLabel">Tasks</span>
+              <span class="task current" data-glyph="•" data-text="task1">Fix the build error</span>
+              <span class="task" data-glyph=" " data-text="task2">Café landing page</span>
+              <span class="task" data-glyph=" " data-text="task3">Add a pricing section</span>
+              <span class="task" data-glyph=" " data-text="task4">Clean up old styles</span>
             </div>
-            <div class="agent-screen">
-              <div class="agent-task">
-                <span class="agent-task-label">Task</span>
-                <p data-text="demoTask">Fix the build error, review the changes, then open the preview.</p>
+            <div class="agent-main">
+              <div class="agent-titlebar">
+                <span class="agent-tab" data-text="demoTask">Fix the build error, review the changes, then open the preview.</span>
+                <span class="agent-live"><i aria-hidden="true"></i>Demo</span>
               </div>
-              <ol class="agent-log" id="agent-log"></ol>
+              <div class="agent-screen">
+                <ol class="agent-log" id="agent-log"></ol>
+              </div>
               <div class="agent-foot">
                 <div class="agent-progress"><i id="agent-progress-bar"></i></div>
                 <div class="agent-foot-bar"><span id="agent-status">Ready</span><span id="agent-counter" dir="ltr">0/8</span></div>
+                <div class="agent-composer"><span data-text="composer">Ask for follow-up changes</span><b aria-hidden="true">↑</b></div>
               </div>
             </div>
           </div>
         </div>
       </section>
-      <section class="features" id="features" aria-labelledby="feature-title">
-        <header class="section-head reveal">
-          <h2 id="feature-title" data-text="featureTitle">Everything you need — in one window</h2>
+      <section class="block wrap" id="pricing" aria-labelledby="pricing-title">
+        <header class="block-head">
+          <div>
+            <p class="model">Pilot</p>
+            <h2 id="pricing-title" data-text="plansTitle">Plans for every pace</h2>
+            <p data-text="plansBody">Pay monthly, or save up to 30% with yearly billing. Credits are charged at actual cost.</p>
+          </div>
+          <a class="button secondary" href="./plans.html" data-text="viewPlans" data-local-link>View plans ↗</a>
         </header>
-        <div class="feature-grid">
-          <article class="reveal">
-            <strong class="feature-icon" aria-hidden="true">&lt;/&gt;</strong>
-            <h3 data-text="coding">Your full project, under control</h3>
-            <p data-text="codingBody">Browse files, review diffs before they apply, and run builds and tests from the built-in terminal — no window-hopping.</p>
+        <div class="tier-grid" id="tiers" aria-busy="true"></div>
+        <p class="note" data-text="pricesNote">Prices in USD. Taxes, if any, are shown at checkout.</p>
+      </section>
+      <section class="block wrap" id="features" aria-labelledby="feature-title">
+        <header class="block-head">
+          <div>
+            <p class="model" data-text="capEyebrow">Capabilities</p>
+            <h2 id="feature-title" data-text="featureTitle">Built for real work</h2>
+            <p data-text="featureBody">From a quick fix to a full app, Pilot plans, builds and checks its work on your PC.</p>
+          </div>
+        </header>
+        <div class="cap-grid">
+          <article class="cap reveal">
+            <div class="cap-visual" aria-hidden="true">
+              <span>src/app.tsx</span>
+              <span class="del">- const total = items.length</span>
+              <span class="add">+ const total = items.reduce(sum, 0)</span>
+              <span class="add">+ export { total }</span>
+              <span>$ npm test <b class="add">✓ 24 passed</b></span>
+            </div>
+            <div class="cap-copy">
+              <h3 data-text="coding">Your whole project</h3>
+              <p data-text="codingBody">Reads your files, applies edits you can review, and runs builds and tests.</p>
+            </div>
           </article>
-          <article class="reveal">
-            <strong class="feature-icon" aria-hidden="true">&gt;_</strong>
-            <h3 data-text="control">Live preview &amp; desktop control</h3>
-            <p data-text="controlBody">Watch results unfold in the built-in preview, and let the agent drive apps and windows with your oversight — and approval on anything sensitive.</p>
+          <article class="cap reveal">
+            <div class="cap-visual" aria-hidden="true">
+              <div class="frame"><i></i><i></i><i></i><b>Order now</b></div>
+              <span>localhost:5173 · preview</span>
+            </div>
+            <div class="cap-copy">
+              <h3 data-text="control">Live preview &amp; desktop control</h3>
+              <p data-text="controlBody">See results as they happen, and let Pilot drive apps with your approval.</p>
+            </div>
           </article>
-          <article class="reveal">
-            <strong class="feature-icon" aria-hidden="true">◇</strong>
-            <h3 data-text="providers">Pilot — or your own models</h3>
-            <p data-text="providersBody">Start with Pilot Lite. Any subscription lets you add your own API key and pay your provider directly.</p>
-          </article>
-          <article class="reveal">
-            <strong class="feature-icon" aria-hidden="true">◐</strong>
-            <h3 data-text="f4Title">Memory that knows your project</h3>
-            <p data-text="f4Body">Pilot keeps your project notes and plan between sessions, so it picks up exactly where you left off — never from scratch.</p>
-          </article>
-          <article class="reveal">
-            <strong class="feature-icon" aria-hidden="true">✦</strong>
-            <h3 data-text="f5Title">Skills ready to extend</h3>
-            <p data-text="f5Body">Skill templates teach the agent your preferred way of working — tweak them or write your own and switch them on in one click.</p>
-          </article>
-          <article class="reveal">
-            <strong class="feature-icon" aria-hidden="true">◆</strong>
-            <h3 data-text="f6Title">Risk stays your call</h3>
-            <p data-text="f6Body">Five clear permission modes, from read-only plan mode to full access that lets the agent execute freely — you pick the level, any time.</p>
+          <article class="cap reveal">
+            <div class="cap-visual" aria-hidden="true">
+              <span class="row">Pilot Lite <span>fast</span></span>
+              <span class="row on">Pilot <span>✓</span></span>
+              <span class="row">Pilot Pro <span>deep</span></span>
+              <span class="row">Your API key <span>BYOK</span></span>
+            </div>
+            <div class="cap-copy">
+              <h3 data-text="providers">Pilot or your own models</h3>
+              <p data-text="providersBody">Use the built-in Pilot models, or plug in your own API key.</p>
+            </div>
           </article>
         </div>
       </section>
-      <section class="welcome-panel reveal" aria-labelledby="welcome-title">
-        <img src="./assets/hero.jpg" width="1344" height="756" loading="lazy" alt="MADAR · Pilot">
-        <div class="welcome-copy">
-          <p class="model" data-text="builtIn">Pilot · the built-in model</p>
-          <h2 id="welcome-title" data-text="welcomeTitle">One balance for every Pilot session</h2>
-          <p data-text="welcomeBody">Subscribe monthly and credits land in your account with each confirmed payment. Track balance and usage inside Pilot, and manage or cancel renewal from your receipt link anytime.</p>
-          <a href="./plans.html" class="button primary" data-text="plans" data-local-link>Plans</a>
+      <section class="block wrap" id="downloads" aria-labelledby="downloads-title">
+        <header class="block-head">
+          <div>
+            <h2 id="downloads-title" data-text="downloadsTitle">All downloads</h2>
+            <p data-text="downloadsBody">Pilot installers for Windows.</p>
+          </div>
+        </header>
+        <div class="dl-card">
+          <h3><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="#f25022" d="M1 1h10.5v10.5H1z"/><path fill="#7fba00" d="M12.5 1H23v10.5H12.5z"/><path fill="#00a4ef" d="M1 12.5h10.5V23H1z"/><path fill="#ffb900" d="M12.5 12.5H23V23H12.5z"/></svg>Windows</h3>
+          <a class="dl-row" href="https://github.com/ea0510600163-gif/pilot-billing/releases/download/v1.0.8/Pilot-Setup-1.0.8.exe"><span data-text="winRow">Windows 10/11 (64-bit)</span><code>.exe</code><span id="version">v1.0.8</span></a>
         </div>
       </section>
-      <section id="faq" class="questions reveal" aria-labelledby="faq-title">
-        <h2 id="faq-title" data-text="faqTitle">Frequently asked questions about Pilot</h2>
+      <section id="faq" class="questions wrap reveal" aria-labelledby="faq-title">
+        <h2 id="faq-title" data-text="faqTitle">FAQ</h2>
         <div class="question-list">
           <details>
             <summary data-text="faq1">What is Pilot?</summary>
-            <p data-text="faq1Body">Pilot is a desktop AI agent for Windows that carries out tasks on your own machine: it reads and edits your project files, runs commands and tests, and shows the result in a live preview — instead of only giving advice.</p>
+            <p data-text="faq1Body">An AI agent for Windows that does the work on your PC: it edits your project files, runs commands and tests, and shows the result in a live preview.</p>
           </details>
           <details>
             <summary data-text="faq2">Does Pilot work in Arabic?</summary>
-            <p data-text="faq2Body">Yes. The Pilot interface is fully Arabic with an English version, and you can chat with it and assign tasks in Arabic or English.</p>
+            <p data-text="faq2Body">Yes. The interface is fully English and Arabic, and you can chat in either.</p>
           </details>
           <details>
             <summary data-text="faq3">How do I start my first project?</summary>
-            <p data-text="faq3Body">Open an empty folder and try this with Pilot or your preferred provider. “Build a café page with a menu, prices and a contact button. Show me the preview.” Then ask Pilot to adjust the colors or copy.</p>
+            <p data-text="faq3Body">Open an empty folder and ask: “Build a café page with a menu and a contact button, then show me the preview.”</p>
           </details>
           <details>
-            <summary data-text="faq4">Do I need my own model keys to get started?</summary>
-            <p data-text="faq4Body">No. Try Pilot Lite with free welcome credits. Plans start at $2.99 a month and include all three models and support for your own provider.</p>
+            <summary data-text="faq4">Do I need my own model keys?</summary>
+            <p data-text="faq4Body">No. Sign in for free trial credits, or pick a plan from $2.99/month. You can add your own key any time.</p>
           </details>
           <details>
-            <summary data-text="faq5">Can it build a complete website or app?</summary>
-            <p data-text="faq5Body">Yes. Describe what you want — Pilot reads your project, writes and edits files, runs builds and tests, then shows the result in a live preview you can review and refine with it, step by step.</p>
+            <summary data-text="faq5">Can it build a complete site or app?</summary>
+            <p data-text="faq5Body">Yes. Describe it, and Pilot writes the files, runs the build and tests, then shows a live preview you can refine.</p>
           </details>
           <details>
-            <summary data-text="faq6">How do I control what Pilot can access?</summary>
-            <p data-text="faq6Body">With five permission modes, from read-only plan mode to full access. In the balanced modes it asks before edits, deletions and sensitive actions — and you choose the level at any time.</p>
+            <summary data-text="faq6">How do I control what Pilot can do?</summary>
+            <p data-text="faq6Body">Pick one of five permission modes, from read-only to full access. In the balanced modes it asks before edits and sensitive actions.</p>
           </details>
-        </div>
-      </section>
-      <section class="final-cta reveal" aria-labelledby="cta-title">
-        <p class="model" data-text="platform">An AI workspace for your Windows desktop</p>
-        <h2 id="cta-title" data-text="ctaTitle">Ready to build faster?</h2>
-        <p data-text="ctaBody">Install Pilot on Windows and open your first project today. Download is free — plans start at $2.99/month when you need Pilot credits.</p>
-        <div class="site-actions">
-          <a class="button primary" href="https://github.com/ea0510600163-gif/pilot-billing/releases/download/v1.0.8/Pilot-Setup-1.0.8.exe" data-text="download">Download Pilot free</a>
-          <a class="button secondary" href="./plans.html" data-text="subscribeNow" data-local-link>Subscribe now — from $2.99/mo</a>
         </div>
       </section>
     </main>
     <footer class="footer wrap">
-      <span>Pilot</span>
-      <a href="./plans.html" data-text="plans" data-local-link>Plans</a>
-      <a href="./download.html" data-text="downloadPage" data-local-link>Download</a>
-      <a href="./privacy.html" data-local-link data-text="privacy">Privacy</a>
+      <span data-text="rights">© 2026 Pilot. All rights reserved.</span>
       <a href="./terms.html" data-local-link data-text="terms">Terms</a>
+      <a href="./privacy.html" data-local-link data-text="privacy">Privacy</a>
+      <a href="./plans.html" data-text="plans" data-local-link>Plans</a>
     </footer>
-    <script type="module" src="./home.js?v=108"></script>
-    <script type="module" src="./agent-demo.js?v=2"></script>
+    <script type="module" src="./home.js?v=110"></script>
+    <script type="module" src="./agent-demo.js?v=110"></script>
   </body>
 </html>

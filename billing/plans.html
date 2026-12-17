@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://odtsddwvillhlzrvsvqt.supabase.co; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://odtsddwvillhlzrvsvqt.supabase.co https://cloudflareinsights.com; img-src 'self' data:; script-src 'self' https://static.cloudflareinsights.com; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="description" content="Pilot plans: clear monthly credits, secure checkout via Gumroad, and renewal you manage from your receipt.">
     <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
     <meta name="theme-color" content="#1d1d1d">
@@ -25,7 +25,7 @@
     <link rel="alternate" hreflang="x-default" href="https://ea0510600163-gif.github.io/pilot-billing/plans.html">
     <link rel="icon" href="./assets/icon.png?v=108">
     <title>Pilot plans</title>
-    <link rel="stylesheet" href="./styles.css?v=108">
+    <link rel="stylesheet" href="./styles.css?v=110">
     <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Pilot","item":"https://ea0510600163-gif.github.io/pilot-billing/"},{"@type":"ListItem","position":2,"name":"Pilot plans","item":"https://ea0510600163-gif.github.io/pilot-billing/plans.html"}]}</script>
     <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Where can I see my balance?","acceptedAnswer":{"@type":"Answer","text":"Open the Subscription section in Pilot to see the credits available on your account."}},{"@type":"Question","name":"What uses credits?","acceptedAnswer":{"@type":"Answer","text":"Only requests to the built-in Pilot model. Each reply is charged its actual cost, to a fraction of a credit, with no rounding up. Your own provider keys never touch your credits."}},{"@type":"Question","name":"How do I cancel renewal?","acceptedAnswer":{"@type":"Answer","text":"Use the manage-subscription link in your Gumroad receipt. The price and renewal date are shown before you pay and are in your receipt."}},{"@type":"Question","name":"What if my credits do not appear after paying?","acceptedAnswer":{"@type":"Answer","text":"Make sure you are signed in with the account you started the purchase from. Keep your Gumroad receipt in case you need seller support."}}]}</script>
   </head>
@@ -38,33 +38,16 @@
         <a href="#questions" data-text="navHelp">FAQ</a>
         <a href="./download.html" data-text="navDownload" data-local-link>Download</a>
       </nav>
-      <a class="button secondary nav-account" href="./sign-in.html" data-text="navAccount" data-local-link>Sign in</a>
+      <a class="button nav-account" href="./sign-in.html" data-text="navAccount" data-local-link>Sign in</a>
       <button class="language" id="language" type="button" aria-label="English" lang="en">EN</button>
     </header>
     <main class="wrap">
-      <section class="hero">
-        <div class="hero-copy reveal">
-          <p class="model" data-text="reviewLabel">Subscription review</p>
-          <h1 data-text="headline">Pilot credits — sized to what you build</h1>
-          <p class="lede" data-text="intro">All plans include Pilot Lite, Pilot and Pilot Pro plus support for your own provider. Choose your monthly credits.</p>
-          <a class="button primary" href="#plans" data-text="compare">Compare plans</a>
-        </div>
-        <div class="wallet reveal" id="preview-wallet" hidden aria-hidden="true">
-          <div class="wallet-header"><span class="mark">P</span><span data-text="madar">Pilot</span></div>
-          <div class="wallet-body">
-            <span class="wallet-label" data-text="wallet">Plus credit allotment</span>
-            <span class="wallet-amount" id="preview-credits" dir="ltr"></span>
-            <span class="wallet-unit" data-text="creditUnit">credits</span>
-            <div class="wallet-trace"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-            <span class="wallet-note" data-text="walletNote">Added with each confirmed monthly payment</span>
-          </div>
-        </div>
+      <section class="hero-center">
+        <p class="model">Pilot</p>
+        <h1 data-text="headline">Simple plans. Pay for what you use.</h1>
+        <p class="lede" data-text="intro">Every plan includes Pilot Lite, Pilot and Pilot Pro, plus your own API keys.</p>
       </section>
-      <section id="plans" class="plans" aria-labelledby="plans-title">
-        <header class="section-head reveal">
-          <h2 id="plans-title" data-text="plansTitle">Choose your monthly credits</h2>
-          <p data-text="plansIntro">Prices in USD, with the final total shown clearly in Gumroad before you confirm anything.</p>
-        </header>
+      <section id="plans" class="plans" aria-label="Plans" data-label="plansTitle">
         <div class="period-switch" id="period" role="group" data-label="periodLabel" hidden>
           <button type="button" data-period="month" data-text="periodMonth" aria-pressed="true">Monthly</button>
           <button type="button" data-period="year" aria-pressed="false"><span data-text="periodYear">Yearly</span> <small data-text="yearlySave">Save up to 30%</small></button>
@@ -132,6 +115,6 @@
       <a href="./privacy.html" data-local-link data-text="privacy">Privacy</a>
       <a href="./terms.html" data-local-link data-text="terms">Terms</a>
     </footer>
-    <script type="module" src="./app.js?v=108"></script>
+    <script type="module" src="./app.js?v=110"></script>
   </body>
 </html>

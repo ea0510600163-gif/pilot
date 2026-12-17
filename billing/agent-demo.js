@@ -2,8 +2,6 @@ const log = document.getElementById('agent-log')
 const bar = document.getElementById('agent-progress-bar')
 const status = document.getElementById('agent-status')
 const counter = document.getElementById('agent-counter')
-const stage = document.getElementById('agent-stage')
-const win = document.getElementById('agent-window')
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 
@@ -113,18 +111,4 @@ if (log) {
     status.textContent = LABELS[l].ready
     void play()
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] })
-}
-
-if (stage && win && matchMedia('(pointer: fine)').matches && !reduced.matches) {
-  stage.addEventListener('pointermove', (e) => {
-    const r = stage.getBoundingClientRect()
-    const px = (e.clientX - r.left) / r.width - 0.5
-    const py = (e.clientY - r.top) / r.height - 0.5
-    win.style.setProperty('--rx', `${(-py * 7).toFixed(2)}deg`)
-    win.style.setProperty('--ry', `${(px * 9).toFixed(2)}deg`)
-  })
-  stage.addEventListener('pointerleave', () => {
-    win.style.setProperty('--rx', '0deg')
-    win.style.setProperty('--ry', '0deg')
-  })
 }

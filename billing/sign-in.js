@@ -1,4 +1,4 @@
-import { AUTH_ENABLED, SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=4'
+import { AUTH_ENABLED, SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=109'
 import './effects.js?v=2'
 import { languageUrl, siteLanguage } from './site-language.js?v=5'
 import {

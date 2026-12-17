@@ -33,7 +33,7 @@ addEventListener('scroll', () => {
 
 if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
   document.addEventListener('pointermove', (event) => {
-    const card = event.target.closest?.('.plan, .feature-grid article')
+    const card = event.target.closest?.('.plan')
     if (!card) return
     const rect = card.getBoundingClientRect()
     card.style.setProperty('--mx', `${((event.clientX - rect.left) / rect.width) * 100}%`)

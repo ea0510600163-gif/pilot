@@ -1,5 +1,6 @@
-import { refreshInstaller } from './config.js?v=108'
+import { refreshInstaller } from './config.js?v=109'
 import { siteLanguage } from './site-language.js?v=5'
+import { fetchPlans, planDescriptions } from './catalog.js?v=1'
 import './effects.js?v=2'
 
 const query = new URLSearchParams(location.search)
@@ -11,7 +12,6 @@ if (query.has('code') || query.has('token_hash') || query.has('error') || query.
   location.replace(signIn.href)
 }
 
-const fragment = new URLSearchParams(location.hash.slice(1))
 if (location.hash === '#plans') {
   const plans = new URL('./plans.html', location.href)
   plans.search = location.search
@@ -19,52 +19,110 @@ if (location.hash === '#plans') {
   location.replace(plans.href)
 }
 
-siteLanguage({
-  title: ['Pilot — وكيل ذكاء اصطناعي لسطح مكتب Windows', 'Pilot — Desktop AI Agent for Windows'],
+const copy = {
+  title: ['Pilot — وكيل ذكاء اصطناعي لسطح مكتب Windows', 'Pilot — AI agent for the Windows desktop'],
   nav: ['التنقل الرئيسي', 'Main navigation'],
   features: ['الإمكانات', 'Features'],
   plans: ['الباقات', 'Plans'],
-  subscribeNow: ['اشترك الآن — من $2.99 شهريًا', 'Subscribe now — from $2.99/mo'],
-  signIn: ['تسجيل الدخول', 'Sign in'],
-  platform: ['مساحة عمل ذكاء اصطناعي لسطح مكتب Windows', 'An AI workspace for your Windows desktop'],
-  demoTask: ['أصلح خطأ البناء، راجع التغييرات، ثم افتح المعاينة.', 'Fix the build error, review the changes, then open the preview.'],
-  headline: ['صِف مشروعك بالعربية وشاهد النتيجة على جهازك', 'From a brief to a working preview on Windows'],
-  intro: ['اطلب من Pilot بناء صفحة لمتجرك أو إصلاح خطأ في تطبيقك. راجع تغييرات الملفات ونتائج الاختبارات والمعاينة الحيّة في مكان واحد، واختر ما يحتاج إلى موافقتك.', 'Ask Pilot to build a storefront or fix a bug. Review file changes, test results and a live preview in one workspace. You decide which actions need approval.'],
   downloadPage: ['التحميل', 'Download'],
-  download: ['حمّل Pilot مجانًا', 'Download Pilot free'],
-  freeLine: ['تنزيل مجاني · Windows 10/11 · رصيد تجربة مجاني عند أول دخول', 'Free download · Windows 10/11 · free trial credits on first sign-in'],
-  featureTitle: ['كل ما تحتاجه… في نافذة واحدة', 'Everything you need — in one window'],
-  coding: ['مشروعك كاملًا تحت السيطرة', 'Your full project, under control'],
-  codingBody: ['تصفّح الملفات، راجع الفروقات قبل تطبيقها، وشغّل البناء والاختبارات من طرفية مدمجة — بلا تنقّل بين النوافذ.', 'Browse files, review diffs before they apply, and run builds and tests from the built-in terminal — no window-hopping.'],
-  control: ['معاينة حيّة وتحكم بسطح المكتب', 'Live preview & desktop control'],
-  controlBody: ['شاهد نتيجة عمل المساعد لحظة بلحظة في معاينة مدمجة، واتركه يتحكم بالتطبيقات والنوافذ تحت نظارتك وموافقتك في كل خطوة حساسة.', 'Watch results unfold in the built-in preview, and let the agent drive apps and windows with your oversight — and approval on anything sensitive.'],
-  providers: ['Pilot… أو نماذجك أنت', 'Pilot — or your own models'],
-  providersBody: ['ابدأ مع Pilot Lite. مع أي اشتراك، تقدر تضيف مزوّدك بمفتاحك الخاص وتدفع له مباشرة.', 'Start with Pilot Lite. Any subscription lets you add your own API key and pay your provider directly.'],
-  f4Title: ['ذاكرة تفهم مشروعك', 'Memory that knows your project'],
-  f4Body: ['يحتفظ Pilot بملاحظات مشروعك وخطة عمله بين الجلسات، فيكمل من حيث توقفت — لا من الصفر في كل مرة.', 'Pilot keeps your project notes and plan between sessions, so it picks up exactly where you left off — never from scratch.'],
-  f5Title: ['مهارات جاهزة… وقابلة للتوسيع', 'Skills ready to extend'],
-  f5Body: ['قوالب مهارات تعلّم المساعد أسلوب عملك المفضل، ويمكنك تعديلها أو كتابة مهاراتك الخاصة وتفعيلها بنقرة.', 'Skill templates teach the agent your preferred way of working — tweak them or write your own and switch them on in one click.'],
-  f6Title: ['الخطر… بقرار منك', 'Risk stays your call'],
-  f6Body: ['خمسة أوضاع صلاحيات واضحة، من وضع الخطة للقراءة فقط إلى الوصول الكامل الذي يمنح المساعد حرية التنفيذ — وأنت من يختار الدرجة في كل وقت.', 'Five clear permission modes, from read-only plan mode to full access that lets the agent execute freely — you pick the level, any time.'],
-  builtIn: ['Pilot · النموذج المدمج', 'Pilot · the built-in model'],
-  welcomeTitle: ['رصيد واحد… لكل جلساتك مع Pilot', 'One balance for every Pilot session'],
-  welcomeBody: ['اشترك في باقة شهرية ويُضاف رصيدها إلى حسابك مع كل دفعة مؤكدة. تابع الرصيد والاستهلاك من داخل Pilot، وأدر التجديد أو أوقفه من رابط الاشتراك في إيصالك متى شئت.', 'Subscribe monthly and credits land in your account with each confirmed payment. Track balance and usage inside Pilot, and manage or cancel renewal from your receipt link anytime.'],
-  ctaTitle: ['جاهز تبني أسرع؟', 'Ready to build faster?'],
-  ctaBody: ['ثبّت Pilot على Windows وافتح أول مشروع لك اليوم. التنزيل مجاني، والباقات تبدأ من ‏$2.99 شهريًا عندما تحتاج رصيد Pilot.', 'Install Pilot on Windows and open your first project today. Download is free — plans start at $2.99/month when you need Pilot credits.'],
   faqNav: ['الأسئلة الشائعة', 'FAQ'],
-  faqTitle: ['الأسئلة الشائعة حول Pilot', 'Frequently asked questions about Pilot'],
+  signIn: ['تسجيل الدخول', 'Sign in'],
+  announce: ['الاشتراك السنوي متاح الآن — وفّر حتى ٣٠٪', 'Yearly plans are here — save up to 30%'],
+  headline: ['اكتب فكرتك، ودع Pilot يبنيها.', 'Describe it. Pilot builds it.'],
+  intro: ['وكيل ذكاء اصطناعي على Windows يعدّل الملفات وينفّذ الأوامر ويعرض لك النتيجة مباشرة — في نافذة واحدة.', 'An AI agent for Windows that edits files, runs commands and shows you a live preview — all in one window.'],
+  download: ['حمّل Pilot', 'Download Pilot'],
+  downloadSub: ['مجاني على Windows 10/11 (x64)', 'Free for Windows 10/11 (x64)'],
+  allDownloads: ['كل التنزيلات', 'View all downloads'],
+  newTask: ['مهمة جديدة', 'New task'],
+  projectsNav: ['المشاريع', 'Projects'],
+  skillsNav: ['المهارات', 'Skills'],
+  tasksLabel: ['المهام', 'Tasks'],
+  task1: ['إصلاح خطأ البناء', 'Fix the build error'],
+  task2: ['صفحة مقهى', 'Café landing page'],
+  task3: ['إضافة قسم الأسعار', 'Add a pricing section'],
+  task4: ['تنظيف الأنماط القديمة', 'Clean up old styles'],
+  demoTask: ['أصلح خطأ البناء، راجع التغييرات، ثم افتح المعاينة.', 'Fix the build error, review the changes, then open the preview.'],
+  composer: ['اطلب تعديلاً إضافياً', 'Ask for follow-up changes'],
+  plansTitle: ['باقة لكل وتيرة عمل', 'Plans for every pace'],
+  plansBody: ['ادفع شهرياً أو وفّر حتى ٣٠٪ بالدفع السنوي. الرصيد يُخصم بالتكلفة الفعلية.', 'Pay monthly, or save up to 30% with yearly billing. Credits are charged at actual cost.'],
+  viewPlans: ['عرض الباقات ↗', 'View plans ↗'],
+  pricesNote: ['الأسعار بالدولار الأمريكي، والضرائب إن وجدت تظهر عند الدفع.', 'Prices in USD. Taxes, if any, are shown at checkout.'],
+  popular: ['الأكثر طلباً', 'Popular'],
+  most: ['أعلى استخدام', 'Max usage'],
+  perMonth: ['/ شهرياً', '/ month'],
+  creditsMonth: ['كريدت شهرياً', 'credits / month'],
+  perk1: ['Pilot Lite و Pilot و Pilot Pro', 'Pilot Lite, Pilot and Pilot Pro'],
+  perk2: ['أضف مفاتيح مزوّديك الخاصة', 'Bring your own API keys'],
+  perk3: ['ألغِ التجديد متى شئت', 'Cancel renewal anytime'],
+  capEyebrow: ['الإمكانات', 'Capabilities'],
+  featureTitle: ['مصمم لعمل حقيقي', 'Built for real work'],
+  featureBody: ['من إصلاح سريع إلى تطبيق كامل، Pilot يخطط وينفّذ ويتحقق على جهازك.', 'From a quick fix to a full app, Pilot plans, builds and checks its work on your PC.'],
+  coding: ['مشروعك كاملاً', 'Your whole project'],
+  codingBody: ['يقرأ ملفاتك ويعدّلها بعد مراجعتك، ويشغّل البناء والاختبارات.', 'Reads your files, applies edits you can review, and runs builds and tests.'],
+  control: ['معاينة حية وتحكم بالجهاز', 'Live preview & desktop control'],
+  controlBody: ['شاهد النتيجة لحظة بلحظة، ودع Pilot يتحكم بالتطبيقات بموافقتك.', 'See results as they happen, and let Pilot drive apps with your approval.'],
+  providers: ['Pilot أو نماذجك', 'Pilot or your own models'],
+  providersBody: ['استخدم نماذج Pilot المدمجة أو أضف مفتاحك الخاص.', 'Use the built-in Pilot models, or plug in your own API key.'],
+  downloadsTitle: ['كل التنزيلات', 'All downloads'],
+  downloadsBody: ['مثبّتات Pilot على Windows.', 'Pilot installers for Windows.'],
+  winRow: ['Windows 10/11 (64-bit)', 'Windows 10/11 (64-bit)'],
+  faqTitle: ['الأسئلة الشائعة', 'FAQ'],
   faq1: ['ما هو Pilot؟', 'What is Pilot?'],
-  faq1Body: ['وكيل ذكاء اصطناعي لسطح مكتب Windows ينفّذ المهام على جهازك: يقرأ ملفات مشروعك ويعدّلها، يشغّل الأوامر والاختبارات، ويعرض النتيجة في معاينة حيّة — بدل أن يكتفي بالنصائح.', 'Pilot is a desktop AI agent for Windows that carries out tasks on your own machine: it reads and edits your project files, runs commands and tests, and shows the result in a live preview — instead of only giving advice.'],
+  faq1Body: ['وكيل ذكاء اصطناعي على Windows ينجز العمل على جهازك: يعدّل ملفات مشروعك، يشغّل الأوامر والاختبارات، ويعرض النتيجة في معاينة حية.', 'An AI agent for Windows that does the work on your PC: it edits your project files, runs commands and tests, and shows the result in a live preview.'],
   faq2: ['هل يعمل Pilot بالعربية؟', 'Does Pilot work in Arabic?'],
-  faq2Body: ['نعم. واجهة Pilot عربية بالكامل مع نسخة إنجليزية، ويمكنك محادثته بالعربية أو الإنجليزية وتكليفه بالمهام بلغتك.', 'Yes. The Pilot interface is fully Arabic with an English version, and you can chat with it and assign tasks in Arabic or English.'],
+  faq2Body: ['نعم. الواجهة كاملة بالعربية والإنجليزية، وتقدر تحادثه بأي منهما.', 'Yes. The interface is fully English and Arabic, and you can chat in either.'],
   faq3: ['كيف أبدأ أول مشروع؟', 'How do I start my first project?'],
-  faq3Body: ['افتح مجلدًا فارغًا وجرّب هذا الطلب مع نموذج Pilot أو مزوّدك المفضّل «ابنِ صفحة عربية لمقهى، أضف قائمة أسعار وزر تواصل، ثم اعرضها لي». راجع المعاينة واطلب تعديل الألوان أو النصوص.', 'Open an empty folder and try this with Pilot or your preferred provider. “Build a café page with a menu, prices and a contact button. Show me the preview.” Then ask Pilot to adjust the colors or copy.'],
-  faq4: ['هل أحتاج مفاتيح نماذج خاصة للبدء؟', 'Do I need my own model keys to get started?'],
-  faq4Body: ['لا. تحصل على رصيد ترحيبي مجاني لتجربة Pilot Lite. تبدأ الاشتراكات من $2.99 شهريًا وتشمل النماذج الثلاثة وإضافة مزوّدك الخاص.', 'No. Try Pilot Lite with free welcome credits. Plans start at $2.99 a month and include all three models and support for your own provider.'],
-  faq5: ['هل يستطيع بناء موقع أو تطبيق كامل؟', 'Can it build a complete website or app?'],
-  faq5Body: ['نعم. صِف ما تريد، وسيقرأ Pilot مشروعك، يكتب الملفات ويعدّلها، يشغّل البناء والاختبارات، ثم يعرض النتيجة في معاينة حيّة لتراجعها وتعدّلها معه خطوة بخطوة.', 'Yes. Describe what you want — Pilot reads your project, writes and edits files, runs builds and tests, then shows the result in a live preview you can review and refine with it, step by step.'],
-  faq6: ['كيف أتحكم فيما يصل إليه Pilot؟', 'How do I control what Pilot can access?'],
-  faq6Body: ['بخمسة أوضاع صلاحيات، من وضع الخطة للقراءة فقط إلى الوصول الكامل. في الأوضاع المتوازنة يسألك قبل التعديلات والحذف والإجراءات الحساسة، وأنت من يختار الدرجة في أي وقت.', 'With five permission modes, from read-only plan mode to full access. In the balanced modes it asks before edits, deletions and sensitive actions — and you choose the level at any time.']
+  faq3Body: ['افتح مجلداً فارغاً واطلب: «ابنِ صفحة مقهى فيها قائمة وزر تواصل، ثم اعرض المعاينة».', 'Open an empty folder and ask: “Build a café page with a menu and a contact button, then show me the preview.”'],
+  faq4: ['هل أحتاج مفاتيح نماذج خاصة؟', 'Do I need my own model keys?'],
+  faq4Body: ['لا. سجّل الدخول لتحصل على رصيد تجربة مجاني، أو اختر باقة من $2.99 شهرياً. وتقدر تضيف مفتاحك متى شئت.', 'No. Sign in for free trial credits, or pick a plan from $2.99/month. You can add your own key any time.'],
+  faq5: ['هل يبني موقعاً أو تطبيقاً كاملاً؟', 'Can it build a complete site or app?'],
+  faq5Body: ['نعم. صِف ما تريد، ويكتب Pilot الملفات ويشغّل البناء والاختبارات ثم يعرض معاينة تعدّل عليها.', 'Yes. Describe it, and Pilot writes the files, runs the build and tests, then shows a live preview you can refine.'],
+  faq6: ['كيف أتحكم فيما يفعله Pilot؟', 'How do I control what Pilot can do?'],
+  faq6Body: ['اختر أحد خمسة أوضاع صلاحيات، من القراءة فقط إلى الوصول الكامل. في الأوضاع المتوازنة يسألك قبل التعديلات والإجراءات الحساسة.', 'Pick one of five permission modes, from read-only to full access. In the balanced modes it asks before edits and sensitive actions.'],
+  rights: ['© 2026 Pilot. جميع الحقوق محفوظة.', '© 2026 Pilot. All rights reserved.'],
+  privacy: ['الخصوصية', 'Privacy'],
+  terms: ['الشروط', 'Terms']
+}
+
+const tiers = document.getElementById('tiers')
+let plans = []
+const text = (key) => copy[key][document.documentElement.lang === 'ar' ? 0 : 1]
+const price = (cents) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+const number = (value) => new Intl.NumberFormat(document.documentElement.lang === 'ar' ? 'ar-SA' : 'en-US').format(value)
+
+function node(tag, className, content) {
+  const element = document.createElement(tag)
+  if (className) element.className = className
+  if (content) element.textContent = content
+  return element
+}
+
+function renderTiers() {
+  if (!tiers || !plans.length) return
+  tiers.replaceChildren(...plans.map((plan) => {
+    const card = node('article', 'tier')
+    card.dataset.featured = String(plan.id === 'plus')
+    card.dataset.top = String(plan.id === 'pro')
+    const kicker = node('p', 'tier-kicker')
+    kicker.append(node('span', '', 'Pilot'))
+    if (plan.id === 'plus') kicker.append(node('em', '', text('popular')))
+    if (plan.id === 'pro') kicker.append(node('em', '', text('most')))
+    const cost = node('p', 'tier-price')
+    const value = node('b', '', price(plan.price_usd_cents))
+    value.dir = 'ltr'
+    cost.append(value, node('span', '', text('perMonth')))
+    const perks = node('ul')
+    perks.append(node('li', '', number(plan.credits) + ' ' + text('creditsMonth')), ...['perk1', 'perk2', 'perk3'].map((key) => node('li', '', text(key))))
+    const description = planDescriptions[plan.id]?.[document.documentElement.lang === 'ar' ? 0 : 1] ?? ''
+    card.append(kicker, node('h3', '', plan.name), node('p', 'tier-desc', description), cost, perks)
+    return card
+  }))
+  tiers.setAttribute('aria-busy', 'false')
+}
+
+siteLanguage(copy, renderTiers)
+fetchPlans().then((list) => { plans = list; renderTiers() }).catch(() => {
+  document.getElementById('pricing')?.setAttribute('hidden', '')
 })
 
 refreshInstaller().catch(error => console.warn('Pilot version check failed', error))
