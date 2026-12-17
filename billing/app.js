@@ -49,7 +49,7 @@ const copy = {
   q1: ['أين أرى رصيدي؟', 'Where can I see my balance?'],
   a1: ['من قسم الاشتراك داخل Pilot: الرصيد المتاح والمحجوز واستهلاكك الأخير في مكان واحد.', 'From the Subscription section in Pilot: available and reserved balance plus recent usage, in one place.'],
   q2: ['ما الذي يستهلك الكريدت بالضبط؟', 'What exactly uses credits?'],
-  a2: ['طلبات نموذج Pilot المدمج فقط، وتُحتسب بعد كل رد حسب رموز الإدخال والإخراج ومعدل باقتك. أما مفاتيح المزوّدين الخاصة بك فتبقى على حساباتهم ولا تمس رصيد Pilot.', 'Only built-in Pilot model requests, settled after each reply from input/output tokens at your plan rate. Your own provider keys stay on their accounts and never touch your Pilot balance.'],
+  a2: ['طلبات نموذج Pilot المدمج فقط. يُخصم كل رد بتكلفته الفعلية بدقة جزء من الكريدت — بلا تقريب لأعلى ولا رسوم خفية. مفاتيح المزوّدين الخاصة بك تبقى على حساباتهم ولا تمس رصيدك.', 'Only requests to the built-in Pilot model. Each reply is charged its actual cost, to a fraction of a credit — no rounding up and no hidden fees. Your own provider keys bill through their accounts and never touch your credits.'],
   q3: ['كيف أوقف التجديد؟', 'How do I stop renewal?'],
   a3: ['من رابط إدارة الاشتراك الموجود في إيصال Gumroad: السعر وموعد التجديد ظاهران دائمًا قبل الدفع، وبدون أي التزام بعد الإلغاء.', 'From the manage-subscription link in your Gumroad receipt: price and renewal date are always shown before payment, with no commitment after you cancel.'],
   q4: ['دفعت ولم يظهر الرصيد، ماذا أفعل؟', 'I paid but credits are missing — what now?'],
@@ -60,9 +60,9 @@ const copy = {
 }
 
 const descriptions = {
-  starter: ['مثالية للمهام الخفيفة والمحادثات المتفرقة — ابدأ صغيرًا ووسّع متى احتجت.', 'Perfect for light tasks and occasional chats — start small, scale when you need to.'],
-  plus: ['الأكثر توازنًا للمشاريع اليومية والعمل المتكرر — قيمة كل كريدت أفضل من Starter.', 'The sweet spot for everyday projects and regular work — better value per credit than Starter.'],
-  pro: ['للمشاريع الكثيفة والجلسات الطويلة — أعلى رصيد وأفضل سعر لكل كريدت.', 'For heavy projects and long sessions — the most credits at the best per-credit price.']
+  starter: ['للمهام الخفيفة والتجربة المنتظمة.', 'For light tasks and regular trying out.'],
+  plus: ['للعمل اليومي على مشروع أو اثنين.', 'For everyday work on a project or two.'],
+  pro: ['للمشاريع الكبيرة والجلسات الطويلة.', 'For big projects and long sessions.']
 }
 
 const hash = new URLSearchParams(location.hash.slice(1))
