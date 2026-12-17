@@ -186,10 +186,22 @@ npm run test:all     # كل الاختبارات بما فيها الفحوص ا
 npm run verify:agent-fixes  # حزمة تحقق مختارة
 npm run build        # بناء electron-vite
 npm run dist         # مثبّت .exe في release/
+npm run release      # بناء المثبّت ونشره على GitHub والتحقق من رابط التحميل
 ```
 
 بعد أي تعديل: `typecheck` ثم `test` ثم `build`. الاختبار تأكيد أخير، لا بديل عن قراءة الكود وتتبّع مسار التنفيذ.
 
+
+### نشر إصدار جديد
+
+1. ارفع `version` في `package.json` (مثلاً 1.0.8 → 1.0.9) عبر `npm version <x.y.z> --no-git-tag-version`.
+2. حدّث أرقام الإصدار الثابتة في `billing/` (روابط `releases/download/v…` و`softwareVersion` ومعاملات `?v=`) ليطابق الموقع المنشور الإصدار دون JavaScript.
+3. `npm run typecheck` ثم `npm test` ثم `npm run release`: يبني المثبّت، ويرفع `Pilot-Setup-<v>.exe` و`.blockmap` و`latest.yml` إلى إصدار `v<v>` في مستودع `publish.owner/repo` (بإعادة محاولة وحذف أي رفع ناقص)، ويتحقق أن رابط التحميل يعمل، ثم يكتب هجرة `pilot_windows_version` الجديدة.
+4. طبّق الهجرة الجديدة على Supabase. هذه الخطوة هي ما يحوّل زر التحميل في الموقع الحي إلى الإصدار الجديد: `refreshInstaller` في `billing/config.js` يقرأ `pilot_windows_version` ويستبدل الروابط عند كل فتح للصفحة.
+5. التطبيقات المثبّتة تكتشف التحديث من `latest.yml` (electron-updater) عند التركيز على النافذة أو كل 15 دقيقة، وتنزّله وتعرضه في الشريط العلوي.
+6. commit وpush، ونشر موقع الفوترة على Cloudflare Pages (`npm run build:pages`) عند تغيّر ملفاته.
+
+لا تُطبَّق هجرة رقم الإصدار قبل نجاح الرفع، وإلا يشير زر التحميل إلى ملف غير موجود.
 ---
 
 ## 6. كيف تُضاف أشياء

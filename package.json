@@ -20,6 +20,7 @@
     "check:billing": "node --experimental-vm-modules scripts/check-billing-parse.mjs",
     "build:pages": "npm run check:billing && node scripts/build-pages.mjs",
     "dist": "electron-vite build && electron-builder --win",
+    "release": "electron-vite build && electron-builder --win --publish never && node scripts/publish-release.mjs",
     "postinstall": "electron-builder install-app-deps || exit 0"
   },
   "optionalDependencies": {
