@@ -17,17 +17,17 @@ import { Session, allLive, archiveSessionsForProject, beginRewind, createSession
 import { deleteSkill, importSkillFile, listSkills, saveSkill } from './agent/skills'
 import { addCustomMcp, cancelIntegration, connectIntegration, disconnectIntegration, importMcpServers, listCustomMcps, listIntegrations, refreshIntegration, removeCustomMcp, scanMcpImports, submitIntegrationClient, submitIntegrationToken } from './integrations/hub'
 import { callLlm, fetchModelList } from './providers/llm'
-import { linkLocalAgent, scanLocalAgents } from './env/localAgents'
 import { normalizeBase, resolveHeaderTemplates } from '@shared/endpoint'
 import { preview } from './preview/index'
 import { desktopController } from './desktop/controller'
 import { floatingHud } from './desktop/floatingHud'
 import { db } from './store/db'
-import { getKey, getProvider, getSettings, listProviders, removeProvider, resolveModel, saveProvider, setSettings } from './store/providers'
+import { canManageProviders } from './store/providerAccess'
+import { requireProviderAccess, getKey, getProvider, getSettings, listProviders, removeProvider, resolveModel, saveProvider, setSettings } from './store/providers'
 import { processes } from './tools/processes'
 import { transcribeAudio } from './transcribe'
 import { writeAppConfigFile } from './tools/app'
-import { importStockFile, listStock, readSceneFile, resolveStockPreview, stockFileFor, writeSceneFile } from './tools/game'
+import { readSceneFile, writeSceneFile } from './tools/game'
 import { writeSiteTokensFile } from './tools/site'
 import { assetUrlFor, failExportJob, finishExportJob, montageOutAbs, requestTimelineRender, resolveTimelineFrame, writeExportFrames, writeTimelineFile } from './tools/montage'
 import { answerApproval } from './tools/permission'
@@ -84,7 +84,7 @@ async function tree(dir: string, root: string, depth: number, counter: { n: numb
   return Promise.all(slots)
 }
 
-export function registerIpc() {
+export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'updateState' | 'applyUpdate'>) {
   const own = () => getWindow()
   const fromStudio = (e: Electron.IpcMainInvokeEvent): boolean => {
     const w = own()
@@ -121,7 +121,7 @@ export function registerIpc() {
   h('account:signOut', () => signOutAccount())
   h('account:delete', () => deleteAccount())
 
-  h('providers:list', () => listProviders())
+  h('providers:list', () => ({ providers: listProviders(), canManageProviders: canManageProviders() }))
   h('providers:save', (_e, input: ProviderInput) => {
     const p = saveProvider(input)
     send('providers:changed', null)
@@ -131,13 +131,8 @@ export function registerIpc() {
     removeProvider(id)
     send('providers:changed', null)
   })
-  h('agents:scan', () => scanLocalAgents())
-  h('agents:link', async (_e, id: string, modelIds: string[]) => {
-    const p = await linkLocalAgent(id, Array.isArray(modelIds) ? modelIds : [])
-    send('providers:changed', null)
-    return p
-  })
   h('providers:fetchModels', async (_e, input: Pick<ProviderInput, 'baseUrl' | 'apiKey' | 'apiStyle' | 'id'>) => {
+    requireProviderAccess()
     const stored = input.id ? getProvider(input.id) : undefined
     const reuseStored = !!stored && normalizeBase(String(input.baseUrl ?? '')) === normalizeBase(stored.baseUrl)
     const key = input.apiKey?.trim() || (reuseStored && input.id ? getKey(input.id) : '')
@@ -552,6 +547,8 @@ export function registerIpc() {
   h('window:close', () => own()?.minimize())
   h('window:isMaximized', () => !!own()?.isMaximized())
 
+  h('app:updateState', () => updates.updateState())
+  h('app:applyUpdate', () => updates.applyUpdate())
   h('app:info', (): AppInfo => ({
     version: app.getVersion(),
     electron: process.versions.electron ?? '',
@@ -770,25 +767,6 @@ export function registerIpc() {
     if (typeof scene !== 'string') return false
     if (typeof data === 'string' && data.length <= 12_000_000) return resolveTimelineFrame(requestId, { scene: scene.slice(0, 200), data })
     return resolveTimelineFrame(requestId, { scene: scene.slice(0, 200), error: typeof error === 'string' && error ? error.slice(0, 2000) : 'لم يُرجع العارض صورة' })
-  })
-  h('game:stock', () =>
-    listStock().map((it) => ({ id: it.id, name: it.name, category: it.category, rigged: it.rigged, animations: it.animations, description: it.description, tags: it.tags }))
-  )
-  h('game:stockPreviewResult', (_e, requestId: unknown, data: unknown) => {
-    if (typeof requestId !== 'string' || typeof data !== 'string') return false
-    return resolveStockPreview(requestId, data)
-  })
-  h('game:stockUrl', (_e, id: unknown) => {
-    if (typeof id !== 'string') return null
-    const found = stockFileFor(id)
-    return found ? assetUrlFor(found.abs) : null
-  })
-  h('game:importStock', (_e, id: string, modelId: unknown) => {
-    const s = sessionFor(id)
-    const dir = s.project?.dir ?? getSettings().workspaceRoot
-    if (!dir || typeof modelId !== 'string') return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
-    const r = importStockFile(dir, modelId)
-    return { ok: r.ok, message: r.message, rel: r.rel }
   })
   h('game:readScene', (_e, id: string) => {
     const s = sessionFor(id)

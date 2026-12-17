@@ -6,7 +6,6 @@ import { Readable } from 'stream'
 import electronPkg from 'electron'
 import { model3dAssetKey, parseTimelineText, timelineDuration, type MontageTimeline } from '../../shared/montage'
 import { generateMusicWav } from '../../shared/montageMusic'
-import { stockFileFor } from './game'
 import { send } from '../bus'
 import { clip, exec, resolvePath, underDir } from '../util/index'
 import { Tool, fail, ok, schema } from './types'
@@ -433,11 +432,7 @@ function collectTimelineAssets(cwd: string, tl: MontageTimeline): { ok: true; as
     if (sc.kind === 'model3d') {
       const spec = sc.model3d
       const key = model3dAssetKey(spec)
-      if (spec?.stock) {
-        const found = stockFileFor(spec.stock)
-        if (!found) return { ok: false, message: `مجسّم مخزون غير معروف للمشهد ${sc.id}: ${spec.stock} — اعرض المخزون بـ game_assets action=list ثم انسخ id كما هو.` }
-        if (key && !(key in assets)) assets[key] = assetUrlFor(found.abs)
-      } else if (spec?.src) {
+      if (spec?.src) {
         const abs = resolvePath(cwd, spec.src)
         let assetIsFile = false
         try { assetIsFile = statSync(abs).isFile() } catch {}
@@ -896,7 +891,7 @@ export const montageTools: Tool[] = [
   {
     name: 'montage_timeline',
     description:
-      'Read or write the shared montage timeline at .agent/montage.json — the same file the Stage Montage pane renders and edits. Shape: {title,theme,width,height,fps,scenes:[{id,kind:text|clip|image|color|draw|character|model3d,text,src,code,duration,fontSize,color,background,fit,trimStart,theme,character:{path:[{at,value}],mood:[{at,value}],slump:[{at,value}],scale,groundY,shirt,pants,hair},model3d:{stock (bundled CC0 stock id) XOR src (project .glb path) XOR figure:"cartoon",animation (clip name, case-insensitive substring),skin,shirt,pants,hair,position:[x,y,z],rotation:[x,y,z],scale,spinY,bob,ground,camera:{distance,height,azimuth,orbit}},transitionIn,transitionDuration}],audio:{src,volume,fadeIn,fadeOut,generated:{bpm,root,mode,seed,style}},render:{out,codec}}. Write validates every present field and stores one canonical normalized form (defaults filled once: 1920x1080@30, theme sunrise, duration 3, fontSize 72, fade 0.5). draw scenes carry JS code drawing the frame from local time t (see the video-montage-pro skill); character scenes are declarative animated characters over themed scenery; model3d scenes render a real 3D model (built-in animated cartoon figure, one of the 710 bundled CC0 stock models by id via game_assets action=list, or a project .glb) with a deterministic camera (auto-fit distance, azimuth/orbit turntable, spin and bob) so the same t always yields the same frame; generated audio is synthesized music so no audio file is needed.',
+      'Read or write the shared montage timeline at .agent/montage.json — the same file the Stage Montage pane renders and edits. Shape: {title,theme,width,height,fps,scenes:[{id,kind:text|clip|image|color|draw|character|model3d,text,src,code,duration,fontSize,color,background,fit,trimStart,theme,character:{path:[{at,value}],mood:[{at,value}],slump:[{at,value}],scale,groundY,shirt,pants,hair},model3d:{src (project .glb path) XOR figure:"cartoon",animation (clip name, case-insensitive substring),skin,shirt,pants,hair,position:[x,y,z],rotation:[x,y,z],scale,spinY,bob,ground,camera:{distance,height,azimuth,orbit}},transitionIn,transitionDuration}],audio:{src,volume,fadeIn,fadeOut,generated:{bpm,root,mode,seed,style}},render:{out,codec}}. Write validates every present field and stores one canonical normalized form (defaults filled once: 1920x1080@30, theme sunrise, duration 3, fontSize 72, fade 0.5). draw scenes carry JS code drawing the frame from local time t (see the video-montage-pro skill); character scenes are declarative animated characters over themed scenery; model3d scenes render a real 3D model (built-in animated cartoon figure, or a project .glb) with a deterministic camera (auto-fit distance, azimuth/orbit turntable, spin and bob) so the same t always yields the same frame; generated audio is synthesized music so no audio file is needed.',
     schema: schema(
       {
         action: { type: 'string', enum: ['read', 'write'], description: 'read returns the timeline JSON; write saves content' },

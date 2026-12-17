@@ -1,11 +1,12 @@
 import { SUPABASE_URL, PUBLISHABLE_KEY, createCheckoutTicket } from './config.js?v=4'
+import { clearSessionIfUnchanged, readBrowserSession, restoreSession, sessionFromToken, storeBrowserSession } from './auth-flow.js?v=1'
 import './effects.js?v=2'
 
 import { siteLanguage } from './site-language.js?v=4'
 
 const copy = {
-  title: ['باقات مدار — Pilot', 'Madar plans — Pilot'],
-  madar: ['مدار', 'Madar'],
+  title: ['باقات Pilot', 'Pilot plans'],
+  madar: ['Pilot', 'Pilot'],
   nav: ['التنقل الرئيسي', 'Main navigation'],
   navHome: ['الرئيسية', 'Home'],
   navAccount: ['تسجيل الدخول', 'Sign in'],
@@ -13,8 +14,8 @@ const copy = {
   navPlans: ['الباقات', 'Plans'],
   navHelp: ['الأسئلة الشائعة', 'FAQ'],
   navDownload: ['التحميل', 'Download'],
-  headline: ['رصيد مدار… بقدر ما تبني', 'Madar credits — sized to what you build'],
-  intro: ['اختر باقتك الشهرية وسيُضاف رصيدها إلى حسابك مع كل دفعة مؤكدة. تابع الرصيد والاستهلاك والحالة من داخل Pilot نفسه — بلا لوحات جانبية ولا مفاجآت.', 'Pick a monthly plan and its credits land in your account with every confirmed payment. Track balance, usage and status right inside Pilot — no side dashboards, no surprises.'],
+  headline: ['رصيد Pilot… بقدر ما تبني', 'Pilot credits — sized to what you build'],
+  intro: ['كل باقة تشمل Pilot Lite وPilot وPilot Pro وإضافة مزوّدك الخاص. اختر رصيدك الشهري.', 'All plans include Pilot Lite, Pilot and Pilot Pro plus support for your own provider. Choose your monthly credits.'],
   compare: ['قارن الباقات', 'Compare plans'],
   wallet: ['رصيد باقة Plus', 'Plus credit allotment'],
   creditUnit: ['كريدت', 'credits'],
@@ -35,7 +36,7 @@ const copy = {
   signInContinue: ['سجّل الدخول للمتابعة', 'Sign in to continue'],
   checkoutFailed: ['تعذّر فتح صفحة الدفع هذه المرة، ولم يصلنا تأكيد شراء. حاول لاحقًا — وإن أكملت الدفع في Gumroad فعلًا فتحقق من إيصالك قبل المحاولة مجددًا كي لا تدفع مرتين.', 'Checkout could not open this time and no purchase was confirmed. Try again later — and if you did complete payment in Gumroad, check your receipt before retrying so you do not pay twice.'],
   checkoutUnavailable: ['الباقة ظاهرة للمعاينة، لكن تجهيز صفحة دفع Gumroad تعذّر هذه المرة — لم تُفتح أي صفحة دفع. حاول مجددًا بعد قليل.', 'The plan shows as previewable, but preparing your Gumroad checkout failed this time — no checkout page was opened. Try again shortly.'],
-  checkoutExpired: ['انتهت صلاحية جلسة الدفع هذه. سجّل الدخول مجدداً ثم تابع إلى الدفع.', 'This checkout session expired. Sign in again, then continue to payment.'],
+  checkoutExpired: ['انتهت جلسة دخولك. سجّل الدخول مجددًا وسنعيدك إلى هذه الباقة مباشرة.', 'Your sign-in session ended. Sign in again and we will bring you straight back to this plan.'],
   checkoutPending: ['جارٍ تجهيز صفحة دفع آمنة عبر Gumroad…', 'Preparing secure Gumroad checkout…'],
   retry: ['إعادة المحاولة', 'Try again'],
   month: ['/ شهريًا', '/ month'],
@@ -48,7 +49,7 @@ const copy = {
   q1: ['أين أرى رصيدي؟', 'Where can I see my balance?'],
   a1: ['من قسم الاشتراك داخل Pilot: الرصيد المتاح والمحجوز واستهلاكك الأخير في مكان واحد.', 'From the Subscription section in Pilot: available and reserved balance plus recent usage, in one place.'],
   q2: ['ما الذي يستهلك الكريدت بالضبط؟', 'What exactly uses credits?'],
-  a2: ['طلبات نموذج مدار المدمج فقط، وتُحتسب بعد كل رد حسب رموز الإدخال والإخراج ومعدل باقتك. أما مفاتيح المزوّدين الخاصة بك فتبقى على حساباتهم ولا تمس رصيد مدار.', 'Only built-in Madar model requests, settled after each reply from input/output tokens at your plan rate. Your own provider keys stay on their accounts and never touch your Madar balance.'],
+  a2: ['طلبات نموذج Pilot المدمج فقط، وتُحتسب بعد كل رد حسب رموز الإدخال والإخراج ومعدل باقتك. أما مفاتيح المزوّدين الخاصة بك فتبقى على حساباتهم ولا تمس رصيد Pilot.', 'Only built-in Pilot model requests, settled after each reply from input/output tokens at your plan rate. Your own provider keys stay on their accounts and never touch your Pilot balance.'],
   q3: ['كيف أوقف التجديد؟', 'How do I stop renewal?'],
   a3: ['من رابط إدارة الاشتراك الموجود في إيصال Gumroad: السعر وموعد التجديد ظاهران دائمًا قبل الدفع، وبدون أي التزام بعد الإلغاء.', 'From the manage-subscription link in your Gumroad receipt: price and renewal date are always shown before payment, with no commitment after you cancel.'],
   q4: ['دفعت ولم يظهر الرصيد، ماذا أفعل؟', 'I paid but credits are missing — what now?'],
@@ -65,12 +66,12 @@ const descriptions = {
 }
 
 const hash = new URLSearchParams(location.hash.slice(1))
-let ticket = hash.has('bridge') ? null : hash.get('ticket')
 const selectedPlan = hash.get('plan')
 const bridgeTicket = hash.get('bridge')
-let bridgeSession
-let bridgeEmail = null
-if (ticket || bridgeTicket) history.replaceState(null, '', '#plans')
+let autoCheckout = hash.get('resume') === '1'
+let account = readBrowserSession(localStorage)
+let bridgeStatus = ''
+if (selectedPlan || bridgeTicket) history.replaceState(null, '', '#plans')
 
 const catalog = document.getElementById('catalog')
 const status = document.getElementById('status')
@@ -140,27 +141,27 @@ function render() {
   announce(statusKey)
 }
 
+function localPage(page) {
+  const url = new URL(page, location.href)
+  if (lang === 'en') url.searchParams.set('lang', 'en')
+  return url
+}
+
 function translate() {
   lang = document.documentElement.lang
   const navAccount = document.querySelector('.nav-account')
-  if (navAccount && navAccount.dataset.session === 'true' && !bridgeEmail) {
-    navAccount.textContent = msg('myAccount')
-    navAccount.setAttribute('title', msg('myAccount'))
-  } else if (navAccount && !bridgeEmail) {
-    navAccount.textContent = msg('navAccount')
-    delete navAccount.dataset.bridge
-    navAccount.removeAttribute('title')
-  }
-  if (navAccount && bridgeEmail) {
-    navAccount.textContent = bridgeEmail
-    navAccount.dataset.bridge = 'true'
-    navAccount.setAttribute('title', bridgeEmail)
+  if (navAccount) {
+    navAccount.href = localPage(account ? './account.html' : './sign-in.html').href
+    navAccount.textContent = msg(account ? 'myAccount' : 'navAccount')
+    if (account) {
+      navAccount.title = account.email
+      navAccount.dataset.session = 'true'
+    } else {
+      navAccount.removeAttribute('title')
+      delete navAccount.dataset.session
+    }
   }
   render()
-}
-
-function canCheckout(plan) {
-  return bridgeSession || (selectedPlan === plan.id && ticket)
 }
 
 function openReview(plan) {
@@ -168,18 +169,17 @@ function openReview(plan) {
   document.getElementById('review-title').textContent = plan.name
   document.getElementById('review-price').textContent = price(plan.price_usd_cents)
   document.getElementById('review-credits').textContent = localNumber(plan.credits) + ' ' + msg('creditUnit')
-  pay.textContent = canCheckout(plan) ? msg('subscribe') : msg('signInContinue')
+  pay.textContent = msg(account ? 'subscribe' : 'signInContinue')
   reviewStatus.hidden = true
   dialog.showModal()
 }
 
 pay.addEventListener('click', () => {
   if (!reviewedPlan || checkoutBusy) return
-  if (canCheckout(reviewedPlan)) void checkout(reviewedPlan.id)
+  if (account) void checkout(reviewedPlan.id)
   else {
-    const signIn = new URL('./sign-in.html', location.href)
+    const signIn = localPage('./sign-in.html')
     signIn.searchParams.set('plan', reviewedPlan.id)
-    if (lang === 'en') signIn.searchParams.set('lang', 'en')
     location.assign(signIn.href)
   }
 })
@@ -209,14 +209,16 @@ async function loadCatalog() {
     catalog.setAttribute('aria-busy', 'false')
     render()
   }
-  if (bridgeSession && plans.length) announce('bridgeReady')
-  else if (bridgeTicket && plans.length) announce('bridgeFailed')
-  if (bridgeSession || ticket) reviewSelection()
+  if (bridgeStatus && plans.length) announce(bridgeStatus)
+  if (selectedPlan) reviewSelection()
 }
 
 function reviewSelection() {
   const plan = plans.find(item => item.id === selectedPlan && item.checkout_available)
-  if (plan) openReview(plan)
+  if (!plan) return
+  openReview(plan)
+  if (account && autoCheckout) void checkout(plan.id)
+  autoCheckout = false
 }
 
 async function checkout(plan) {
@@ -225,8 +227,14 @@ async function checkout(plan) {
   reviewStatus.hidden = false
   reviewStatus.textContent = msg('checkoutPending')
   try {
-    const paymentTicket = bridgeSession ? await createCheckoutTicket(bridgeSession, plan) : ticket
-    if (!paymentTicket) throw new Error('checkout_expired')
+    const saved = (await restoreSession(localStorage)) ?? readBrowserSession(localStorage)
+    if (!saved) throw new Error('checkout_expired')
+    account = saved
+    const paymentTicket = await createCheckoutTicket(saved.access_token, plan)
+    if (!paymentTicket) {
+      clearSessionIfUnchanged(localStorage, saved)
+      throw new Error('checkout_expired')
+    }
     const response = await fetch(SUPABASE_URL + '/functions/v1/billing-checkout', {
       method: 'POST',
       headers: { apikey: PUBLISHABLE_KEY, 'content-type': 'application/json' },
@@ -241,12 +249,9 @@ async function checkout(plan) {
     location.assign(url.href)
   } catch (error) {
     if (error instanceof Error && error.message === 'checkout_expired') {
-      ticket = null
-      bridgeSession = null
-      bridgeEmail = null
+      account = null
       pay.textContent = msg('signInContinue')
       translate()
-      announce('')
     }
     reviewStatus.textContent = msg(
       error instanceof Error && error.message === 'checkout_unavailable'
@@ -278,10 +283,10 @@ async function connectBridge(rawTicket) {
     signal: AbortSignal.timeout(10000)
   })
   if (!verify.ok) throw new Error('bridge_verify')
-  const sessionData = await verify.json()
-  if (typeof sessionData.access_token !== 'string' || !sessionData.user?.email_confirmed_at) throw new Error('bridge_verify')
-  bridgeSession = sessionData.access_token
-  bridgeEmail = exchanged.email
+  const saved = sessionFromToken(await verify.json())
+  if (!saved) throw new Error('bridge_verify')
+  storeBrowserSession(localStorage, saved)
+  account = saved
 }
 
 retry.addEventListener('click', () => { void loadCatalog() })
@@ -290,11 +295,16 @@ async function start() {
   if (bridgeTicket) {
     try {
       await connectBridge(bridgeTicket)
-      translate()
+      autoCheckout = true
+      bridgeStatus = 'bridgeReady'
     } catch {
-      announce('bridgeFailed')
+      autoCheckout = false
+      bridgeStatus = 'bridgeFailed'
     }
+  } else {
+    account = (await restoreSession(localStorage)) ?? readBrowserSession(localStorage)
   }
+  translate()
   await loadCatalog()
 }
 void start()

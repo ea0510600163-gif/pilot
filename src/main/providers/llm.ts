@@ -34,6 +34,7 @@ async function finishCall(req: LlmRequest, call: Promise<LlmResult>): Promise<Ll
 }
 
 export async function callLlm(req: LlmRequest, h: LlmHandlers): Promise<LlmResult> {
+  req.target.checkAccess?.()
   const native = req.target.model.tools && req.tools.length > 0
   const onThinking = h.onThinking ?? (() => {})
   const onToolStart = h.onToolStart ?? (() => {})

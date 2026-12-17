@@ -174,7 +174,7 @@ export default function ProviderForm({ initial, onDone, onCancel, onDirty }: { i
   const form = (
     <div className="provider-form">
       <div>
-        {madar ? <p className="set-hint">{L(lang, 'مدار يستخدم جلسة حسابك ورصيد Pilot؛ لا يحتاج مفتاح مزود.', 'Madar uses your Pilot account and credits; no provider key is needed.')}</p> : <>
+        {madar ? <p className="set-hint">{L(lang, 'Pilot يستخدم جلسة حسابك ورصيد Pilot؛ لا يحتاج مفتاح مزود.', 'Pilot uses your Pilot account and credits; no provider key is needed.')}</p> : <>
           <div className="provider-key-head">
             <label className="set-label" htmlFor={keyId}>{L(lang, 'مفتاح API', 'API key')}</label>
             {preset?.keyUrl && <a href={preset.keyUrl} target="_blank" rel="noreferrer noopener">{L(lang, 'إنشاء مفتاح', 'Get a key')} <ExternalLink size={13} /></a>}

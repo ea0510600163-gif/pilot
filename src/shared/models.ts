@@ -2,6 +2,10 @@ import type { ApiStyle, ModelInfo } from './types'
 import { CODECRAFT, OPENCODE_GO, makeModelInfo as m } from './catalogs'
 import { MADAR_ENDPOINT } from './accountService'
 
+export function outputBudget(model: ModelInfo, limit: number): number {
+  return Math.max(1024, Math.min(limit, model.maxOutput ?? 64_000, Math.floor(model.contextWindow * 0.5)))
+}
+
 export function inferModel(id: string): ModelInfo {
   const rawId = typeof id === 'string' ? id : ''
   const s = rawId.toLowerCase()
@@ -44,8 +48,7 @@ export const MADAR_MODELS: ModelInfo[] = [
 
 export const PRESETS: Preset[] = [
   {
-    name: 'Madar',
-    nameAr: 'مدار',
+    name: 'Pilot',
     baseUrl: MADAR_ENDPOINT,
     apiStyle: 'openai',
     models: MADAR_MODELS

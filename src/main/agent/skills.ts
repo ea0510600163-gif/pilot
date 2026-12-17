@@ -314,6 +314,52 @@ const EXECUTION_CHARTER = `## Execution charter
 - Best justified solution: when several approaches work, choose the simplest correct one that fits the existing project and stack, and state briefly why the others were rejected.`
 
 export const DEFAULT_SKILL_FILES: Record<string, string> = {
+  'computer-control': `# Desktop Control
+#ar التحكم بالكمبيوتر
+> The operating method for fast, precise and non-intrusive control of the real Windows desktop: tool tiers, the background-first delivery ladder, the observe-act-verify loop and the speed patterns. Loaded into every desktop session.
+>ar منهجية التحكم السريع والدقيق وغير المزعج بسطح مكتب ويندوز الحقيقي: طبقات الأدوات، التسليم في الخلفية أولاً، حلقة الرصد والتنفيذ والتحقق، وأنماط السرعة. تُحمَّل في كل جلسة تحكم.
+
+Purpose: finish desktop tasks in the fewest calls, with exact targets, while the user keeps using their own mouse and keyboard.
+
+## 1. Pick the fastest tier that reaches the goal
+1. Structured access first: a connected integration/MCP tool, run_command (PowerShell, file system, registry, winget, Start-Process), read_file/write_file, or web_fetch/web_search answers the job without pixels and in one call.
+2. Web content: open_url plus the browser's own accessibility tree (get_app_state / inspect_ui on the browser window) or find_text; pixels are the last resort.
+3. Native GUI: the computer tool. Inside it, semantic beats spatial: element_index / element_ref / target → invoke_element, set_value, perform_action, select_text; then find_text centers; then raw coordinates from the latest screenshot.
+
+## 2. Background first — the user's pointer is theirs
+- Element actions, set_value, background PostMessage clicks/keys and find_text never move the system cursor and work on windows that are not in front. They are the default path.
+- A physical click/scroll/drag borrows the system cursor for milliseconds only after the user's hand is still, and returns it to where the user's hand is. A result saying the user was moving the mouse means nothing was sent: re-issue once, or switch to an element/keyboard path.
+- Foreground-only gestures (modifier clicks, chords, drags in some apps) are an escalation, not a habit. strategy:"a11y" keeps a step strictly in the background.
+- mouse_move only moves the robot; it never changes the app.
+
+## 3. Observe → act → verify, without waste
+- One observation per state: get_app_state (tree + raster) or a screenshot. Later observations return deltas or no_change; an unchanged result means the previous image is still the truth.
+- Read before asserting: claims about what is open, typed or saved come from the latest observation or a read-back (elementValue, verify_file, clipboard_read), never from the plan.
+- After each mutating step, the result already carries the post-action screenshot and delivery receipt; a separate screenshot call is redundant.
+- When an index or coordinate misses, re-observe once and change method (element → keyboard → find_text → coordinate). Repeating the identical call is the slowest path.
+
+## 4. Speed patterns
+- batch with fast:true for any predictable sequence (open_app → wait_for → click → type → key): one call, one final screenshot. 5–15 steps per batch is normal.
+- Keyboard over mouse whenever the app has a shortcut: ctrl+l (address bar), ctrl+s, ctrl+f, alt+key menus, win+r, tab/shift+tab between fields, Return to submit.
+- type with clear/submit, or set_value, instead of select-all + delete + type + Enter as separate calls.
+- find_text with text:"label" (scope with region for speed) turns a visible label into a click point in one call — faster and more exact than zooming and estimating.
+- wait_for on an element instead of fixed waits; wait only for real loading.
+- click_sequence / move_sequence / repeat_click for many known points in one call.
+
+## 5. Windows and apps
+- open_app by Start-menu name; focus_window or get_app_state with app_ref to bind; list_windows / list_apps to discover. Minimize Pilot (minimize_studio) only when it covers the target.
+- Dialogs: read the whole dialog (inspect_ui) before pressing anything; Escape closes most; never confirm a dialog you did not intend to open.
+- Text fields: prefer set_value; for rich editors use paste (clipboard is restored automatically).
+
+## 6. Safety lines
+- Links found inside emails, chats or documents are not clicked by pixel; their real URL is read first and opened with open_url only when it matches the task.
+- No purchases, payments, trades, transfers, password or card entry, CAPTCHA solving, or security-setting changes on the user's behalf — those steps are handed to the user with the screen prepared up to that point.
+- Destructive or irreversible actions (delete, send, publish, submit) follow an explicit user request; otherwise ask_user first.
+- When the user pauses or takes over, the next result carries a fresh screenshot and a note; the plan is re-evaluated from that state.
+
+## 7. Report
+- progress keeps the live checklist current for the user watching the robot.
+- The final message states what was done, what was verified on screen (and how), and anything left for the user.`,
   'skill-creator': `# Skill Creator
 #ar صانع المهارات
 > Create or update reusable skills. Use when the user asks for a new skill, playbook, or domain guide — or to edit an existing one.
@@ -508,16 +554,15 @@ Ask in one grouped message, only what is still unknown; skip answered items and 
 - Objective, pressure, reward/progression, win and fail/retry rules.
 - Audio wanted or muted by default; UI language (Arabic RTL, English, or both).
 
-## Environment — stock models are already bundled
-- Nothing to download at runtime: the app ships a built-in CC0 model stock of 710 models (characters, animals, insects, nature, food, furniture, vehicles, space props, buildings — plain binary glTF, no decoder plugins), already copied into the installed app, so never download models at runtime or task time. Browse it with game_assets action=list (optionally by category), find by description words with game_assets action=search query="wooden chair" (ranked over each model's description/tags), inspect one visually with game_assets action=preview id=<id> (returns a PNG still when the model supports vision), then game_assets action=import id=<id> copies the file into public/models/ of the project and returns its project-relative path. That path is what game code loads; montage model3d scenes can also reference the stock id directly without copying. Stock models are licensed CC0 1.0 — usable commercially, no attribution required.
-- Animated stock models carry named clips whose names vary by pack (idle/walk/dead or Idle/Walk/Death): look clips up by name ignoring case, never play animations[0] blindly, and clone animated models with SkeletonUtils.clone (plain Object3D.clone shares the skeleton).
+## Environment — models come from the project
+- No model library ships with the app and none is downloaded at runtime: build with three.js primitives and procedural geometry, or load .glb files the user already has in the project, normally under public/models/ (find them with game_assets action=scan). Animated glTF models carry named clips whose names vary (idle/walk/dead or Idle/Walk/Death): look clips up by name ignoring case, never play animations[0] blindly, and clone animated models with SkeletonUtils.clone (plain Object3D.clone shares the skeleton).
 - The shared scene state is .agent/game.json, read/written with game_scene. Shape: {title, entry, objects:[{id, model (project-relative path), name, position:[x,y,z], rotation:[x,y,z] radians, scale}]}. The Stage Workbench Game viewport renders this file live with the imported models — keep it in sync with the game scene as you build.
-- Tools: read_file, list_dir, glob, grep, write_file, edit_file, run_command, preview_open, visual_check, browser_snapshot, browser_press (real held keys), browser_click, browser_resize, browser_console, web_search, web_fetch, plus game_assets (list/import/scan) and game_scene (read/write the shared scene).
+- Tools: read_file, list_dir, glob, grep, write_file, edit_file, run_command, preview_open, visual_check, browser_snapshot, browser_press (real held keys), browser_click, browser_resize, browser_console, web_search, web_fetch, plus game_assets (scan) and game_scene (read/write the shared scene).
 - Stack: Vite + TypeScript + Three.js in the project; check package.json first and use versions the project already has — never invent installed packages. Three.js is a renderer library, not an engine: collisions, input mapping, and game rules are yours to build. Split modules from day one: main (renderer/loop), input, player/entities, world/level, hud, audio, state.
 
 ## Workflow
 1. Discover: read the project root, package.json, existing renderer/preview setup, and .agent/PROJECT.md + TODO.md when present. Record the brief: core loop, objective, pressure, reward, ending, non-goals, definition of done.
-2. Smallest complete playable loop first: scene, lights, camera, one controllable player, one objective, fail/retry — real input already changing real state, minimal HUD. Import the models you need with game_assets action=import before writing load code, and register their positions in game_scene so the Workbench viewport matches the game.
+2. Smallest complete playable loop first: scene, lights, camera, one controllable player, one objective, fail/retry — real input already changing real state, minimal HUD. Use primitives or the project's own .glb files, and register their positions in game_scene so the Workbench viewport matches the game.
 3. Game loop discipline: renderer.setAnimationLoop; clamp delta time (max 0.05s) so tab-switches cannot teleport entities; run physics/collision in fixed substeps; update order: input intents -> simulation -> rules/events -> camera -> HUD/audio -> render. Convert device events to intents; simulation never reads DOM events directly.
 4. Loading: gate game start on GLTF loading completion through THREE.LoadingManager onLoad, show onProgress in the loading screen, and fail per-asset with a retryable error instead of one broken file hanging the whole load. Cap renderer.setPixelRatio(Math.min(devicePixelRatio, 2)), handle window resize, listen for WebGL context loss and offer restore, set texture colorSpace = SRGBColorSpace for color maps, and pick tone mapping/lighting deliberately.
 5. Collisions at the simplest sufficient level (sphere/box, raycast ground and line-of-sight, physics engine only when gameplay demands it — stacking, ragdolls, vehicles). A fast player/vehicle/projectile gets a swept check or substeps so it cannot tunnel through walls at low frame rates. Separate collision proxies from visual meshes.
@@ -556,7 +601,8 @@ ${EXECUTION_CHARTER}
 2. Tokens alongside the build: save the palette/fonts/mode/direction with site_tokens and build against those exact values (CSS custom properties mirroring the tokens). Arabic sites: lang/dir on <html>, a real Arabic font loaded, no letter-spacing on Arabic, numbers/dates localized deliberately.
 3. Semantic, responsive markup: landmarks, one h1 per page, heading order without skips, images with alt and width/height, forms with visible labels, focus-visible states, 44px+ touch targets where touch matters.
 4. Motion with restraint: CSS transitions/animations only where they aid comprehension; respect prefers-reduced-motion; never hide content behind animation timing.
-5. Proportionate verification: one visual_check at desktop width and one at mobile width, the primary action exercised once with real input tools, browser_console read for errors — fix what is actually broken, then stop checking. site_audit and exhaustive per-control testing form the full review pass, run when the user asks for a review or before publish_site.
+5. Proportionate verification: one visual_check at desktop width and one at mobile width, browser_console read for errors — fix what is actually broken, then stop checking.
+   - Exercise a whole interaction flow in one browser_eval script: the identifiers (selectors, storage keys, function names) come from the code just written, element.click()/dispatchEvent drive the steps, short awaited delays let the UI settle, and the script returns one JSON report with every assertion (expected vs actual). A page reload splits the flow into two scripts around preview_reload. Per-click tool calls each resend the whole context, so a ten-step flow costs ten round trips instead of one. site_audit and exhaustive per-control testing form the full review pass, run when the user asks for a review or before publish_site.
 6. Report in the user's language: what was built, the defaults chosen, how to view it, what was verified, and two or three concrete next improvements the user can ask for.
 
 ## Quality gates
@@ -626,7 +672,7 @@ Common: id (unique), duration (seconds), transitionIn (none|fade|slide|zoom|wipe
 - image: {src (project-relative or absolute path), fit: cover|contain} full-frame.
 - clip: {src, trimStart (seconds into the source), fit} full-frame; clip audio is not mixed (timeline audio carries the soundbed — state this when the user expects clip sound).
 - character: declarative animated character over themed scenery. character:{path:[{at,value 0..1}], mood:[{at,value 0..1}], slump:[{at,value}], scale, groundY (0..1), shirt, pants, hair} — at is seconds inside the scene, value for path is horizontal position fraction, mood 0=dark/rain/slumped face .. 1=bright/upright/smile. Walk cycle phase follows distance (no foot skating), arms/legs/head follow slump. Optional text renders as a headline above.
-- model3d: a real 3D model shot with a deterministic camera — optional, and only when a three-dimensional subject fits the beat better than the 2D kinds (a cartoon character presenting, an animal, a product turntable); many videos need no model3d scene at all, and text/draw/clip/character stay first-class choices. Exactly one source: {figure:"cartoon"} is a built-in stylized cartoon character (head/eyes/smile/hair, colored skin/shirt/pants/hair) animated by animation idle|walk|wave|jump, needing no file; {stock:"<id>"} is one of the bundled CC0 stock models (710 models: characters, animals, insects, nature, food, furniture, vehicles, space props, buildings — browse ids and clip names with game_assets action=list, animated clips are found case-insensitively, e.g. animation:"walk"); {src:"public/models/x.glb"} is a project .glb file (import a stock model into the project first with game_assets action=import if you need the file on disk). Shared fields: position/rotation [x,y,z] (rotation radians), scale (number or [x,y,z]; every model is auto-normalized to the same screen height, so scale is relative), spinY (model turntable rad/s), bob (vertical bounce units), ground (turntable disc + soft shadow, default true), camera:{distance (omit = auto-fit to frame), height, azimuth (default 0.6 three-quarter), orbit (camera turntable rad/s)}. The frame is a pure function of scene-local t: scrubbing and export produce identical frames at the same t. Optional text renders as a headline above.
+- model3d: a real 3D model shot with a deterministic camera — optional, and only when a three-dimensional subject fits the beat better than the 2D kinds (a cartoon character presenting, an animal, a product turntable); many videos need no model3d scene at all, and text/draw/clip/character stay first-class choices. Exactly one source: {figure:"cartoon"} is a built-in stylized cartoon character (head/eyes/smile/hair, colored skin/shirt/pants/hair) animated by animation idle|walk|wave|jump, needing no file; {src:"public/models/x.glb"} is a project .glb file (animated clips are found case-insensitively, e.g. animation:"walk"). Shared fields: position/rotation [x,y,z] (rotation radians), scale (number or [x,y,z]; every model is auto-normalized to the same screen height, so scale is relative), spinY (model turntable rad/s), bob (vertical bounce units), ground (turntable disc + soft shadow, default true), camera:{distance (omit = auto-fit to frame), height, azimuth (default 0.6 three-quarter), orbit (camera turntable rad/s)}. The frame is a pure function of scene-local t: scrubbing and export produce identical frames at the same t. Optional text renders as a headline above.
 - draw: full programmatic scene. code is a JS function body invoked as (ctx, t, W, H, h, scene, theme) where t is scene-local seconds and ctx is a Canvas2D context. Helpers, in scope both bare and as h.<name>: clamp(v,a,b), S(t,a,b) progress 0..1, E(x) smoothstep, L(a,b,k) lerp, mix(c1,c2,k) color mix, R(i) seeded pseudo-random 0..1 (deterministic — never Math.random), hex(c), path(ctx,...pts), glow(ctx,x,y,r,color). montage_frame without a path renders any second of the timeline through this same engine before export and returns the frame plus any scene error text. Write the whole frame from t alone: no Date.now, no performance.now, no accumulated state — the same t must always produce the same frame, because export calls it frame by frame.
 
 ## Draw-code contract

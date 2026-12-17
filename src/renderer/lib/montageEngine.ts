@@ -514,7 +514,6 @@ function drawTransformFor(scene: MontageScene, tp: number, W: number, H: number)
 
 function model3dLabel(scene: MontageScene): string {
   const spec = scene.model3d
-  if (spec?.stock) return spec.stock
   if (spec?.src) return spec.src.split('/').pop() ?? spec.src
   if (spec?.figure) return `cartoon · ${spec.animation ?? 'idle'}`
   return 'model3d'

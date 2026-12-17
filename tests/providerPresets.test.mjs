@@ -5,10 +5,10 @@ import { catalogIssues } from './helpers/catalogIssues.mjs'
 
 const at = (name) => PRESETS.find((p) => p.name === name)
 
-test('SubQ remains behind Madar and is not offered as a direct client preset', () => {
+test('SubQ remains behind Pilot and is not offered as a direct client preset', () => {
   assert.equal(at('SubQ Savant'), undefined)
-  assert.deepEqual(at('Madar')?.models.map((x) => x.id), ['pilot-lite', 'pilot', 'pilot-pro'])
-  assert.equal(at('Madar')?.models[0]?.maxOutput, 32_000)
+  assert.deepEqual(at('Pilot')?.models.map((x) => x.id), ['pilot-lite', 'pilot', 'pilot-pro'])
+  assert.equal(at('Pilot')?.models[0]?.maxOutput, 32_000)
 })
 
 test('المزوّدون الجاهزون يغطون المنصات المطلوبة', () => {
@@ -28,9 +28,9 @@ test('المزوّدون الجاهزون يغطون المنصات المطلو
   assert.equal(PRESETS.length, 15)
   assert.equal(at('Meta')?.apiStyle, 'openai')
   assert.equal(at('Meta')?.models[0]?.id, 'muse-ember-1.1')
-  assert.equal(at('Madar')?.apiStyle, 'openai')
-  assert.deepEqual(at('Madar')?.models.map((x) => x.id), ['pilot-lite', 'pilot', 'pilot-pro'])
-  assert.equal(at('Madar')?.models[0]?.maxOutput, 32_000)
+  assert.equal(at('Pilot')?.apiStyle, 'openai')
+  assert.deepEqual(at('Pilot')?.models.map((x) => x.id), ['pilot-lite', 'pilot', 'pilot-pro'])
+  assert.equal(at('Pilot')?.models[0]?.maxOutput, 32_000)
 })
 
 test('كل مزوّد جاهز بمفتاح له رابط مفتاح ووثائق رسميان', () => {

@@ -1,37 +1,21 @@
-import { Code2, Cpu, Plug, Sparkles, type LucideIcon } from 'lucide-react'
+import { Plug } from 'lucide-react'
+import pilot from '@/assets/logo.png'
 
-const images = import.meta.glob<string>('../assets/provider-imgs/*.png', { eager: true, query: '?url', import: 'default' })
-
-const brands: Record<string, { slug: string; tone?: string; fallback?: LucideIcon }> = {
-  'SubQ Savant': { slug: 'subq', tone: 'sky', fallback: Cpu },
-  Madar: { slug: 'madar', tone: 'jade', fallback: Sparkles },
-  OpenAI: { slug: 'openai' },
-  Anthropic: { slug: 'anthropic', tone: 'coral' },
-  DeepSeek: { slug: 'deepseek', tone: 'sky' },
-  'DeepSeek (Anthropic)': { slug: 'deepseek', tone: 'sky' },
-  'Google Gemini': { slug: 'gemini', tone: 'sky' },
-  Grok: { slug: 'grok' },
-  Groq: { slug: 'groq', tone: 'coral' },
-  Mistral: { slug: 'mistral', tone: 'brass-hi' },
-  Meta: { slug: 'meta', tone: 'sky' },
-  OpenRouter: { slug: 'openrouter' },
-  'OpenCode Go': { slug: 'opencode', tone: 'jade' },
-  'OpenCode': { slug: 'opencode', tone: 'jade' },
-  'CodeCraft API': { slug: 'codecraft', tone: 'jade', fallback: Code2 },
-  'DeepAI Code': { slug: 'deepai', tone: 'brass-hi', fallback: Sparkles },
-  'Kilo Code': { slug: 'kilocode', tone: 'sky', fallback: Code2 },
-  'محلي (Ollama)': { slug: 'ollama' },
-  'Ollama Cloud': { slug: 'ollama' }
+const images = import.meta.glob<string>('../assets/provider-imgs/*.{svg,png}', { eager: true, query: '?url', import: 'default' })
+const aliases: Record<string, string> = {
+  'DeepSeek (Anthropic)': 'deepseek',
+  'Google Gemini': 'gemini',
+  'OpenCode Go': 'opencode',
+  'CodeCraft API': 'codecraft',
+  'محلي (Ollama)': 'ollama',
+  'Ollama Cloud': 'ollama'
 }
 
 export function ProviderIcon({ name }: { name?: string }) {
-  const brand = name ? brands[name] ?? brands[name.split(' ·')[0]] : undefined
-  const image = brand && images[`../assets/provider-imgs/${brand.slug}.png`]
-  const Fallback = brand?.fallback ?? Plug
-
-  return (
-    <span aria-hidden className="int-icon" style={{ color: `var(--color-${brand?.tone ?? 'ink'})` }}>
-      {image ? <img draggable={false} src={image} width={21} height={21} className="brand-img" alt="" /> : <Fallback size={17} />}
-    </span>
-  )
+  const brand = name?.split(' ·')[0] ?? ''
+  const slug = aliases[brand] ?? brand.toLowerCase()
+  const image = slug === 'pilot' ? pilot : images[`../assets/provider-imgs/${slug}.${slug === 'codecraft' ? 'png' : 'svg'}`]
+  return image
+    ? <img aria-hidden draggable={false} src={image} className="provider-logo" data-pilot={slug === 'pilot'} alt="" />
+    : <span aria-hidden className="int-icon"><Plug size={17} /></span>
 }

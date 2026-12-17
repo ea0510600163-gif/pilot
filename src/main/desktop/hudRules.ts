@@ -1,8 +1,10 @@
 import { ROBOT_ACTION_POSE } from '@shared/robotPoseMap'
 import { robotContact } from '@shared/robotContact'
 
-export function hudShouldShow(studioInForeground: boolean, agentActive: boolean): boolean {
-  return agentActive || !studioInForeground
+export const HUD_LINGER_MS = 2400
+
+export function hudShouldShow(controlling: boolean, lingerUntil: number, now: number): boolean {
+  return controlling || now < lingerUntil
 }
 
 export interface HudPoint { x: number; y: number }
@@ -46,10 +48,12 @@ const SYSTEM_CURSOR_KINDS: ReadonlySet<string> = new Set([
   'left_click_drag', 'drag', 'left_mouse_down', 'left_mouse_up', 'scroll'
 ])
 
+export const GLIDE_MIN_MS = 70
+
 export function virtualGlideMs(fromX: number, fromY: number, toX: number, toY: number): number {
   const dist = Math.hypot(toX - fromX, toY - fromY)
-  if (!(dist > 0)) return 90
-  return Math.round(Math.min(480, Math.max(140, 110 + dist * 0.4)))
+  if (!(dist > 0)) return GLIDE_MIN_MS
+  return Math.round(Math.min(200, Math.max(GLIDE_MIN_MS, 60 + dist * 0.12)))
 }
 
 export function actionUsesSystemCursor(kind: string, hasTarget: boolean): boolean {

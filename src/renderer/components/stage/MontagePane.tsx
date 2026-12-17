@@ -8,7 +8,6 @@ import {
   MONTAGE_FIGURE_ANIMATIONS, MONTAGE_PRESETS, MONTAGE_THEMES, MONTAGE_TRANSITIONS, isSafeColor, model3dAssetKey, normalizeTimeline, parseTimelineText,
   sceneStartTimes, timelineDuration, type MontageModel3dSpec, type MontageScene, type MontageSceneKind, type MontageTimeline
 } from '@shared/montage'
-import type { GameStockItem } from '@shared/gameScene'
 import { generateMusicWav } from '@shared/montageMusic'
 import { useStore } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
@@ -258,7 +257,6 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
   const [progress, setProgress] = useState<MontageProgress | null>(null)
   const [destination, setDestination] = useState<string | null>(null)
   const [outPath, setOutPath] = useState<string | null>(null)
-  const [stockItems, setStockItems] = useState<GameStockItem[]>([])
 
   useEffect(() => {
     const fn = (p: MontageProgress | null) => setProgress(p)
@@ -268,15 +266,6 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
     }
   }, [])
 
-  useEffect(() => {
-    if (!active) return
-    let alive = true
-    void window.nt.game
-      .stock()
-      .then((items) => { if (alive) setStockItems(items as unknown as GameStockItem[]) })
-      .catch(() => undefined)
-    return () => { alive = false }
-  }, [active])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [showAdd, setShowAdd] = useState(false)
   const [audioOpen, setAudioOpen] = useState(false)
@@ -354,9 +343,7 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
         const key = model3dAssetKey(sc.model3d)
         if (!key || seenModels.has(key)) continue
         seenModels.add(key)
-        const url = sc.model3d?.stock
-          ? await window.nt.game.stockUrl(sc.model3d.stock).catch(() => null)
-          : await window.nt.montage.assetUrl(sessionId, sc.model3d?.src ?? '').catch(() => null)
+        const url = await window.nt.montage.assetUrl(sessionId, sc.model3d?.src ?? '').catch(() => null)
         if (!url || !alive) continue
         try {
           await preloadModel3d(key, url)
@@ -713,9 +700,7 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
   const moodEnd = charSpec?.mood?.length ? charSpec.mood[charSpec.mood.length - 1].value : 1
   const pathEnd = charSpec?.path?.length ? charSpec.path[charSpec.path.length - 1].value : 0.85
   const modelSpec: MontageModel3dSpec = selected?.kind === 'model3d' ? (selected.model3d ?? {}) : {}
-  const modelMode: 'figure' | 'stock' | 'src' = modelSpec.stock ? 'stock' : modelSpec.src ? 'src' : 'figure'
-  const stockCategories = [...new Set(stockItems.map((s) => s.category))]
-  const selectedStockItem = modelSpec.stock ? stockItems.find((s) => s.id === modelSpec.stock) : undefined
+  const modelMode: 'figure' | 'src' = modelSpec.src ? 'src' : 'figure'
   const patchModel = (patch: Partial<MontageModel3dSpec>) => {
     if (!selected) return
     patchScene(selected.id, { model3d: { ...(selected.model3d ?? {}), ...patch } })
@@ -853,7 +838,7 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
               style={{ left: pctTs(starts[i] ?? 0), width: pctTs(Math.max(0, sc.duration)) }}
               onClick={() => { setSelectedId(sc.id); seek(starts[i] ?? 0) }}
             >
-              <span className="montage-block-name">{sc.text || (sc.kind === 'model3d' ? (sc.model3d?.stock ?? sc.model3d?.src?.split('/').pop() ?? `cartoon · ${sc.model3d?.animation ?? 'idle'}`) : sc.src) || sc.kind}</span>
+              <span className="montage-block-name">{sc.text || (sc.kind === 'model3d' ? (sc.model3d?.src?.split('/').pop() ?? `cartoon · ${sc.model3d?.animation ?? 'idle'}`) : sc.src) || sc.kind}</span>
               <span className="mono montage-block-dur">{sc.duration.toFixed(1)}s</span>
             </button>
           ))}
@@ -1024,29 +1009,9 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
             {selected.kind === 'model3d' && (
               <div className="montage-fields">
                 <span className="montage-segment" role="group" aria-label={L(lang, 'مصدر المجسّم', 'Model source')}>
-                  <button type="button" data-active={modelMode === 'figure'} onClick={() => patchModel({ figure: 'cartoon', stock: undefined, src: undefined, animation: modelSpec.animation && MONTAGE_FIGURE_ANIMATIONS.includes(modelSpec.animation) ? modelSpec.animation : 'idle' })}>{L(lang, 'كرتوني', 'Cartoon')}</button>
-                  <button type="button" data-active={modelMode === 'stock'} onClick={() => patchModel({ stock: modelSpec.stock ?? stockItems[0]?.id ?? '', src: undefined, figure: undefined, animation: undefined })}>{L(lang, 'مخزون مدمج', 'Stock')}</button>
-                  <button type="button" data-active={modelMode === 'src'} onClick={() => patchModel({ src: modelSpec.src ?? 'public/models/model.glb', stock: undefined, figure: undefined, animation: undefined })}>{L(lang, 'ملف', 'File')}</button>
+                  <button type="button" data-active={modelMode === 'figure'} onClick={() => patchModel({ figure: 'cartoon', src: undefined, animation: modelSpec.animation && MONTAGE_FIGURE_ANIMATIONS.includes(modelSpec.animation) ? modelSpec.animation : 'idle' })}>{L(lang, 'كرتوني', 'Cartoon')}</button>
+                  <button type="button" data-active={modelMode === 'src'} onClick={() => patchModel({ src: modelSpec.src ?? 'public/models/model.glb', figure: undefined, animation: undefined })}>{L(lang, 'ملف', 'File')}</button>
                 </span>
-                {modelMode === 'stock' && (
-                  <>
-                    <label className="montage-field montage-grow">
-                      <span>{L(lang, 'المجسّم', 'Model')}</span>
-                      <select className="montage-input" value={modelSpec.stock ?? ''} dir="auto" onChange={(e) => patchModel({ stock: e.target.value, src: undefined, figure: undefined, animation: undefined })}>
-                        {stockCategories.map((cat) => (
-                          <optgroup key={cat} label={cat}>
-                            {stockItems.filter((s) => s.category === cat).map((s) => (
-                              <option key={s.id} value={s.id}>{s.name}{s.rigged ? ' · anim' : ''}</option>
-                            ))}
-                          </optgroup>
-                        ))}
-                      </select>
-                    </label>
-                    {selectedStockItem?.animations?.length ? (
-                      <span className="t-xs text-faint mono" dir="ltr">{selectedStockItem.animations.join(' · ')}</span>
-                    ) : null}
-                  </>
-                )}
                 {modelMode === 'src' && (
                   <label className="montage-field montage-grow">
                     <span>{L(lang, 'المصدر', 'Source')}</span>

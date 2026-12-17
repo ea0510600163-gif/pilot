@@ -1,6 +1,6 @@
-import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, RefreshCw, Sparkles, Wallet } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, RefreshCw, Wallet } from 'lucide-react'
 import { confirmAction } from '@/components/ConfirmDialog'
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatItem } from '@shared/types'
 import { Md } from '@/lib/md'
 import { flowOf, formatDuration, type Block } from '@/lib/groups'
@@ -11,7 +11,8 @@ import ThinkPill from '@/components/ThinkPill'
 import AskForm from '@/components/chat/AskForm'
 import { CATS, toolMeta } from '@/lib/toolMeta'
 import { L, useLang } from '@/lib/i18n'
-import { splitSkillBlock } from '@/lib/skillBlock'
+import { parseComposerRefs } from '@shared/composerRefs'
+import { MessageRefChips } from '@/components/chat/ComposerKit'
 import { copyText } from '@/lib/clipboard'
 
 export function PendingAgent() {
@@ -20,25 +21,6 @@ export function PendingAgent() {
     <div className="pending-agent rise" role="status" aria-label={L(lang, 'الوكيل يحضّر الرد', 'Agent is preparing a reply')}>
       <span className="pending-orb"><Bot size={13} strokeWidth={1.9} /></span>
       <span className="pending-dots" aria-hidden><i /><i /><i /></span>
-    </div>
-  )
-}
-
-function SkillCard({ label, id, content }: { label: string; id: string; content: string }) {
-  const { lang } = useLang()
-  const [open, setOpen] = useState(false)
-  const bodyId = `${id}-${useId()}`
-  return (
-    <div className="skill-card">
-      <button type="button" className="skill-card-head" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((v) => !v)}>
-        <span className="skill-card-icon"><Sparkles size={13} strokeWidth={2} /></span>
-        <span className="min-w-0 flex-1">
-          <span className="skill-card-tag">{L(lang, 'مهارة مفعّلة', 'Active skill')}</span>
-          <span className="skill-card-title">{label}</span>
-        </span>
-        <ChevronDown size={14} className="skill-card-chev" />
-      </button>
-      {open && <div id={bodyId} className="skill-card-body"><Md text={content} /></div>}
     </div>
   )
 }
@@ -107,7 +89,7 @@ function CreditExhausted({ item }: { item: Extract<ChatItem, { kind: 'credit_exh
           <p className="mt-2 t-xs text-mute">{L(lang, 'المتاح الآن:', 'Available now:')} <strong dir="ltr" className="text-ink">{Math.max(0, available).toLocaleString()}</strong></p>
           {(item.charged !== undefined || item.unpaid !== undefined) && <p className="t-2xs text-faint">{item.charged !== undefined ? `${L(lang, 'المسوّى:', 'Charged:')} ${item.charged}` : ''}{item.unpaid ? ` · ${L(lang, 'غير مسوّى:', 'Unpaid:')} ${item.unpaid}` : ''}</p>}
           <div className="mt-3 flex flex-wrap gap-2">
-            {(['starter', 'plus', 'pro'] as const).map((plan) => <button key={plan} type="button" className="btn btn-brass" disabled={busy} onClick={() => void checkout(plan)}>{plan === 'starter' ? 'Starter · 1,000' : plan === 'plus' ? 'Plus · 2,500' : 'Pro · 5,500'}</button>)}
+            {(['starter', 'plus', 'pro'] as const).map((plan) => <button key={plan} type="button" className="btn btn-brass" disabled={busy} onClick={() => void checkout(plan)}>{plan === 'starter' ? 'Starter · 1,000' : plan === 'plus' ? 'Plus · 3,000' : 'Pro · 6,000'}</button>)}
             <button type="button" className="btn" disabled={busy} onClick={() => void refresh()}><RefreshCw size={13} className={busy ? 'spin' : undefined} /> {L(lang, 'تحديث الرصيد', 'Refresh balance')}</button>
             <button type="button" className="btn btn-brass" disabled={!canResume} onClick={() => void resume()}>{L(lang, 'استئناف العمل', 'Resume work')}</button>
           </div>
@@ -144,11 +126,11 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1600); return () => clearTimeout(timer) }, [copied])
   switch (item.kind) {
     case 'user': {
-      const skill = item.text ? splitSkillBlock(item.text) : null
-      const shown = skill ? skill.rest : item.text
+      const refs = parseComposerRefs(item.text ?? '')
+      const shown = refs.rest
       return (
         <div className="message-user-wrap rise">
-          {skill && <SkillCard label={skill.label} id={skill.id} content={skill.content} />}
+          <MessageRefChips skills={refs.skills} connectors={refs.connectors} />
           {(item.images?.length || shown) ? (
             <div className="message-user">
               {item.images?.length ? (
@@ -273,10 +255,10 @@ export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId
   if (block.live) {
     return (
       <div className="turn">
-        <MissionLive flow={flow} />
         <div id={bodyId} role="region" aria-label={L(lang, 'سجل العمل', 'Work log')} className="turn-body">
           <ExecutionFlow entries={flow} live renderItem={(item) => itemNode(item, true)} />
         </div>
+        <MissionLive flow={flow} />
         {tail}
       </div>
     )

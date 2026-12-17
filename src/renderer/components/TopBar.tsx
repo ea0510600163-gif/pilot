@@ -1,9 +1,47 @@
-import { Bot, Code2, LayoutPanelLeft, MessageSquare, Minus, PanelLeft, Square, X } from 'lucide-react'
+import type { AppUpdate } from '@shared/ipc'
+import { confirmAction } from './ConfirmDialog'
+import { useStore } from '@/lib/store'
+import { Download, RefreshCw, Bot, Code2, LayoutPanelLeft, MessageSquare, Minus, PanelLeft, Square, X } from 'lucide-react'
 import type { WorkspaceLayout } from './WorkspaceRail'
 import type { SessionMode } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { L, useLang } from '@/lib/i18n'
 import logoUrl from '@/assets/logo.png'
+
+function UpdateButton() {
+  const { lang } = useLang()
+  const notify = useStore(s => s.notify)
+  const [update, setUpdate] = useState<AppUpdate>(null)
+  useEffect(() => {
+    let current = true
+    const off = window.nt.on<AppUpdate>('app:update', value => {
+      current = false
+      setUpdate(value)
+    })
+    void window.nt.app.updateState().then(value => { if (current) setUpdate(value) }).catch(console.error)
+    return () => { current = false; off() }
+  }, [])
+  if (!update) return null
+  const loading = update.phase === 'downloading'
+  const ready = update.phase === 'ready'
+  const label = loading ? L(lang, `تنزيل التحديث ${update.percent}%`, `Updating ${update.percent}%`)
+    : ready ? L(lang, 'تحديث الآن', 'Update now') : L(lang, 'إعادة تنزيل التحديث', 'Retry update')
+  const apply = async () => {
+    if (ready && !await confirmAction({
+      title: L(lang, `تحديث Pilot إلى ${update.version}`, `Update Pilot to ${update.version}`),
+      message: L(lang, 'سيُغلق التطبيق ويُعاد تشغيله. احفظ عملك قبل المتابعة.', 'Pilot will close and restart. Save your work before continuing.'),
+      confirmLabel: L(lang, 'تثبيت وإعادة تشغيل', 'Install and restart'),
+      tone: 'brass'
+    })) return
+    const result = await window.nt.app.applyUpdate()
+    if (result === 'busy') notify(L(lang, 'انتظر انتهاء المهام الجارية قبل التحديث.', 'Wait for running tasks to finish before updating.'), 'info')
+    if (result === 'unavailable') setUpdate(await window.nt.app.updateState())
+  }
+  return <button type="button" className="btn btn-brass no-drag" title={`Pilot ${update.version}`} disabled={loading}
+    onClick={() => void apply().catch(() => notify(L(lang, 'تعذّر بدء التحديث', 'Could not start the update'), 'error'))}>
+    {loading ? <Download size={15} /> : <RefreshCw size={15} />} {label}
+  </button>
+}
 
 function WindowControls() {
   const { lang } = useLang()
@@ -61,6 +99,7 @@ export default function TopBar({ layout, onLayout, mode, onMode, agentRunning = 
         })}
       </div>
       <span className="flex-1" />
+      <UpdateButton />
       <WindowControls />
     </header>
   )

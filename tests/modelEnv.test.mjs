@@ -91,6 +91,15 @@ test('buildSystemSections: كتلة المشروع تحمل المكدس الم�
   assert.ok(assembled.lastIndexOf('# USER BRIEFING') > assembled.indexOf('--- REPO MAP ---'), 'ذيل المستخدم بعد كتلة المشروع')
 })
 
+test('buildSystemSections: وضع التحكم يحمّل مهارة التحكم بالكمبيوتر تلقائياً بعد هوية الوكيل', async () => {
+  const assembled = assemblePrompt(await buildSystemSections({ ...input, mode: 'agent' }))
+  const skill = assembled.indexOf('# DESKTOP CONTROL SKILL (computer-control')
+  assert.ok(skill > 0, 'مهارة التحكم محمّلة')
+  assert.ok(assembled.indexOf('You are the desktop operator') < skill)
+  assert.match(assembled, /Background first/)
+  assert.match(assembled, /find_text/)
+})
+
 test('AGENTS.md المتغير أثناء الجلسة يُعلن أنه يستبدل النسخة الأولى', async () => {
   await buildSystemSections(input)
   writeFileSync(join(proj, 'AGENTS.md'), '# Project rules v2\nBe precise with paths v2.\n')

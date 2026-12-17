@@ -66,6 +66,7 @@ const SETTINGS_TABS: { id: SettingsTab; icon: LucideIcon; label: Record<Lang, st
 ]
 
 export default function SettingsModal() {
+  const canManage = useStore(s => s.canManageProviders)
   const providers = useStore((s) => s.providers)
   const settings = useStore((s) => s.settings)
   const settingsTab = useStore((s) => s.settingsTab)
@@ -78,8 +79,8 @@ export default function SettingsModal() {
   const [editingDirty, setEditingDirty] = useState(false)
 
   useEffect(() => {
-    if (editing && editing !== 'new' && !providers.some((p) => p.id === editing)) setEditing(null)
-  }, [editing, providers])
+    if (!canManage || (editing && editing !== 'new' && !providers.some((p) => p.id === editing))) setEditing(null)
+  }, [editing, providers, canManage])
 
   if (!settings) return null
 
@@ -106,7 +107,7 @@ export default function SettingsModal() {
     setEditing(null)
   }
 
-  if (editing) {
+  if (editing && canManage) {
     const provider = providers.find((p) => p.id === editing)
     return (
       <Modal key={editing} title={provider?.name ?? L(lang, 'إضافة مزوّد', 'Add provider')} size={provider ? 'sm' : 'lg'} onClose={() => void closeEditing()}>

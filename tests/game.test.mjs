@@ -32,7 +32,7 @@ registerHooks({
   }
 })
 
-const { gameTools, listStock, stockFileFor, importStockFile, searchStock, resolveStockPreview } = await import(ROOT + '/src/main/tools/game.ts')
+const { gameTools } = await import(ROOT + '/src/main/tools/game.ts')
 const { DEFAULT_SKILL_FILES } = await import(ROOT + '/src/main/agent/skills.ts')
 
 const tool = (name) => gameTools.find((t) => t.name === name)
@@ -49,89 +49,6 @@ function fixture() {
   writeFileSync(join(dir, 'index.html'), '<title>x</title>\n')
   return dir
 }
-
-test('stock: المخزون المدمج حقيقي — مانيفيست وملفات .glb ببصمة glTF على القرص وفئات متنوعة', () => {
-  const stock = listStock()
-  assert.ok(stock.length >= 80, `عدد مجسمات المخزون ${stock.length}`)
-  const cats = new Set(stock.map((s) => s.category))
-  for (const c of ['character', 'animal', 'nature']) assert.ok(cats.has(c), `فئة مفقودة ${c}`)
-  for (const item of stock) {
-    assert.equal(item.license, 'CC0 1.0')
-    const found = stockFileFor(item.id)
-    assert.ok(found, `ملف مفقود للمجسم ${item.id}`)
-    const head = readFileSync(found.abs).subarray(0, 4).toString()
-    assert.equal(head, 'glTF', `${item.id} ليس ملف glb صالحاً`)
-  }
-  assert.ok(stock.some((s) => s.rigged && s.animations.length), 'يجب وجود شخصيات متحركة بمقاطع مسماة')
-  assert.ok(stock.length >= 700, `المخزون الكامل المدمج ${stock.length}`)
-  for (const item of stock) {
-    assert.ok(item.description && item.description.trim(), `وصف مفقود للمجسم ${item.id}`)
-    assert.ok(Array.isArray(item.tags) && item.tags.length > 0, `وسوم مفقودة للمجسم ${item.id}`)
-  }
-})
-
-test('searchStock: بحث بالوصف يرتّب الأنسب أولاً ويلتقط المرادفات والفئات ويحترم الحد', () => {
-  const dino = searchStock('dinosaur')
-  assert.ok(dino.length > 0, 'بحث dinosaur يجب أن يجد مجسمات')
-  assert.ok(dino.some((h) => /dino|trex|rex|raptor|stego|tricera|ptero/i.test(h.item.id + h.item.name)), 'نتائج الديناصورات مفقودة')
-  assert.equal(dino[0].score >= dino[dino.length - 1].score, true, 'الترتيب تنازلي بالمطابقة')
-  const chair = searchStock('wooden chair')
-  assert.ok(chair.length > 0)
-  assert.equal(chair[0].item.category === 'furniture' || /chair|stool|table|bench/i.test(chair[0].item.name), true, `أفضل نتيجة ${chair[0].item.id}`)
-  const walk = searchStock('animated walk')
-  assert.ok(walk.some((h) => h.item.animations.some((a) => /walk/i.test(a))), 'البحث عن حركة walk')
-  assert.deepEqual(searchStock('   '), [], 'استعلام فارغ بلا نتائج')
-  assert.equal(searchStock('dinosaur', 3).length, 3, 'الحد يُحترم')
-  assert.deepEqual(searchStock('zzzzqqqq-not-a-thing'), [], 'كلمات لا وجود لها بلا نتائج')
-})
-
-test('game_assets list/import: سرد المخزون واستيراد فعلي ينسخ الملف للمشروع ويرفض id مجهولاً', async () => {
-  const dir = fixture()
-  try {
-    const list = await tool('game_assets').run({ action: 'list', category: 'nature' }, ctxFor(dir))
-    assert.equal(list.isError, undefined, list.content)
-    assert.match(list.content, /\[nature\]/)
-    const first = listStock().find((s) => s.category === 'nature')
-    const imp = await tool('game_assets').run({ action: 'import', id: first.id }, ctxFor(dir))
-    assert.equal(imp.isError, undefined, imp.content)
-    assert.match(imp.content, new RegExp(`public/models/${first.file}`))
-    const copied = join(dir, 'public', 'models', first.file)
-    assert.ok(existsSync(copied))
-    assert.equal(readFileSync(copied).subarray(0, 4).toString(), 'glTF')
-    const direct = importStockFile(dir, 'no-such-model')
-    assert.equal(direct.ok, false)
-    const bad = await tool('game_assets').run({ action: 'import', id: 'no-such-model' }, ctxFor(dir))
-    assert.equal(bad.isError, true)
-    assert.match(bad.content, /غير معروف/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('game_assets search/preview: بحث فعلي بالوصف، ومعاينة بلا id أو id مجهول خطأ صريح فوري', async () => {
-  const dir = fixture()
-  try {
-    const noQuery = await tool('game_assets').run({ action: 'search' }, ctxFor(dir))
-    assert.equal(noQuery.isError, true)
-    assert.match(noQuery.content, /query/)
-    const found = await tool('game_assets').run({ action: 'search', query: 'dinosaur' }, ctxFor(dir))
-    assert.equal(found.isError, undefined, found.content)
-    assert.match(found.content, /نتائج البحث عن "dinosaur"/)
-    assert.match(found.content, /action=preview/)
-    const none = await tool('game_assets').run({ action: 'search', query: 'zzzzqqqq-not-a-model' }, ctxFor(dir))
-    assert.equal(none.isError, undefined)
-    assert.match(none.content, /لا نتائج/)
-    const noId = await tool('game_assets').run({ action: 'preview' }, ctxFor(dir))
-    assert.equal(noId.isError, true)
-    assert.match(noId.content, /id/)
-    const unknown = await tool('game_assets').run({ action: 'preview', id: 'no-such-model' }, ctxFor(dir))
-    assert.equal(unknown.isError, true)
-    assert.match(unknown.content, /غير معروف/)
-    assert.equal(resolveStockPreview('no-such-request', 'x'), false, 'رد واجهة لمهمة غير قائمة يُرفض')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
 
 test('game_assets scan: جرد حقيقي بأحجام، ورفض الهروب خارج المشروع والمسار غير المجلد', async () => {
   const dir = fixture()
@@ -210,11 +127,11 @@ test('game_scene: كتابة وقراءة بمخطط المشهد، وتطبيع
   }
 })
 
-test('أدوات اللعبة مسجلتان فقط (assets/scene)، والمهارة تصف المخزون المدمج بلا خطوط إنتاج', () => {
+test('أدوات اللعبة مسجلتان فقط (assets/scene)، والمهارة بلا خطوط إنتاج', () => {
   assert.deepEqual(gameTools.map((t) => t.name).sort(), ['game_assets', 'game_scene'])
   const skill = DEFAULT_SKILL_FILES['game-3d-pro']
   assert.ok(skill)
-  for (const needle of ['game_assets', 'game_scene', 'CC0', 'SkeletonUtils', 'public/models'])
+  for (const needle of ['game_assets', 'game_scene', 'SkeletonUtils', 'public/models'])
     assert.ok(skill.includes(needle), `skill missing: ${needle}`)
   assert.ok(!skill.includes('game_stage'), 'المهارة يجب ألا تذكر خط الإنتاج الملغي')
   assert.ok(!skill.includes('Engineering pipeline'), 'المهارة يجب ألا تذكر خط الإنتاج الملغي')

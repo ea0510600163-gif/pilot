@@ -3,57 +3,10 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { Box, Eye, Gamepad2, Plus, Trash2 } from 'lucide-react'
-import { normalizeScene, parseSceneText, type GameObject, type GameScene, type GameStockItem } from '@shared/gameScene'
-import { MONTAGE_THEMES } from '@shared/montage'
+import { Gamepad2, Plus, Trash2 } from 'lucide-react'
+import { normalizeScene, parseSceneText, type GameObject, type GameScene } from '@shared/gameScene'
 import { useStore } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
-import { preloadModel3d, renderModel3dFrame } from '@/lib/montage3d'
-
-export function GameStockPreviewHost() {
-  useEffect(() => {
-    const off = window.nt.on<{ requestId: string; id: string; url: string }>('game:stockPreview', (job) => {
-      void (async () => {
-        let data = ''
-        try {
-          await preloadModel3d(`stock:${job.id}`, job.url)
-          const canvas = document.createElement('canvas')
-          canvas.width = 720
-          canvas.height = 720
-          const ctx = canvas.getContext('2d')
-          if (!ctx) throw new Error('no 2d context')
-          const theme = MONTAGE_THEMES.sunrise
-          const grad = ctx.createLinearGradient(0, 0, 0, 720)
-          grad.addColorStop(0, theme.skyTop)
-          grad.addColorStop(1, theme.skyBottom)
-          ctx.fillStyle = grad
-          ctx.fillRect(0, 0, 720, 720)
-          const drawn = renderModel3dFrame(ctx, {
-            scene: { id: 'stock-preview', kind: 'model3d', duration: 1, model3d: { stock: job.id, ground: true, camera: { azimuth: 0.7 } } },
-            t: 0.35,
-            W: 720,
-            H: 720,
-            theme
-          })
-          if (!drawn) throw new Error('model3d render failed')
-          const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'))
-          if (!blob) throw new Error('png capture failed')
-          const bytes = new Uint8Array(await blob.arrayBuffer())
-          let bin = ''
-          for (let i = 0; i < bytes.length; i += 0x8000) {
-            bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-          }
-          data = btoa(bin)
-        } catch {
-          data = ''
-        }
-        await window.nt.game.sendStockPreview(job.requestId, data).catch(() => undefined)
-      })()
-    })
-    return off
-  }, [])
-  return null
-}
 
 function blankScene(): GameScene {
   return { title: '', entry: '', objects: [] }
@@ -81,30 +34,17 @@ export default function GamePane({ active = true }: { active?: boolean }) {
   const { lang } = useLang()
   const sessionId = useStore((s) => s.sessionId)
   const treeRev = useStore((s) => s.treeRev)
-  const notify = useStore((s) => s.notify)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const mountedRef = useRef(true)
   const sceneRef = useRef<GameScene | null>(null)
   const activeRef = useRef(active)
   const { draft, value: scene, edit: setScene, controls } = useWorkshop<GameScene | null>(null, window.nt.game.writeScene, value => JSON.stringify(normalizeScene(value) ?? value, null, 2))
   const [phase, setPhase] = useState<'loading' | 'missing' | 'error' | 'ready'>('loading')
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [stock, setStock] = useState<GameStockItem[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [busyId, setBusyId] = useState<string | null>(null)
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
-  const [stockQuery, setStockQuery] = useState('')
-  const [previewName, setPreviewName] = useState<string | null>(null)
-  const previewLoadRef = useRef<((item: GameStockItem) => void) | null>(null)
-  const previewClearRef = useRef<(() => void) | null>(null)
 
   sceneRef.current = scene
   activeRef.current = active
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
 
   useEffect(() => {
     if (!sessionId || !active) return
@@ -132,16 +72,6 @@ export default function GamePane({ active = true }: { active?: boolean }) {
   }, [sessionId, treeRev, active, draft])
 
   useEffect(() => {
-    if (!active) return
-    let alive = true
-    void window.nt.game
-      .stock()
-      .then((items) => { if (alive) setStock(items as GameStockItem[]) })
-      .catch(e => { if (alive) notify(String(e.message ?? e), 'error') })
-    return () => { alive = false }
-  }, [active, notify])
-
-  useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !active) return
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
@@ -164,46 +94,6 @@ export default function GamePane({ active = true }: { active?: boolean }) {
     threeScene.add(ring)
     const holder = new THREE.Group()
     threeScene.add(holder)
-    const previewGroup = new THREE.Group()
-    threeScene.add(previewGroup)
-    let previewGen = 0
-    const clearPreviewGroup = () => {
-      previewGen++
-      for (const child of [...previewGroup.children]) {
-        previewGroup.remove(child)
-        disposeRoot(child)
-      }
-      setPreviewName(null)
-    }
-    previewClearRef.current = clearPreviewGroup
-    previewLoadRef.current = (item: GameStockItem) => {
-      void (async () => {
-        const gen = ++previewGen
-        for (const child of [...previewGroup.children]) {
-          previewGroup.remove(child)
-          disposeRoot(child)
-        }
-        try {
-          const url = await window.nt.game.stockUrl(item.id)
-          if (!url || disposed || gen !== previewGen) return
-          const gltf = await loader.loadAsync(url)
-          if (disposed || gen !== previewGen) { disposeRoot(gltf.scene); return }
-          const root = gltf.scene
-          const box = new THREE.Box3().setFromObject(root)
-          const size = new THREE.Vector3()
-          const center = new THREE.Vector3()
-          box.getSize(size)
-          box.getCenter(center)
-          const s = size.y > 0.001 ? 3 / size.y : 1
-          root.scale.setScalar(s)
-          root.position.set(-center.x * s, -box.min.y * s, -center.z * s)
-          previewGroup.add(root)
-          setPreviewName(item.name)
-        } catch {
-          if (!disposed && gen === previewGen) setPreviewName(null)
-        }
-      })()
-    }
     const models = new Map<string, { path: string; root: THREE.Object3D; mixer?: THREE.AnimationMixer }>()
     let previous: GameScene | null = null
     let signature = ''
@@ -317,11 +207,8 @@ export default function GamePane({ active = true }: { active?: boolean }) {
       canvas.removeEventListener('pointerdown', onPointerDown)
       for (const model of models.values()) model.mixer?.stopAllAction()
       disposeRoot(threeScene)
-      setPreviewName(null)
       controls.dispose()
       renderer.dispose()
-      previewLoadRef.current = null
-      previewClearRef.current = null
     }
   }, [sessionId, active])
 
@@ -337,53 +224,12 @@ export default function GamePane({ active = true }: { active?: boolean }) {
     setSelectedId(null)
   }
 
-  const addFromStock = async (item: GameStockItem) => {
-    if (!sessionId || busyId) return
-    const sid = sessionId
-    setBusyId(item.id)
-    try {
-      const r = await window.nt.game.importStock(sid, item.id)
-      if (!mountedRef.current || useStore.getState().sessionId !== sid) return
-      if (!r.ok || !r.rel) {
-        notify(r.message, 'error')
-        return
-      }
-      const current = draft.snapshot().value
-      if (!current || current.objects.length >= 2000) return
-      const n = current.objects.length
-      previewClearRef.current?.()
-      const obj: GameObject = {
-        id: `obj-${Date.now().toString(36)}`,
-        model: r.rel,
-        name: item.name,
-        position: [(n % 5 - 2) * 2.2, 0, Math.floor(n / 5) * 2.2 - 2],
-        rotation: [0, 0, 0],
-        scale: 1
-      }
-      setScene((prev) => {
-        const base = prev ?? blankScene()
-        return { ...base, objects: [...base.objects, obj] }
-      })
-      setPhase('ready')
-      setSelectedId(obj.id)
-    } catch (e) {
-      if (mountedRef.current && useStore.getState().sessionId === sid) notify(String((e as { message?: unknown })?.message ?? e), 'error')
-    } finally {
-      setBusyId(null)
-    }
-  }
-
   const removeObject = (id: string) => {
     setScene((prev) => (prev ? { ...prev, objects: prev.objects.filter((o) => o.id !== id) } : prev))
     if (selectedId === id) setSelectedId(null)
   }
 
   const selected = scene?.objects.find((o) => o.id === selectedId) ?? scene?.objects[0]
-  const stockQueryNorm = stockQuery.trim().toLowerCase()
-  const visibleStock = stockQueryNorm
-    ? stock.filter((s) => `${s.name} ${s.id} ${s.category} ${s.description ?? ''} ${(s.tags ?? []).join(' ')}`.toLowerCase().includes(stockQueryNorm))
-    : stock
-  const categories = [...new Set(visibleStock.map((s) => s.category))]
   const errorCount = Object.keys(loadErrors).length
 
   const slider = (label: string, value: number, min: number, max: number, step: number, on: (v: number) => void) => (
@@ -432,12 +278,6 @@ export default function GamePane({ active = true }: { active?: boolean }) {
           </div>
         )}
         {selected && phase === 'ready' && <span className="game-selected-chip mono" dir="auto">{selected.name || selected.model.split('/').pop()}</span>}
-        {previewName && (
-          <span className="game-selected-chip mono" dir="auto">
-            <Eye size={11} /> {previewName}
-            <button type="button" className="game-preview-close" aria-label={L(lang, 'إغلاق المعاينة', 'Close preview')} onClick={() => previewClearRef.current?.()}>×</button>
-          </span>
-        )}
       </div>
 
       {scene && selected && (
@@ -470,55 +310,6 @@ export default function GamePane({ active = true }: { active?: boolean }) {
         </div>
       )}
 
-      {scene && (
-        <div className="game-stock">
-          <div className="game-stock-head">
-            <Box size={14} />
-            <span className="t-xs font-semibold">{L(lang, 'مخزون المجسمات المدمج (CC0)', 'Built-in model stock (CC0)')}</span>
-            <span className="mono t-xs text-faint" dir="ltr">{visibleStock.length}/{stock.length}</span>
-            <input
-              className="montage-input game-stock-search"
-              value={stockQuery}
-              dir="auto"
-              placeholder={L(lang, 'ابحث بوصف المجسم…', 'Search models by description…')}
-              aria-label={L(lang, 'بحث المجسمات', 'Search models')}
-              onChange={(e) => setStockQuery(e.target.value)}
-            />
-          </div>
-          {categories.map((cat) => (
-            <div key={cat} className="game-stock-cat">
-              <span className="game-stock-catname mono" dir="ltr">{cat}</span>
-              <div className="game-stock-items">
-                {visibleStock.filter((s) => s.category === cat).map((item) => (
-                  <span key={item.id} className="game-stock-cell">
-                    <button
-                      type="button"
-                      className="game-stock-item"
-                      disabled={!!busyId || scene.objects.length >= 2000}
-                      title={item.description ?? (item.rigged ? `${item.name} — ${item.animations.join(', ')}` : item.name)}
-                      onClick={() => void addFromStock(item)}
-                    >
-                      <span dir="auto">{item.name}</span>
-                      {item.rigged && <span className="game-stock-anim mono" dir="ltr">anim</span>}
-                    </button>
-                    <button
-                      type="button"
-                      className="game-stock-eye"
-                      aria-label={L(lang, `معاينة ${item.name}`, `Preview ${item.name}`)}
-                      title={L(lang, 'معاينة بصرية', 'Visual preview')}
-                      onClick={() => previewLoadRef.current?.(item)}
-                    >
-                      <Eye size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            </div>
-          ))}
-          {!!stock.length && !visibleStock.length && <p className="t-xs text-mute">{L(lang, 'لا مجسمات تطابق البحث.', 'No models match the search.')}</p>}
-          {!stock.length && <p className="t-xs text-mute">{L(lang, 'المخزون غير مثبّت مع التطبيق.', 'Stock is not bundled with this install.')}</p>}
-        </div>
-      )}
     </div>
   )
 }

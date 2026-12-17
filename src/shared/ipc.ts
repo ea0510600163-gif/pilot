@@ -15,7 +15,6 @@ import type {
   IntegrationId,
   IntegrationState,
   LoadedSession,
-  LocalAgentInfo,
   McpImportResult,
   McpImportSource,
   ModelInfo,
@@ -53,9 +52,9 @@ export const EVENT_CHANNELS = [
   'integrations:changed',
   'permission:request',
   'window:state',
+  'app:update',
   'montage:exportJob',
-  'montage:frameRequest',
-  'game:stockPreview'
+  'montage:frameRequest'
 ] as const
 export type EventChannel = (typeof EVENT_CHANNELS)[number]
 
@@ -102,6 +101,8 @@ export interface AccountWalletEvent {
   error: string | null
 }
 
+export type AppUpdate = { version: string; phase: 'downloading' | 'ready' | 'failed'; percent: number } | null
+
 export interface NtApi {
   account: {
     state(): Promise<AccountState>
@@ -114,15 +115,11 @@ export interface NtApi {
     openCheckout(plan: string | null): Promise<void>
   }
   providers: {
-    list(): Promise<ProviderPublic[]>
+    list(): Promise<{ providers: ProviderPublic[]; canManageProviders: boolean }>
     save(input: ProviderInput): Promise<ProviderPublic>
     remove(id: string): Promise<void>
     test(id: string, modelId?: string): Promise<TestResult>
     fetchModels(input: Pick<ProviderInput, 'baseUrl' | 'apiKey' | 'apiStyle' | 'id'>): Promise<ModelInfo[]>
-  }
-  agents: {
-    scan(): Promise<LocalAgentInfo[]>
-    link(id: string, modelIds: string[]): Promise<ProviderPublic>
   }
   settings: {
     get(): Promise<Settings>
@@ -223,6 +220,8 @@ export interface NtApi {
     isMaximized(): Promise<boolean>
   }
   app: {
+    updateState(): Promise<AppUpdate>
+    applyUpdate(): Promise<'busy' | 'started' | 'unavailable'>
     info(): Promise<AppInfo>
     browsers(): Promise<string[]>
     openDataFolder(which: 'data' | 'logs'): Promise<string | null>
@@ -257,10 +256,6 @@ export interface NtApi {
     assetUrl(sessionId: string, rel: string): Promise<string | null>
   }
   game: {
-    stock(): Promise<Array<{ id: string; name: string; category: string; rigged: boolean; animations: string[]; description?: string; tags?: string[] }>>
-    stockUrl(id: string): Promise<string | null>
-    sendStockPreview(requestId: string, data: string): Promise<boolean>
-    importStock(sessionId: string, id: string): Promise<{ ok: boolean; message: string; rel?: string }>
     readScene(sessionId: string): Promise<{ state: 'ok'; raw: string } | { state: 'missing' } | { state: 'error'; message: string }>
     writeScene(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
   }

@@ -42,11 +42,13 @@ type ProjectRow = ProjectInfo & { sessionId: string | null }
 
 interface State {
   ready: boolean
+  canManageProviders: boolean
   providers: ProviderPublic[]
   settings: Settings | null
   defaultPrompts: { studioPrompt: string; agentPrompt: string; workspaceRoot: string }
   skills: SkillInfo[]
-  activeSkill: SkillInfo | null
+  activeSkills: SkillInfo[]
+  pickedConnectors: IntegrationId[]
   settingsTab: SettingsTab
   projects: ProjectRow[]
   integrations: IntegrationState[]
@@ -96,7 +98,11 @@ interface State {
   saveSkill(input: { id: string; label: string; labelAr?: string; description: string; descriptionAr?: string; content: string }): Promise<SkillInfo>
   removeSkill(id: string): Promise<void>
   importSkills(): Promise<{ imported: SkillInfo[]; failed: string[] }>
-  setActiveSkill(s: SkillInfo | null): void
+  toggleSkill(s: SkillInfo): void
+  addSkill(s: SkillInfo): void
+  switchSkill(next: SkillInfo, family: string[]): void
+  togglePickedConnector(id: IntegrationId): void
+  clearComposerPicks(): void
   openWorkbench(mode: WorkbenchMode): void
   openSettingsTab(tab: SettingsTab): void
   setSettings(p: Partial<Settings>): Promise<void>
@@ -213,11 +219,13 @@ function finalizeStreaming(items: ChatItem[]): ChatItem[] {
 
 export const useStore = create<State>((set, get) => ({
   ready: false,
+  canManageProviders: false,
   providers: [],
   settings: null,
   defaultPrompts: { studioPrompt: '', agentPrompt: '', workspaceRoot: '' },
   skills: [],
-  activeSkill: null,
+  activeSkills: [],
+  pickedConnectors: [],
   settingsTab: 'providers',
   projects: [],
   integrations: [],
@@ -309,7 +317,7 @@ export const useStore = create<State>((set, get) => ({
         nt.settings.defaults().catch(() => ({ studioPrompt: '', agentPrompt: '', workspaceRoot: '' })),
         nt.skills.list().catch(() => [])
       ])
-      set({ providers, settings, defaultPrompts, skills })
+      set({ ...providers, settings, defaultPrompts, skills })
       set({ integrations: await nt.integrations.list().catch(() => []) })
       set({ preview: await nt.preview.state().catch(() => get().preview) })
       if (nt.computer) {
@@ -325,7 +333,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async refreshProviders() {
-    set({ providers: await window.nt.providers.list(), settings: await window.nt.settings.get() })
+    set({ ...await window.nt.providers.list(), settings: await window.nt.settings.get() })
   },
   async refreshProjects() {
     set({ projects: await window.nt.projects.list() })
@@ -370,10 +378,9 @@ export const useStore = create<State>((set, get) => ({
   },
   async refreshSkills() {
     const skills = await window.nt.skills.list()
-    const cur = get().activeSkill
     set({
       skills,
-      activeSkill: cur ? skills.find((s) => s.id === cur.id) ?? null : null
+      activeSkills: get().activeSkills.flatMap((cur) => skills.find((s) => s.id === cur.id) ?? [])
     })
   },
   async saveSkill(input) {
@@ -390,8 +397,23 @@ export const useStore = create<State>((set, get) => ({
     if (res.imported.length) await get().refreshSkills()
     return res
   },
-  setActiveSkill(s) {
-    set({ activeSkill: s })
+  toggleSkill(s) {
+    const cur = get().activeSkills
+    set({ activeSkills: cur.some((x) => x.id === s.id) ? cur.filter((x) => x.id !== s.id) : [...cur, s] })
+  },
+  addSkill(s) {
+    const cur = get().activeSkills
+    if (!cur.some((x) => x.id === s.id)) set({ activeSkills: [...cur, s] })
+  },
+  switchSkill(next, family) {
+    set({ activeSkills: [...get().activeSkills.filter((x) => x.id !== next.id && !family.includes(x.id)), next] })
+  },
+  togglePickedConnector(id) {
+    const cur = get().pickedConnectors
+    set({ pickedConnectors: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] })
+  },
+  clearComposerPicks() {
+    set({ activeSkills: [], pickedConnectors: [] })
   },
   openWorkbench(mode) {
     set((prev) => ({ workbench: mode, tab: 'workbench', stageRev: prev.stageRev + 1 }))
@@ -432,7 +454,8 @@ export const useStore = create<State>((set, get) => ({
       log: [],
       mode,
       tab,
-      activeSkill: mode === get().mode ? get().activeSkill : null,
+      activeSkills: mode === get().mode ? get().activeSkills : [],
+      pickedConnectors: mode === get().mode ? get().pickedConnectors : [],
       [`${mode}SessionId`]: l.session.id
     })
   },

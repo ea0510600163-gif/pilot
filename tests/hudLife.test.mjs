@@ -86,12 +86,12 @@ test('جهة التلامس تُحفظ للمقطع وتتجه للداخل عن
 })
 
 test('مدة الانزلاق الافتراضي تتناسب مع المسافة وتقف عند حد أعلى', () => {
-  assert.ok(virtualGlideMs(0, 0, 0, 0) >= 90)
-  const near = virtualGlideMs(0, 0, 10, 10)
+  assert.ok(virtualGlideMs(0, 0, 0, 0) >= 60)
+  const near = virtualGlideMs(0, 0, 100, 100)
   const far = virtualGlideMs(0, 0, 900, 600)
   assert.ok(near < far)
-  assert.ok(far <= 480)
-  assert.ok(virtualGlideMs(0, 0, 5000, 5000) <= 480)
+  assert.ok(far <= 200)
+  assert.ok(virtualGlideMs(0, 0, 5000, 5000) <= 200)
 })
 
 test('نقطة اللمس تبقى مرجع التموضع في الاتجاهين: العكس ينفي الإزاحة الأفقية فقط', () => {

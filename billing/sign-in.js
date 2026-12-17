@@ -1,9 +1,9 @@
-import { AUTH_ENABLED, SUPABASE_URL, PUBLISHABLE_KEY, createCheckoutTicket } from './config.js?v=4'
+import { AUTH_ENABLED, SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=4'
 import './effects.js?v=2'
 import { siteLanguage } from './site-language.js?v=4'
 import {
-  authFetch, bearerFetch, clearSessionIfUnchanged, isEmail, parseAuthCallback, readBrowserSession,
-  restoreSession, sessionFromToken, storeBrowserSession, validPort, withoutCallbackParams
+  authFetch, bearerFetch, isEmail, parseAuthCallback, restoreSession, sessionFromToken, storeBrowserSession,
+  validPort, withoutCallbackParams
 } from './auth-flow.js?v=1'
 
 const copy = {
@@ -36,13 +36,11 @@ const copy = {
   desktopReady: ['تم التحقق من بريدك. افتح Pilot الآن لإكمال الربط.', 'Email verified. Open Pilot now to finish connecting.'],
   signedIn: ['تم تسجيل الدخول بنجاح. أهلًا بك في Pilot!', 'Signed in successfully. Welcome to Pilot!'],
   alreadySignedIn: ['أنت مسجّل الدخول. افتح Pilot على جهازك أو حمّل المثبّت.', 'You’re signed in. Open Pilot or download the installer.'],
-  welcomeGranted: ['أهلاً بك في Pilot! حصلت على 20 كريديت مجاناً للبدء — موجودة الآن في حسابك داخل التطبيق.', 'Welcome to Pilot! You received 20 free credits to get started — they are in your account in the app now.'],
+  welcomeGranted: ['أهلاً بك في Pilot! حصلت على 100 كريديت مجاناً للبدء — موجودة الآن في حسابك داخل التطبيق.', 'Welcome to Pilot! You received 100 free credits to get started — they are in your account in the app now.'],
   myAccount: ['حسابي', 'My account'],
   openWeb: ['حمّل Pilot الآن', 'Download Pilot now'],
   open: ['فتح Pilot', 'Open Pilot'],
-  continue: ['تابع مراجعة الباقة', 'Continue to plan review'],
-  opening: ['جارٍ فتح صفحة الدفع بأمان…', 'Opening secure checkout…'],
-  planError: ['تعذّر فتح هذه الباقة الآن. يمكنك الرجوع إلى الباقات والمحاولة بعد قليل.', 'We could not open this plan right now. Head back to plans and try again shortly.']
+  opening: ['جارٍ فتح صفحة الدفع بأمان…', 'Opening secure checkout…']
 }
 
 const storeKey = 'nt.desktop-or-browser-pkce'
@@ -76,13 +74,10 @@ const actions = document.getElementById('auth-actions')
 const openStudio = document.getElementById('open-studio')
 const openWeb = document.getElementById('open-web')
 const openAccount = document.getElementById('open-account')
-const continuePlan = document.getElementById('continue-plan')
 const rememberedHint = document.getElementById('remembered-hint')
 const navAccount = document.querySelector('.nav-account')
 let statusKey = 'loading'
 let providers
-let session
-let pendingPlan
 let resendAt = 0
 
 const label = siteLanguage(copy, (t) => {
@@ -266,17 +261,26 @@ function showSessionActions() {
     navAccount.textContent = label('myAccount')
     navAccount.dataset.session = 'true'
   }
-  continuePlan.hidden = !pendingPlan
+}
+
+function resumePlan(plan) {
+  announce('opening')
+  const next = new URL('./plans.html', location.href)
+  next.search = ''
+  if (document.documentElement.lang === 'en') next.searchParams.set('lang', 'en')
+  next.hash = new URLSearchParams({ plan, resume: '1' }).toString()
+  location.replace(next.href)
 }
 
 async function completeBrowserSession(saved, pending) {
   if (!saved) throw new Error('missing_session')
-  session = saved.access_token
   storeBrowserSession(localStorage, saved)
-  if (pending?.launchState && pending.launchPort && await handToDesktop(session, pending.launchState, pending.launchPort)) return
-  pendingPlan = wantedPlan ?? (/^(starter|plus|pro)$/.test(pending?.plan ?? '') ? pending.plan : null)
+  if (pending?.launchState && pending.launchPort && await handToDesktop(saved.access_token, pending.launchState, pending.launchPort)) return
+  const plan = wantedPlan ?? (/^(starter|plus|pro)$/.test(pending?.plan ?? '') ? pending.plan : null)
+  const welcomed = await claimWelcome(saved.access_token)
+  if (plan) return resumePlan(plan)
   showSessionActions()
-  announce((await claimWelcome(session)) ? 'welcomeGranted' : 'signedIn')
+  announce(welcomed ? 'welcomeGranted' : 'signedIn')
 }
 
 async function finishSignIn() {
@@ -318,32 +322,6 @@ async function finishSignIn() {
   announce('failed')
 }
 
-continuePlan.addEventListener('click', async () => {
-  if (!session || !pendingPlan) return
-  continuePlan.disabled = true
-  announce('opening')
-  try {
-    const ticket = await createCheckoutTicket(session, pendingPlan)
-    if (!ticket) {
-      const saved = readBrowserSession(localStorage)
-      if (saved?.access_token === session) clearSessionIfUnchanged(localStorage, saved)
-      const next = new URL(location.href)
-      next.searchParams.set('plan', pendingPlan)
-      location.replace(next.href)
-      return
-    }
-    const next = new URL('./plans.html', location.href)
-    if (document.documentElement.lang === 'en') next.searchParams.set('lang', 'en')
-    next.hash = new URLSearchParams({ plan: pendingPlan, ticket })
-    session = undefined
-    location.assign(next.href)
-  } catch {
-    announce('planError')
-  } finally {
-    continuePlan.disabled = false
-  }
-})
-
 function showDesktopLink(target) {
   openStudio.href = target
   options.hidden = true
@@ -374,20 +352,14 @@ async function init() {
   if (!desktop && !callback.present) {
     const restored = await restoreSession(localStorage)
     if (restored) {
-      session = restored.access_token
       if (launch) {
-        if (await handToDesktop(session, launch.state, launch.port)) return
+        if (await handToDesktop(restored.access_token, launch.state, launch.port)) return
+      } else if (wantedPlan) {
+        resumePlan(wantedPlan)
+        return
       } else {
-        options.hidden = true
-        actions.hidden = false
-        openWeb.hidden = false
-        openAccount.hidden = false
+        showSessionActions()
         announce('alreadySignedIn')
-        if (wantedPlan) {
-          pendingPlan = wantedPlan
-          continuePlan.hidden = false
-          continuePlan.click()
-        }
         return
       }
     }

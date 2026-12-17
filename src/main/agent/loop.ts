@@ -1,4 +1,5 @@
 import { normalizeTodoStatus } from '@shared/types'
+import { outputBudget } from '@shared/models'
 import type { AgentEvent, AskRequest, BudgetStopReason, ImageAttachment, IntegrationId, ModelInfo, ModelRef, Phase, ProjectInfo, RunEndReason, Settings, TodoItem } from '@shared/types'
 import { compactAtThreshold, FALLBACK_ATTEMPTS, IDLE_MS_PATIENT, LIMITS, PRIMARY_ATTEMPTS, SUMMARIZER_ATTEMPTS, idleMsForAttempt } from '../config'
 import { send } from '../bus'
@@ -25,6 +26,7 @@ import { actionsDigest, agentMemorySection, createAgentMemory, recordAction, rec
 import { longTermSection, recordTaskOutcome } from './agentNotes'
 import { pickModelRef } from './modelRef'
 import { buildSystemPrompt } from './prompt'
+import { parseComposerRefs } from '@shared/composerRefs'
 import { Session, anyOtherAgentRunning, isDefaultSessionTitle, isRewindLocked } from './session'
 import { addCost } from '../providers/cost'
 import { promoteReasoningAnswer } from './chatItems'
@@ -251,8 +253,7 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
   emit({ t: 'text_reset', sessionId: s.id })
   emit({ t: 'thinking_reset', sessionId: s.id })
   const attemptWith = (t: ResolvedTarget, maxAttempts?: number) => {
-    const modelCap = t.model.maxOutput ?? 64_000
-    const maxTokens = Math.max(1024, Math.min(getSettings().maxOutputTokens, modelCap, Math.floor(t.model.contextWindow * 0.5)))
+    const maxTokens = outputBudget(t.model, getSettings().maxOutputTokens)
     return withRetry(
       async (attempt) => {
         const idleMs = idleMsForAttempt(attempt)
@@ -576,6 +577,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       active.current.model.contextWindow,
       active.current.model.vision,
       active.current.model.tools,
+      active.current.model.maxOutput,
       settings.workspaceRoot,
       settings.persona ?? '',
       settings.studioPrompt ?? '',
@@ -617,7 +619,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
 
     if (opts.userText || images.length) {
       if (opts.userText && isDefaultSessionTitle(s.title)) {
-        derivedTitle = opts.userText.replace(/\s+/g, ' ').slice(0, 60)
+        derivedTitle = (parseComposerRefs(opts.userText).rest || opts.userText).replace(/\s+/g, ' ').slice(0, 60)
         s.title = derivedTitle
         if (opts.userText.trim().length >= 10) titlePromise = generateTitle(s, active, opts.userText, signal).catch(() => '')
       }

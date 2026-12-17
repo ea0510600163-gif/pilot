@@ -16,7 +16,7 @@ export default function SkillsTab() {
   const refreshSkills = useStore((s) => s.refreshSkills)
   const saveSkill = useStore((s) => s.saveSkill)
   const removeSkill = useStore((s) => s.removeSkill)
-  const setActiveSkill = useStore((s) => s.setActiveSkill)
+  const addSkill = useStore((s) => s.addSkill)
   const setOverlay = useStore((s) => s.setOverlay)
   const notify = useStore((s) => s.notify)
   const { lang } = useLang()
@@ -182,7 +182,7 @@ export default function SkillsTab() {
                 type="button"
                 className="btn"
                 onClick={() => {
-                  setActiveSkill(creatorSkill)
+                  addSkill(creatorSkill)
                   setOverlay(null)
                   notify(lang === 'ar' ? 'فُعّلت مهارة «Skill Creator» في صندوق الكتابة — صف المهارة التي تريدها (بالإنجليزية)!' : 'The "Skill Creator" skill is now active in the composer — describe the skill you want (in English)!', 'info')
                 }}
@@ -232,7 +232,7 @@ export default function SkillsTab() {
                       type="button"
                       className="btn"
                       onClick={() => {
-                        setActiveSkill(s)
+                        addSkill(s)
                         setOverlay(null)
                         notify(lang === 'ar' ? `فُعّلت مهارة «${skillLabel(s, lang)}» في صندوق الكتابة` : `Skill "${skillLabel(s, lang)}" activated in the composer`, 'info')
                       }}

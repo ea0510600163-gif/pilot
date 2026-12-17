@@ -58,7 +58,7 @@ export async function transcribeAudio(audioBase64: string, mimeType: string, lan
   const provider = providerId ? getProvider(providerId) : undefined
   if (!provider) throw new Error('لا يوجد مزوّد نماذج افتراضي — عيّن نموذجاً أولاً ثم حاول')
   if (provider.apiStyle === 'anthropic') throw new Error('المزوّد الحالي لا يدعم تحويل الصوت إلى نص — اختر مزوّداً متوافقاً مع OpenAI (مثل OpenRouter أو OpenAI)')
-  if (isMadarEndpoint(provider.baseUrl)) throw new Error('المزوّد الحالي (Madar) لا يحوّل الصوت إلى نص — اختر مزوّداً متوافقاً مع OpenAI (مثل OpenRouter أو OpenAI)')
+  if (isMadarEndpoint(provider.baseUrl)) throw new Error('المزوّد الحالي (Pilot) لا يحوّل الصوت إلى نص — اختر مزوّداً متوافقاً مع OpenAI (مثل OpenRouter أو OpenAI)')
   const url = endpointUrl(provider.baseUrl, provider.apiStyle, 'transcriptions', provider.barePath)
   if (!url) throw new Error('عنوان المزوّد غير صالح')
   const buf = Buffer.from(audioBase64, 'base64')

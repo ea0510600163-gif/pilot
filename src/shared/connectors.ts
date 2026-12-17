@@ -117,6 +117,20 @@ export const CONNECTORS = [
     authKind: 'oauth-dcr', scopes: 'create delete offline_access', docsUrl: 'https://www.windsor.ai/docs', exampleTools: ['get_connectors', 'execute_action', 'get_connector_authorization_url'], accent: '#3b82f6'
   },
   {
+    id: 'instagram', name: a('Instagram', 'Instagram'), category: CATEGORIES[1], url: 'https://postkey.pro/mcp',
+    description: a('إدارة حساب Instagram التجاري: إنشاء المنشورات وجدولتها، صندوق الرسائل والرد، أتمتة الردود، وإحصاءات الحساب والمنشورات عبر واجهة Meta الرسمية بخادم Postkey.', 'Run an Instagram business account: create and schedule posts, work the DM inbox, automate replies, and read account and post insights through Meta’s official API via Postkey.'),
+    capabilities: [a('النشر والجدولة', 'Publishing'), a('الرسائل', 'DMs'), a('أتمتة الردود', 'Automations'), a('الإحصاءات', 'Insights')],
+    auth: a('تسجيل دخول Instagram عبر متصفحك', 'Instagram sign-in in your browser'), authDetail: a('تسجيل ديناميكي للعميل + PKCE عبر Postkey؛ يتطلب حساب Instagram تجاريًا أو صانع محتوى.', 'Dynamic client registration + PKCE via Postkey; needs an Instagram Business or Creator account.'),
+    authKind: 'oauth-dcr', scopes: 'read content automations inbox contacts', docsUrl: 'https://postkey.pro/docs/mcp', exampleTools: ['postkey_create_post', 'postkey_schedule_post', 'postkey_send_reply', 'postkey_get_account_stats'], accent: '#e1306c'
+  },
+  {
+    id: 'meta_ads', name: a('Meta Ads', 'Meta Ads'), category: CATEGORIES[1], url: 'https://mcp.facebook.com/ads',
+    description: a('خادم Meta الرسمي لإعلانات Facebook وInstagram: الحملات والجماهير والكتالوج والأداء.', 'Meta’s official server for Facebook and Instagram ads: campaigns, audiences, catalogs and performance.'),
+    capabilities: [a('الحملات', 'Campaigns'), a('الأداء', 'Performance'), a('الكتالوج', 'Catalogs'), a('الصفحات', 'Pages')],
+    auth: a('تسجيل دخول Facebook عبر متصفحك', 'Facebook sign-in in your browser'), authDetail: a('خادم Meta الرسمي: تسجيل ديناميكي للعميل + PKCE بنطاقات الإعلانات وinstagram_basic.', 'Meta’s official server: dynamic client registration + PKCE with ads scopes and instagram_basic.'),
+    authKind: 'oauth-dcr', scopes: 'ads_management ads_read catalog_management business_management pages_show_list pages_manage_ads instagram_basic ads_mcp_management', docsUrl: 'https://developers.facebook.com/docs/marketing-api', exampleTools: ['get_campaigns', 'get_insights', 'create_campaign'], accent: '#0668e1'
+  },
+  {
     id: 'polar_analytics', name: a('Polar Analytics', 'Polar Analytics'), category: CATEGORIES[1], url: 'https://api.polaranalytics.com/mcp',
     description: a('تجميع بيانات المتجر والمبيعات في مكان واحد وعرض لوحات البيانات.', 'Unify store and sales data in one place and read dashboards.'),
     capabilities: [a('المقاييس', 'Metrics'), a('لوحات البيانات', 'Dashboards'), a('المتجر', 'Store')],

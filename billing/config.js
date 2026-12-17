@@ -16,3 +16,21 @@ export async function createCheckoutTicket(session, plan) {
   if (!response.ok || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(ticket ?? '')) throw new Error('missing_ticket')
   return ticket
 }
+
+export async function refreshInstaller() {
+  const root = 'https://github.com/ea0510600163-gif/pilot-billing/releases'
+  const links = document.querySelectorAll(`a[href^="${root}/download/v"]`)
+  const current = links[0]?.href.match(/\/download\/v(\d+\.\d+\.\d+)\//)?.[1]
+  if (!current) return
+  const response = await fetch(SUPABASE_URL + '/rest/v1/rpc/pilot_windows_version', {
+    headers: { apikey: PUBLISHABLE_KEY }, cache: 'no-store', signal: AbortSignal.timeout(5000)
+  })
+  if (!response.ok) throw new Error(String(response.status))
+  const version = await response.json()
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version) || version.localeCompare(current, 'en', { numeric: true }) <= 0) return
+  for (const link of links) link.href = `${root}/download/v${version}/Pilot-Setup-${version}.exe`
+  const tag = document.querySelector('[data-text="release"]')
+  if (tag) tag.href = `${root}/tag/v${version}`
+  const label = document.getElementById('version')
+  if (label) label.textContent = 'v' + version
+}

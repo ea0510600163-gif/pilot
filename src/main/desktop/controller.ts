@@ -1,4 +1,4 @@
-import { clipboard, desktopCapturer, nativeImage, screen, shell } from 'electron'
+import { clipboard, desktopCapturer, globalShortcut, nativeImage, screen, shell } from 'electron'
 import type {
   ComputerActionTrace,
   ComputerAgentStatus,
@@ -21,7 +21,7 @@ import { abortError, clip, sleep, uid } from '../util/index'
 import { externalUrlVerdict } from '../util/externalUrl'
 import { appQueryHint, launchApplication } from './appLaunch'
 import { floatingHud } from './floatingHud'
-import { actionUsesSystemCursor, virtualGlideMs } from './hudRules'
+import { actionUsesSystemCursor, GLIDE_MIN_MS, virtualGlideMs } from './hudRules'
 import {
   drawCursorAndRulerOnBgra,
   fitLogical,
@@ -249,6 +249,11 @@ interface ResolvedElement {
   readOnly?: boolean
 }
 
+const KILL_SWITCH = 'Control+Alt+Escape'
+
+type OcrBox = { text: string; x1: number; y1: number; x2: number; y2: number; exact?: boolean }
+type OcrHit = { text: string; exact: boolean; cx: number; cy: number; x1: number; y1: number; x2: number; y2: number }
+
 class DesktopController {
   state: ComputerState = {
     status: 'idle',
@@ -300,6 +305,8 @@ class DesktopController {
   private frameCounter = 0
   private latestFrameByWindow = new Map<string, string>()
   private parkedUserPhys: { x: number; y: number } | null = null
+  private engaged = false
+  private killArmed = false
   private originPhysX = 0
   private originPhysY = 0
   private actionChain: Promise<unknown> = Promise.resolve()
@@ -323,6 +330,32 @@ class DesktopController {
     return 'سطح المكتب يتحكم به جلسة أخرى تعمل الآن؛ انتظر انتهاءها أو أوقفها قبل استخدام أدوات سطح المكتب.'
   }
 
+  engage(sessionId: string) {
+    if (!this.ownsSession(sessionId) || this.engaged) return
+    this.engaged = true
+    this.armKillSwitch(true)
+    this.broadcast()
+  }
+
+  private armKillSwitch(on: boolean) {
+    if (on && !this.killArmed) {
+      try {
+        this.killArmed = globalShortcut.register(KILL_SWITCH, () => {
+          log.info('إيقاف طوارئ من لوحة المفاتيح')
+          void this.control('stop', this.ownerSessionId ?? undefined)
+        })
+      } catch (e) {
+        log.warn('تعذّر تسجيل مفتاح الطوارئ', String(e))
+        this.killArmed = false
+      }
+      if (!this.killArmed) log.warn(`مفتاح الطوارئ ${KILL_SWITCH} محجوز لدى تطبيق آخر`)
+    } else if (!on && this.killArmed) {
+      globalShortcut.unregister(KILL_SWITCH)
+      this.killArmed = false
+    }
+    floatingHud.setKillKey(this.killArmed ? KILL_SWITCH : '')
+  }
+
   ownsSession(sessionId: string): boolean {
     return this.ownerSessionId === sessionId
   }
@@ -335,6 +368,7 @@ class DesktopController {
     const conflict = this.controlConflict(sessionId)
     if (conflict || this.ownsSession(sessionId)) return conflict
     this.ownerSessionId = sessionId
+    this.engaged = false
     this.runStartedAt = Date.now()
     this.pausedAccumMs = 0
     this.pauseStartedAt = null
@@ -380,6 +414,8 @@ class DesktopController {
   private finishRun(reason: RunEndReason, errorMessage?: string) {
     const clear = reason === 'stopped'
     this.ownerSessionId = null
+    this.engaged = false
+    this.armKillSwitch(false)
     this.runStartedAt = null
     this.pausedAccumMs = 0
     this.pauseStartedAt = null
@@ -546,6 +582,57 @@ class DesktopController {
   toPhysical(x: number, y: number): { physX: number; physY: number; nx: number; ny: number; clampedX: number; clampedY: number } {
     const p = toPhysicalPoint(x, y, this.logical, this.screenSize())
     return { physX: p.physX + this.originPhysX, physY: p.physY + this.originPhysY, nx: p.nx, ny: p.ny, clampedX: p.clampedX, clampedY: p.clampedY }
+  }
+
+  private async ocrScan(query: string, region?: number[]) {
+    this.syncScreenMetrics()
+    const scoped = !!region && region.length >= 4 && region.every(Number.isFinite)
+    const a = scoped ? this.toPhysical(Math.min(region[0], region[2]), Math.min(region[1], region[3])) : null
+    const b = scoped ? this.toPhysical(Math.max(region[0], region[2]), Math.max(region[1], region[3])) : null
+    const size = this.screenSize()
+    const startedAt = Date.now()
+    const res = await uiWorker.call<{ lang?: string; lines?: OcrBox[]; matches?: OcrBox[] }>('ocrFind', {
+      x1: a ? a.physX : this.originPhysX,
+      y1: a ? a.physY : this.originPhysY,
+      x2: b ? b.physX : this.originPhysX + size.w,
+      y2: b ? b.physY : this.originPhysY + size.h,
+      query
+    }, 30000)
+    const box = (o: OcrBox): OcrHit => {
+      const tl = this.toLogical(o.x1, o.y1)
+      const br = this.toLogical(o.x2, o.y2)
+      return { text: o.text, exact: !!o.exact, cx: Math.round((tl.x + br.x) / 2), cy: Math.round((tl.y + br.y) / 2), x1: Math.round(tl.x), y1: Math.round(tl.y), x2: Math.round(br.x), y2: Math.round(br.y) }
+    }
+    const matches = (res.matches ?? []).map(box).sort((m, n) => Number(n.exact) - Number(m.exact))
+    return { lang: res.lang ?? '?', ms: Date.now() - startedAt, lines: (res.lines ?? []).map(box), matches }
+  }
+
+  async findText(query: string, region?: number[]): Promise<string> {
+    const scan = await this.ocrScan(query, region)
+    const where = region ? `region [${region.slice(0, 4).join(', ')}]` : 'the full screen'
+    const meta = `OCR ${scan.lang}, ${scan.ms}ms`
+    if (query) {
+      if (!scan.matches.length) {
+        const seen = scan.lines.slice(0, 25).map((l) => `  "${l.text.slice(0, 60)}" @(${l.cx}, ${l.cy})`).join('\n')
+        return `find_text: no on-screen text matches "${query}" in ${where} (${meta}). Visible text lines:\n${seen || '  (no text recognized)'}`
+      }
+      const rows = scan.matches.slice(0, 20).map((m, k) => `  ${k + 1}. "${m.text}" center=(${m.cx}, ${m.cy}) box=[${m.x1}, ${m.y1}, ${m.x2}, ${m.y2}]${m.exact ? ' exact' : ''}`).join('\n')
+      return `find_text: ${scan.matches.length} match(es) for "${query}" in ${where} (${meta}). Centers are screenshot-pixel coordinates ready for coordinate:[x, y]:\n${rows}`
+    }
+    const rows = scan.lines.slice(0, 80).map((l) => `  "${l.text.slice(0, 80)}" center=(${l.cx}, ${l.cy})`).join('\n')
+    return `find_text: ${scan.lines.length} text line(s) in ${where} (${meta}):\n${rows || '  (no text recognized)'}`
+  }
+
+  private async ocrTarget(query: string): Promise<{ hit: OcrHit; note: string } | { error: string } | null> {
+    const scan = await this.ocrScan(query).catch(() => null)
+    if (!scan || !scan.matches.length) return null
+    const exact = scan.matches.filter((m) => m.exact)
+    const pool = exact.length ? exact : scan.matches
+    if (pool.length > 1) {
+      const list = pool.slice(0, 8).map((m) => `  • "${m.text}" @(${m.cx}, ${m.cy})`).join('\n')
+      return { error: `«${query}» يظهر ${pool.length} مرات على الشاشة (OCR) ولم يُنفَّذ شيء لتجنّب النقر على المكان الخطأ. اختر الإحداثي المقصود:\n${list}\naction_sent=false ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}` }
+    }
+    return { hit: pool[0], note: ` [🔎 OCR: «${pool[0].text}» @(${pool[0].cx},${pool[0].cy}) — لا عنصر UIA بهذا الاسم، فاستُخدم النص الظاهر]` }
   }
 
   toLogical(physX: number, physY: number): { x: number; y: number; nx: number; ny: number } {
@@ -2400,8 +2487,8 @@ class DesktopController {
         }
       }
       const glide = virtualGlideMs(this.state.hand.x, this.state.hand.y, resolvedEl.logCx, resolvedEl.logCy)
-      floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, input.fast ? 80 : Math.max(150, glide), input.pose ?? 'pointer', kind)
-      if (!input.fast) await sleep(Math.max(150, glide), signal)
+      floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, input.fast ? 80 : glide, input.pose ?? 'pointer', kind)
+      if (!input.fast) await sleep(glide, signal)
       this.assertControl(actionEpoch, signal)
       const ladderFor = (act: string): string[] => {
         if (act === 'AXPress') {
@@ -2534,7 +2621,7 @@ class DesktopController {
         range = [0, typeof elementValue === 'string' ? elementValue.length : 0]
       }
       floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, input.fast ? 80 : 160, input.pose ?? 'pointer', kind)
-      if (!input.fast) await sleep(160, signal)
+      if (!input.fast) await sleep(GLIDE_MIN_MS, signal)
       this.assertControl(actionEpoch, signal)
       const res = await uiWorker.call<{ result?: { status?: string; matches?: number } | string }>(
         'selectTextElement',
@@ -2892,6 +2979,14 @@ class DesktopController {
         }
         targetMatchedInfo = ` [🎯 UIA: ${uiTarget.role} «${uiTarget.name}» @(${uiTarget.clampedX},${uiTarget.clampedY})]`
       } else if (!target) {
+        const viaOcr = await this.ocrTarget(String(input.target).trim())
+        if (viaOcr && 'error' in viaOcr) return { summary: viaOcr.error, shot: await this.capturedShot(false, capture) }
+        if (viaOcr) {
+          target = this.toPhysical(viaOcr.hit.cx, viaOcr.hit.cy)
+          targetMatchedInfo = viaOcr.note
+        }
+      }
+      if (!target) {
         const candidates = await this.inspectUiElements(25)
         const near = candidates
           .map((c) => c.name)
@@ -3013,7 +3108,7 @@ class DesktopController {
       }
       glideMs = virtualGlideMs(this.state.hand.x, this.state.hand.y, target.clampedX, target.clampedY)
       if (kind !== 'left_click_drag' && kind !== 'drag') {
-        const trackDur = input.fast ? 80 : kind === 'left_mouse_down' || kind === 'left_mouse_up' ? 170 : Math.max(150, glideMs)
+        const trackDur = input.fast ? 80 : kind === 'left_mouse_down' || kind === 'left_mouse_up' ? GLIDE_MIN_MS : glideMs
         glideSyncMs = trackDur
         floatingHud.trackToPhysical(target.physX, target.physY, this.state.screenWidth, this.state.screenHeight, trackDur, pendingPose ?? input.pose ?? (ROBOT_ACTION_POSE[kind] === 'keyboard' ? 'pointer' : ''), kind)
       }
@@ -3459,7 +3554,7 @@ class DesktopController {
         }
         precise = { hwnd: resolvedEl.hwnd, pid: resolvedEl.pid }
         floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, 260, input.pose ?? 'pointer', kind)
-        await sleep(Math.max(120, virtualGlideMs(this.state.hand.x, this.state.hand.y, resolvedEl.logCx, resolvedEl.logCy)), signal)
+        await sleep(virtualGlideMs(this.state.hand.x, this.state.hand.y, resolvedEl.logCx, resolvedEl.logCy), signal)
         this.assertControl(actionEpoch, signal)
         const modifiersNorm = normalizeModifiers(input.modifiers, kind)
         if (!modifiersNorm.ok) {
@@ -3552,7 +3647,7 @@ class DesktopController {
             }
           }
           if (!input.fast) {
-            await sleep(Math.max(150, glideMs), signal)
+            await sleep(glideMs, signal)
             this.assertControl(actionEpoch, signal)
           }
           const classified = await this.classifyWindow(precise.hwnd, 'mouse_click')
@@ -3898,7 +3993,7 @@ class DesktopController {
             } catch {}
           }
           floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, input.fast ? 80 : 140, input.pose ?? 'keyboard', kind)
-          if (!input.fast) await sleep(140, signal)
+          if (!input.fast) await sleep(GLIDE_MIN_MS, signal)
           this.assertControl(actionEpoch, signal)
           const res = await win32Worker.call<{ result?: { ok?: boolean; error?: string } | string }>(
             'postChar',
@@ -4462,14 +4557,14 @@ class DesktopController {
           const segDur = Math.max(60, Math.round(dragMsTotal / (pathPhys.length - 1)))
           floatingHud.trackPathToPhysical(
             pathPhys,
-            [input.fast ? 80 : Math.max(150, glideMs), ...Array.from({ length: pathPhys.length - 1 }, () => segDur)],
+            [input.fast ? 80 : glideMs, ...Array.from({ length: pathPhys.length - 1 }, () => segDur)],
             this.state.screenWidth,
             this.state.screenHeight,
             pendingPose ?? input.pose ?? '',
             kind
           )
           if (!input.fast) {
-            await sleep(Math.max(150, glideMs), signal).catch(() => {
+            await sleep(glideMs, signal).catch(() => {
               cancelled = true
             })
           }
@@ -4480,14 +4575,14 @@ class DesktopController {
               { x: startPhys.x, y: startPhys.y },
               { x: target.physX, y: target.physY }
             ],
-            [input.fast ? 80 : Math.max(150, glideMs), dragMsTotal],
+            [input.fast ? 80 : glideMs, dragMsTotal],
             this.state.screenWidth,
             this.state.screenHeight,
             pendingPose ?? input.pose ?? '',
             kind
           )
           if (!input.fast) {
-            await sleep(Math.max(150, glideMs), signal).catch(() => {
+            await sleep(glideMs, signal).catch(() => {
               cancelled = true
             })
           }
@@ -4837,17 +4932,11 @@ class DesktopController {
   private broadcastNow() {
     const state = this.snapshot()
     send('computer:state', state)
-    const studio = getWindow()
-    const studioInForeground = !studio || studio.isDestroyed() || (studio.isFocused() && !studio.isMinimized())
-    const agentActive =
-      this.ownerSessionId !== null ||
-      this.state.status === 'thinking' ||
-      this.state.status === 'acting' ||
-      this.state.status === 'waiting'
-    floatingHud.update(state, studioInForeground, agentActive)
+    floatingHud.update(state, this.ownerSessionId !== null && this.engaged)
   }
 
   shutdown() {
+    this.armKillSwitch(false)
     this.stopTicker()
     if (this.broadcastTimer) clearTimeout(this.broadcastTimer)
     this.broadcastTimer = null

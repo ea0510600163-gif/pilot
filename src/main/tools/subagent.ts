@@ -12,6 +12,7 @@ import { Block, LlmError, Msg } from '../providers/types'
 import { ResolvedTarget, resolveModel } from '../store/providers'
 import { isLocalBaseUrl } from '../../shared/trusted'
 import { isMadarEndpoint } from '../../shared/endpoint'
+import { outputBudget } from '../../shared/models'
 import { abortError, clip, errMsg, isAbort, uid } from '../util/index'
 import { pickModelRef } from '../agent/modelRef'
 import { LoopGuard } from '../agent/loopGuard'
@@ -382,7 +383,7 @@ export class SubagentRun {
                   tools: schemas,
                   target: t,
                   signal,
-                  maxTokens: Math.min(settings.maxOutputTokens, t.model.maxOutput ?? 32_000, Math.floor(t.model.contextWindow * 0.5)),
+                  maxTokens: outputBudget(t.model, settings.maxOutputTokens),
                   sessionId: sessionKey,
                   idleMs: idleMsForAttempt(attempt),
                   connectMs: LIMITS.llmConnectMs

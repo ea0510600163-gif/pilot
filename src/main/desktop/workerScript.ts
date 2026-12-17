@@ -212,6 +212,10 @@ public class NtDesktopWin32 {
     private static MouseHookProc mouseHookProc;
     private static volatile bool mouseHookReady = false;
     private static int hardwareMouseCounter = 0;
+    private static int lastHardwareTick = Environment.TickCount - 100000;
+    private static int shieldUntil = Environment.TickCount;
+    private static int shieldDx = 0;
+    private static int shieldDy = 0;
     private static volatile int commandedX = int.MinValue / 2;
     private static volatile int commandedY = int.MinValue / 2;
     private static int parkedX = -1;
@@ -240,7 +244,15 @@ public class NtDesktopWin32 {
                 MSLLHOOKSTRUCT data = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
                 if ((data.flags & 0x1) == 0) {
                     bool ownEcho = Math.Abs(data.pt.X - commandedX) <= 2 && Math.Abs(data.pt.Y - commandedY) <= 2;
-                    if (!ownEcho) Interlocked.Increment(ref hardwareMouseCounter);
+                    if (!ownEcho) {
+                        Volatile.Write(ref lastHardwareTick, Environment.TickCount);
+                        if (wParam.ToInt64() == 0x200 && unchecked(Volatile.Read(ref shieldUntil) - Environment.TickCount) > 0) {
+                            Interlocked.Add(ref shieldDx, data.pt.X - commandedX);
+                            Interlocked.Add(ref shieldDy, data.pt.Y - commandedY);
+                            return new IntPtr(1);
+                        }
+                        Interlocked.Increment(ref hardwareMouseCounter);
+                    }
                 }
             }
         } catch { }
@@ -269,6 +281,39 @@ public class NtDesktopWin32 {
     }
 
     private static int HardwareCounter() { return Volatile.Read(ref hardwareMouseCounter); }
+
+    private static bool WaitUserIdle(int quietMs, int maxMs) {
+        if (!mouseHookReady) return true;
+        int start = Environment.TickCount;
+        while (unchecked(Environment.TickCount - Volatile.Read(ref lastHardwareTick)) < quietMs) {
+            if (unchecked(Environment.TickCount - start) >= maxMs) return false;
+            Thread.Sleep(15);
+        }
+        return true;
+    }
+
+    private static void BeginShield(int ms) {
+        Interlocked.Exchange(ref shieldDx, 0);
+        Interlocked.Exchange(ref shieldDy, 0);
+        Volatile.Write(ref shieldUntil, Environment.TickCount + ms);
+    }
+
+    private static POINT EndShield() {
+        Volatile.Write(ref shieldUntil, Environment.TickCount);
+        POINT d;
+        d.X = Interlocked.Exchange(ref shieldDx, 0);
+        d.Y = Interlocked.Exchange(ref shieldDy, 0);
+        return d;
+    }
+
+    private static void RestoreShielded(int targetX, int targetY, int savedX, int savedY) {
+        POINT d = EndShield();
+        if (savedX < 0 || savedY < 0) return;
+        int rx = savedX + d.X, ry = savedY + d.Y;
+        if (CursorAt(targetX, targetY, 3)) CommandCursorPos(rx, ry);
+        LastRestored = CursorAt(rx, ry, 3);
+        if (LastRestored) { LastFinalX = rx; LastFinalY = ry; }
+    }
 
     private static bool UserMovedSince(int counter) {
         return mouseHookReady && Volatile.Read(ref hardwareMouseCounter) != counter;
@@ -429,6 +474,7 @@ public class NtDesktopWin32 {
         LastRestored = false;
         LastFinalX = x;
         LastFinalY = y;
+        if (x >= 0 && y >= 0 && !WaitUserIdle(160, 1500)) return;
         int hw0 = HardwareCounter();
         uint down = MOUSEEVENTF_LEFTDOWN;
         uint up = MOUSEEVENTF_LEFTUP;
@@ -440,7 +486,8 @@ public class NtDesktopWin32 {
             POINT saved;
             if (!GetCursorPos(out saved)) return;
             savedX = saved.X; savedY = saved.Y;
-            if (!TryMoveTo(x, y)) { LastInterfered = UserMovedSince(hw0); return; }
+            BeginShield(250);
+            if (!TryMoveTo(x, y)) { EndShield(); LastInterfered = UserMovedSince(hw0); return; }
             LastPlaced = true;
             Thread.Sleep(2);
         } else LastPlaced = true;
@@ -455,7 +502,7 @@ public class NtDesktopWin32 {
             }
         } finally {
             LastInterfered = UserMovedSince(hw0);
-            if (haveTarget && !LastInterfered) { RestoreIfStillAt(x, y, savedX, savedY); LastRestored = CursorAt(savedX, savedY, 3); }
+            if (haveTarget) { if (LastInterfered) EndShield(); else RestoreShielded(x, y, savedX, savedY); }
         }
     }
 
@@ -471,6 +518,7 @@ public class NtDesktopWin32 {
         else if (button == "middle") flag = isDown ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
         bool haveTarget = x >= 0 && y >= 0;
         if (isDown) {
+            if (haveTarget && !WaitUserIdle(160, 1500)) return;
             int hw0 = HardwareCounter();
             int sx = -1, sy = -1;
             POINT cur;
@@ -514,6 +562,7 @@ public class NtDesktopWin32 {
         LastRestored = false;
         LastFinalX = x;
         LastFinalY = y;
+        if (x >= 0 && y >= 0 && !WaitUserIdle(160, 1500)) return;
         int hw0 = HardwareCounter();
         bool haveTarget = x >= 0 && y >= 0;
         int savedX = -1, savedY = -1;
@@ -521,7 +570,8 @@ public class NtDesktopWin32 {
             POINT saved;
             if (!GetCursorPos(out saved)) return;
             savedX = saved.X; savedY = saved.Y;
-            if (!TryMoveTo(x, y)) { LastInterfered = UserMovedSince(hw0); return; }
+            BeginShield(250);
+            if (!TryMoveTo(x, y)) { EndShield(); LastInterfered = UserMovedSince(hw0); return; }
             LastPlaced = true;
             Thread.Sleep(2);
         } else LastPlaced = true;
@@ -536,7 +586,7 @@ public class NtDesktopWin32 {
             if (LastPlaced) SendAll(batch);
         } finally {
             LastInterfered = UserMovedSince(hw0);
-            if (haveTarget && !LastInterfered) { RestoreIfStillAt(x, y, savedX, savedY); LastRestored = CursorAt(savedX, savedY, 3); }
+            if (haveTarget) { if (LastInterfered) EndShield(); else RestoreShielded(x, y, savedX, savedY); }
         }
     }
 
@@ -547,6 +597,7 @@ public class NtDesktopWin32 {
         LastRestored = false;
         LastFinalX = startX;
         LastFinalY = startY;
+        if (!WaitUserIdle(160, 1500)) return;
         int hw0 = HardwareCounter();
         int rx = restoreX, ry = restoreY;
         POINT cur;
@@ -598,6 +649,7 @@ public class NtDesktopWin32 {
         if (xs == null || ys == null || xs.Length < 2 || xs.Length != ys.Length) return;
         LastFinalX = xs[0];
         LastFinalY = ys[0];
+        if (!WaitUserIdle(160, 1500)) return;
         int hw0 = HardwareCounter();
         int rx = restoreX, ry = restoreY;
         POINT cur;
@@ -2017,6 +2069,132 @@ function Resolve-VkCode([string]$k) {
     }
 }
 
+$script:ntOcr = $null
+
+function Initialize-NtOcr {
+    if ($script:ntOcr) { return $script:ntOcr }
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    Add-Type -AssemblyName System.Drawing
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+    $op1 = 'IAsyncOperation' + [char]96 + '1'
+    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq $op1 })[0]
+    $engines = @{}
+    foreach ($lang in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
+        $e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+        if ($e) { $engines[$lang.LanguageTag] = $e }
+    }
+    $script:ntOcr = @{ asTask = $asTask; engines = $engines; profile = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+    return $script:ntOcr
+}
+
+function Wait-NtOcr($ocr, $op, [Type]$t) {
+    $task = $ocr.asTask.MakeGenericMethod($t).Invoke($null, @($op))
+    if (-not $task.Wait(15000)) { throw "OCR timeout" }
+    return $task.Result
+}
+
+function Select-NtOcrEngine($ocr, [string]$q) {
+    $arabic = $false
+    $latin = $false
+    foreach ($ch in $q.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -ge 0x0600 -and $c -le 0x06FF) { $arabic = $true }
+        elseif (($c -ge 0x41 -and $c -le 0x5A) -or ($c -ge 0x61 -and $c -le 0x7A)) { $latin = $true }
+    }
+    $prefix = if ($arabic) { 'ar' } elseif ($latin) { 'en' } else { '' }
+    if ($prefix) {
+        foreach ($tag in $ocr.engines.Keys) { if ($tag.StartsWith($prefix)) { return @{ tag = $tag; engine = $ocr.engines[$tag] } } }
+    }
+    if ($ocr.profile) { return @{ tag = $ocr.profile.RecognizerLanguage.LanguageTag; engine = $ocr.profile } }
+    foreach ($tag in $ocr.engines.Keys) { return @{ tag = $tag; engine = $ocr.engines[$tag] } }
+    throw "No Windows OCR language is installed"
+}
+
+function Get-NtNorm([string]$t) {
+    return $t.ToLowerInvariant() -replace '[\\s\\p{P}]', ''
+}
+
+function Invoke-NtOcr([int]$x1, [int]$y1, [int]$x2, [int]$y2, [string]$query) {
+    $ocr = Initialize-NtOcr
+    $pick = Select-NtOcrEngine $ocr $query
+    $w = [Math]::Max(8, $x2 - $x1)
+    $h = [Math]::Max(8, $y2 - $y1)
+    $scale = if ([Math]::Max($w, $h) -le 1400) { 2.0 } else { 1.0 }
+    $maxDim = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+    if ([Math]::Max($w, $h) * $scale -gt $maxDim) { $scale = $maxDim / [Math]::Max($w, $h) }
+    $src = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($src)
+    $g.CopyFromScreen($x1, $y1, 0, 0, $src.Size)
+    $g.Dispose()
+    $bmp = $src
+    if ($scale -ne 1.0) {
+        $bmp = New-Object System.Drawing.Bitmap ([int]($w * $scale)), ([int]($h * $scale))
+        $g2 = [System.Drawing.Graphics]::FromImage($bmp)
+        $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g2.DrawImage($src, 0, 0, $bmp.Width, $bmp.Height)
+        $g2.Dispose()
+        $src.Dispose()
+    }
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    $bmp.Dispose()
+    [void]$ms.Seek(0, 0)
+    $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms)
+    $dec = Wait-NtOcr $ocr ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $sb = Wait-NtOcr $ocr ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $res = Wait-NtOcr $ocr ($pick.engine.RecognizeAsync($sb)) ([Windows.Media.Ocr.OcrResult])
+    $sb.Dispose()
+    $ms.Dispose()
+    $q = Get-NtNorm $query
+    $lines = New-Object System.Collections.ArrayList
+    $found = New-Object System.Collections.ArrayList
+    foreach ($line in $res.Lines) {
+        $words = @($line.Words)
+        $n = $words.Count
+        if ($n -eq 0) { continue }
+        $bx = New-Object 'double[]' $n; $by = New-Object 'double[]' $n; $br = New-Object 'double[]' $n; $bb = New-Object 'double[]' $n
+        $norms = New-Object 'string[]' $n
+        for ($k = 0; $k -lt $n; $k++) {
+            $r = $words[$k].BoundingRect
+            $bx[$k] = $x1 + $r.X / $scale; $by[$k] = $y1 + $r.Y / $scale
+            $br[$k] = $x1 + ($r.X + $r.Width) / $scale; $bb[$k] = $y1 + ($r.Y + $r.Height) / $scale
+            if ($q) { $norms[$k] = Get-NtNorm $words[$k].Text }
+        }
+        [void]$lines.Add(@{ text = $line.Text; x1 = [int][Linq.Enumerable]::Min($bx); y1 = [int][Linq.Enumerable]::Min($by); x2 = [int][Linq.Enumerable]::Max($br); y2 = [int][Linq.Enumerable]::Max($bb) })
+        if (-not $q) { continue }
+        for ($i = 0; $i -lt $n; $i++) {
+            for ($j = $i; $j -lt $n; $j++) {
+                $fwd = [string]::Join('', $norms, $i, $j - $i + 1)
+                if ($fwd.Length -gt $q.Length * 3 + 8) { break }
+                $part = $norms[$i..$j]
+                [array]::Reverse($part)
+                $rev = [string]::Join('', $part)
+                if (-not ($fwd.Contains($q) -or $rev.Contains($q))) { continue }
+                $s0 = $i
+                while ($s0 -lt $j) {
+                    $sf = [string]::Join('', $norms, $s0 + 1, $j - $s0)
+                    $sp = $norms[($s0 + 1)..$j]
+                    [array]::Reverse($sp)
+                    if ($sf.Contains($q) -or ([string]::Join('', $sp)).Contains($q)) { $s0++ } else { break }
+                }
+                $tf = [string]::Join('', $norms, $s0, $j - $s0 + 1)
+                $tp = $norms[$s0..$j]
+                [array]::Reverse($tp)
+                $mx = 1e9; $my = 1e9; $mr = -1e9; $mb = -1e9; $texts = @()
+                for ($k = $s0; $k -le $j; $k++) {
+                    $mx = [Math]::Min($mx, $bx[$k]); $my = [Math]::Min($my, $by[$k]); $mr = [Math]::Max($mr, $br[$k]); $mb = [Math]::Max($mb, $bb[$k])
+                    $texts += $words[$k].Text
+                }
+                [void]$found.Add(@{ text = ($texts -join ' '); x1 = [int]$mx; y1 = [int]$my; x2 = [int]$mr; y2 = [int]$mb; exact = ($tf -eq $q -or ([string]::Join('', $tp)) -eq $q) })
+                $i = $j
+                break
+            }
+        }
+    }
+    return @{ lang = $pick.tag; lines = $lines; matches = $found }
+}
+
 Write-Output '{"ready":true}'
 
 :ntloop while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -2288,6 +2466,10 @@ Write-Output '{"ready":true}'
             "postDrag" {
                 $pd = [NtDesktopWin32]::PostDragJson([long]$req.hwnd, [int]$req.x1, [int]$req.y1, [int]$req.x2, [int]$req.y2)
                 Write-Output ("{""id"":$id,""ok"":true,""result"":$pd}")
+            }
+            "ocrFind" {
+                $ocrRes = Invoke-NtOcr ([int]$req.x1) ([int]$req.y1) ([int]$req.x2) ([int]$req.y2) ([string]$req.query)
+                Write-Output (@{ id = $id; ok = $true; lang = $ocrRes.lang; lines = @($ocrRes.lines); matches = @($ocrRes.matches) } | ConvertTo-Json -Compress -Depth 5)
             }
             "ensureNoDialog" {
                 $r = [NtDesktopWin32]::EnsureNoDialogJson()

@@ -29,7 +29,7 @@ function storedMode(): Mode {
 export default function WorkbenchPane({ active = true }: { active?: boolean }) {
   const { lang } = useLang()
   const sessionId = useStore(s => s.sessionId)
-  const skillId = useStore((s) => s.activeSkill?.id)
+  const skillId = useStore((s) => s.activeSkills.findLast((x) => MODE_OF_SKILL[x.id])?.id)
   const wanted = useStore((s) => s.workbench)
   const [mode, setMode] = useState<Mode>(storedMode)
   const fresh = useStore((s) => s.items.length === 0 && !s.project)
@@ -53,10 +53,10 @@ export default function WorkbenchPane({ active = true }: { active?: boolean }) {
     setMode(m)
     try { localStorage.setItem('nt.workbench', m) } catch {}
     const st = useStore.getState()
-    const current = st.activeSkill?.id
-    if (!current || !MODE_OF_SKILL[current] || MODE_OF_SKILL[current] === m) return
+    const current = st.activeSkills.findLast((x) => MODE_OF_SKILL[x.id])?.id
+    if (!current || MODE_OF_SKILL[current] === m) return
     const next = st.skills.find((x) => MODE_OF_SKILL[x.id] === m)
-    if (next) st.setActiveSkill(next)
+    if (next) st.switchSkill(next, Object.keys(MODE_OF_SKILL))
   }
 
   const onModeKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {

@@ -1,16 +1,10 @@
-import type { Lang, PickedFile, PickedFolder } from '@shared/types'
-import { formatSkillBlock } from '@/lib/skillBlock'
+import type { IntegrationId, Lang, PickedFile, PickedFolder, SkillInfo } from '@shared/types'
+import { formatComposerRefs } from '@shared/composerRefs'
 
 export interface ComposerImage {
   mediaType: string
   data: string
   url: string
-}
-
-export interface ComposerSkillRef {
-  label: string
-  id: string
-  content: string
 }
 
 export async function readImageFile(file: File): Promise<ComposerImage | null> {
@@ -26,16 +20,16 @@ export async function readImageFile(file: File): Promise<ComposerImage | null> {
 
 export function buildComposerMessage(input: {
   text: string
-  skill: ComposerSkillRef | null
+  skills: SkillInfo[]
+  connectors: IntegrationId[]
   folder: PickedFolder | null
   files: PickedFile[]
   lang: Lang
 }): string {
-  const { text, skill, folder, files, lang } = input
+  const { text, skills, connectors, folder, files, lang } = input
   const parts: string[] = []
-  if (skill) {
-    parts.push(formatSkillBlock(skill.label, skill.id, skill.content, lang))
-  }
+  const refs = formatComposerRefs(skills.map((s) => s.id), connectors)
+  if (refs) parts.push(refs)
   if (folder) {
     parts.push(
       lang === 'ar'
@@ -56,13 +50,13 @@ export function buildComposerMessage(input: {
   }
   if (text.trim()) {
     parts.push(text.trim())
-  } else if (skill) {
+  } else if (skills.length) {
     parts.push(
-      skill.id === 'skill-creator'
+      skills.some((s) => s.id === 'skill-creator')
         ? 'Help me design and create a new professional skill (English only) and save it with skill_save.'
         : lang === 'ar'
-          ? `نفّذ المطلوب وفق مهارة «${skill.label}».`
-          : `Carry out the task following the skill “${skill.label}”.`
+          ? `نفّذ المطلوب وفق ${skills.length > 1 ? 'المهارات المحددة' : 'المهارة المحددة'}.`
+          : `Carry out the task following the selected skill${skills.length > 1 ? 's' : ''}.`
     )
   } else if (folder || files.length) {
     parts.push(lang === 'ar' ? 'افحص المرفقات وابدأ العمل عليها.' : 'Inspect the attachments and start working on them.')

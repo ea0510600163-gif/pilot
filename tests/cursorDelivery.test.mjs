@@ -12,15 +12,18 @@ test('لا توجد طبقة مؤشر افتراضي منفصلة — الروب
   assert.match(controller, /floatingHud\.trackToPhysical/)
 })
 
-test('النقر والتمرير انتقال موثّق لحظي بلا نوم عند الهدف واستعادة مشروطة بعدم تدخل المستخدم', () => {
+test('النقر والتمرير ينتظران سكون يد المستخدم ويمتصان حركته أثناء الاستعارة ثم يعيدان المؤشر لموضع يده', () => {
   const script = read('src/main/desktop/workerScript.ts')
   const clickBody = script.slice(script.indexOf('public static void Click'), script.indexOf('public static void MouseButton'))
   assert.match(clickBody, /TryMoveTo\(x, y\)/)
-  assert.match(clickBody, /RestoreIfStillAt\(x, y, savedX, savedY\)/)
+  assert.match(clickBody, /WaitUserIdle\(/)
+  assert.match(clickBody, /BeginShield\(/)
+  assert.match(clickBody, /RestoreShielded\(x, y, savedX, savedY\)/)
   assert.doesNotMatch(clickBody, /Thread\.Sleep\(18\)/)
   assert.doesNotMatch(clickBody, /SmoothMove/)
   const scrollBody = script.slice(script.indexOf('public static void Scroll'), script.indexOf('public static void DragPath'))
-  assert.match(scrollBody, /RestoreIfStillAt\(x, y, savedX, savedY\)/)
+  assert.match(scrollBody, /WaitUserIdle\(/)
+  assert.match(scrollBody, /RestoreShielded\(x, y, savedX, savedY\)/)
   assert.doesNotMatch(scrollBody, /Thread\.Sleep\(18\)/)
   assert.match(script, /RestoreIfStillAt/)
   assert.match(script, /private static bool CursorAt/)

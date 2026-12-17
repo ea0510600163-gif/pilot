@@ -50,27 +50,6 @@ export interface ProviderInput {
   keyless?: boolean
 }
 
-export interface LocalAgentModel {
-  id: string
-  name: string
-  free: boolean
-  vision: boolean
-  contextWindow: number
-  maxOutput?: number
-}
-
-export interface LocalAgentInfo {
-  id: string
-  name: string
-  installed: boolean
-  signedIn: boolean
-  account: string | null
-  detail: string | null
-  providerId: string | null
-  linkedModelIds: string[]
-  models: LocalAgentModel[]
-}
-
 export interface ModelRef {
   providerId: string
   modelId: string
@@ -117,7 +96,7 @@ export interface Settings {
 export type IntegrationId =
   | 'github' | 'supabase' | 'gumroad'
   | 'gumroad_mcp' | 'shopify' | 'stripe' | 'supermetrics' | 'adspirer_ads' | 'adspirer_analytics'
-  | 'metricool' | 'windsor_social' | 'polar_analytics' | 'gmail' | 'google_calendar' | 'google_drive' | 'google_cloud'
+  | 'metricool' | 'windsor_social' | 'instagram' | 'meta_ads' | 'polar_analytics' | 'gmail' | 'google_calendar' | 'google_drive' | 'google_cloud'
   | 'moda' | 'figma' | 'wonder' | 'we_inc' | 'higgsfield' | 'notion' | 'slack' | 'evernote'
   | 'meistertask' | 'read_ai' | 'supersei_crm' | 'nutshell_crm' | 'mychatbot' | 'codewords'
   | 'exa' | 'cloudflare' | 'huggingface' | 'fiverr'
@@ -596,6 +575,8 @@ export interface HudPayload extends HudMotion {
   enter: boolean
   desktopActive: boolean
   windowTitle: string
+  killKey: string
+  focus: { x: number; y: number; id: number } | null
 }
 
 export const POINTER_ACTIONS: ReadonlySet<string> = new Set([

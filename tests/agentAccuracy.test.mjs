@@ -57,7 +57,8 @@ test('نظام المهارات: مهارة Skill Creator واحدة بالإن�
   assert.ok(DEFAULT_SKILL_FILES['app-builder'])
   assert.ok(DEFAULT_SKILL_FILES['video-montage-pro'])
   assert.ok(DEFAULT_SKILL_FILES['innovation-engine'])
-  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 8)
+  assert.ok(DEFAULT_SKILL_FILES['computer-control'])
+  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 9)
   const dir = mkdtempSync(join(tmpdir(), 'nt-skills-'))
   try {
     ensureSkillsDir(dir)

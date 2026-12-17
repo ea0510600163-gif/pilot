@@ -33,7 +33,7 @@ const copy = {
   stDisputed: ['قيد النزاع', 'Disputed'],
   manage: ['إدارة الاشتراك في Gumroad', 'Manage subscription in Gumroad'],
   rSignup: ['رصيد ترحيبي', 'Welcome bonus'],
-  rUsage: ['استهلاك مدار', 'Madar usage'],
+  rUsage: ['استهلاك Pilot', 'Pilot usage'],
   rPayment: ['دفعة اشتراك', 'Subscription payment'],
   rOther: ['تعديل الرصيد', 'Balance adjustment'],
   dangerTitle: ['حذف الحساب', 'Delete account'],

@@ -88,7 +88,6 @@ export interface MontageModel3dCamera {
 }
 
 export interface MontageModel3dSpec {
-  stock?: string
   src?: string
   figure?: string
   animation?: string
@@ -176,15 +175,13 @@ function vec3Of(v: unknown): [number, number, number] | null {
 }
 
 function model3dErrors(v: unknown, at: string, required: boolean): string[] {
-  if (v === undefined) return required ? [`${at}: model3d مطلوب لمشهد model3d — حدّد مصدراً واحداً: {stock:"trex"} أو {src:"public/models/x.glb"} أو {figure:"cartoon"}`] : []
+  if (v === undefined) return required ? [`${at}: model3d مطلوب لمشهد model3d — حدّد مصدراً واحداً: {src:"public/models/x.glb"} أو {figure:"cartoon"}`] : []
   if (!isObj(v)) return [`${at}: model3d يجب أن يكون كائناً`]
   const errs: string[] = []
   const m = v as Record<string, unknown>
-  const sources = ['stock', 'src', 'figure'].filter((k) => m[k] !== undefined)
-  if (required && sources.length === 0) errs.push(`${at}: model3d بلا مصدر — اختر واحداً فقط: stock (معرّف مجسّم مدمج) أو src (ملف .glb) أو figure:"cartoon"`)
-  if (sources.length > 1) errs.push(`${at}: model3d بمصادر متعددة (${sources.join(' + ')}) — مصدر واحد فقط: إما stock أو src أو figure`)
-  if (m.stock !== undefined && (typeof m.stock !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,79}$/.test(m.stock)))
-    errs.push(`${at}: model3d.stock يجب أن يكون معرّف مجسّم مدمج (أحرف وأرقام وشرطات) — اعرض المخزون بـ game_assets action=list`)
+  const sources = ['src', 'figure'].filter((k) => m[k] !== undefined)
+  if (required && sources.length === 0) errs.push(`${at}: model3d بلا مصدر — اختر واحداً فقط: src (ملف .glb) أو figure:"cartoon"`)
+  if (sources.length > 1) errs.push(`${at}: model3d بمصادر متعددة (${sources.join(' + ')}) — مصدر واحد فقط: إما src أو figure`)
   if (m.src !== undefined && (typeof m.src !== 'string' || !m.src.trim() || !m.src.trim().toLowerCase().endsWith('.glb')))
     errs.push(`${at}: model3d.src يجب أن يكون مسار ملف .glb ذاتي الاحتواء (مثل public/models/car.glb)`)
   if (m.figure !== undefined && (typeof m.figure !== 'string' || !MONTAGE_MODEL3D_FIGURES.includes(m.figure)))
@@ -419,14 +416,12 @@ function normModel3d(v: unknown, kind: MontageSceneKind): MontageModel3dSpec | u
   const has = isObj(v)
   if (!has && kind !== 'model3d') return undefined
   const m = has ? (v as Record<string, unknown>) : {}
-  const stock = typeof m.stock === 'string' && m.stock.trim() ? m.stock.trim() : undefined
   const src = typeof m.src === 'string' && m.src.trim() ? m.src.trim().replace(/\\/g, '/') : undefined
   const figure = typeof m.figure === 'string' && MONTAGE_MODEL3D_FIGURES.includes(m.figure) ? m.figure : undefined
   const out: MontageModel3dSpec = {
     ...m,
-    stock,
     src,
-    figure: stock || src ? figure : (figure ?? 'cartoon'),
+    figure: src ? figure : (figure ?? 'cartoon'),
     animation: typeof m.animation === 'string' && m.animation.trim() ? m.animation.trim() : undefined,
     skin: typeof m.skin === 'string' ? m.skin : undefined,
     shirt: typeof m.shirt === 'string' ? m.shirt : undefined,
@@ -445,7 +440,6 @@ function normModel3d(v: unknown, kind: MontageSceneKind): MontageModel3dSpec | u
 
 export function model3dAssetKey(spec: MontageModel3dSpec | undefined): string | null {
   if (!spec) return null
-  if (typeof spec.stock === 'string' && spec.stock.trim()) return `stock:${spec.stock.trim()}`
   if (typeof spec.src === 'string' && spec.src.trim()) return spec.src.trim()
   return null
 }

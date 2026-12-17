@@ -8,7 +8,7 @@
 // still verifies the user JWT itself through supabase.auth.getUser)
 
 import { createClient } from 'npm:@supabase/supabase-js@2.90.0'
-import { creditRates, creditsFor, env, estimateTokens, json, preflight, supabaseKeys } from '../_shared/util.ts'
+import { creditRates, creditsFor, env, estimateTokens, json, preflight, supabaseKeys, type CreditRates } from '../_shared/util.ts'
 
 const ALLOWED_FIELDS = [
   'messages',
@@ -28,12 +28,27 @@ const MAX_MESSAGES = 200
 const MAX_PROMPT_CHARS = 400_000
 const FREE_REQUESTS_PER_MINUTE = 10
 const PAID_REQUESTS_PER_MINUTE = 60
-const FREE_REQUESTS_PER_DAY = 40
-const FREE_MAX_OUTPUT_TOKENS = 4_000
+const FREE_REQUESTS_PER_DAY = 150
+const FREE_MAX_OUTPUT_TOKENS = 16_000
 const MAX_OUTPUT_TOKENS = 32_000
 const DEFAULT_OUTPUT_TOKENS = 1_024
+const MIN_AFFORDABLE_OUTPUT_TOKENS = 1_024
+const UPSTREAM_COST_MARKUP = 1.5
 // Prompt + tool definitions overhead of the NT Studio agent loop.
 const PROMPT_OVERHEAD_TOKENS = 2_000
+
+function affordableOutputTokens(availableCredits: number, inputTokens: number, rates: CreditRates): number {
+  if (rates.outputPerMillion <= 0) return Number.MAX_SAFE_INTEGER
+  const budgetUsd = availableCredits * rates.creditUsd - (inputTokens / 1_000_000) * rates.inputPerMillion
+  return Math.max(0, Math.floor((budgetUsd / rates.outputPerMillion) * 1_000_000))
+}
+
+function usageCredits(usage: Record<string, unknown> | null, inputTokens: number, outputTokens: number, rates: CreditRates): number {
+  const listed = creditsFor(inputTokens, outputTokens, rates)
+  const cost = usage?.cost
+  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) return listed
+  return Math.min(listed, Math.max(1, Math.ceil((cost * UPSTREAM_COST_MARKUP) / rates.creditUsd)))
+}
 
 function objectValue(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -113,19 +128,23 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
   const outputCap = subscribed ? MAX_OUTPUT_TOKENS : FREE_MAX_OUTPUT_TOKENS
   const requestedMax = Number(body.max_tokens ?? body.max_completion_tokens ?? DEFAULT_OUTPUT_TOKENS)
-  const maxTokens = Math.min(Math.max(Number.isFinite(requestedMax) ? Math.floor(requestedMax) : DEFAULT_OUTPUT_TOKENS, 1), outputCap)
+  let maxTokens = Math.min(Math.max(Number.isFinite(requestedMax) ? Math.floor(requestedMax) : DEFAULT_OUTPUT_TOKENS, 1), outputCap)
   const payload: Record<string, unknown> = { model: upstreamModel }
   for (const key of ALLOWED_FIELDS) {
     if (body[key] !== undefined) payload[key] = body[key]
   }
   payload.reasoning_effort = requestedEffort ?? (subscribed ? 'high' : 'medium')
-  payload.max_tokens = maxTokens
   payload.stream = body.stream !== false
   if (payload.stream) payload.stream_options = { include_usage: true }
 
   const promptText = JSON.stringify(payload)
   if (promptText.length > MAX_PROMPT_CHARS) return json({ error: 'context_too_large' }, 413)
   const estInput = Math.ceil(estimateTokens(promptText) * 1.25) + PROMPT_OVERHEAD_TOKENS
+  if (!lifetime) {
+    const affordable = affordableOutputTokens(Number(profile.credits) - Number(profile.reserved), estInput, rates)
+    if (affordable >= MIN_AFFORDABLE_OUTPUT_TOKENS) maxTokens = Math.min(maxTokens, affordable)
+  }
+  payload.max_tokens = maxTokens
   const reserve = creditsFor(estInput, maxTokens, rates)
 
   const requestId = crypto.randomUUID()
@@ -160,8 +179,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (error) console.error('NT Studio credit release failed:', requestId, error.code ?? 'release_failed')
   }
 
-  const settleReservation = async (inputTokens: number, outputTokens: number) => {
-    const credits = creditsFor(inputTokens, outputTokens, rates)
+  const settleReservation = async (inputTokens: number, outputTokens: number, usage: Record<string, unknown> | null) => {
+    const credits = usageCredits(usage, inputTokens, outputTokens, rates)
     for (let attempt = 0; attempt < 2; attempt++) {
       const { data, error } = await admin.rpc('settle_credits', {
         p_request_id: requestId,
@@ -218,7 +237,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const inTok = usageTokens(usage.prompt_tokens, estInput)
     const outTok = usageTokens(usage.completion_tokens, estimateTokens(JSON.stringify(message)))
     try {
-      await settleReservation(inTok, outTok)
+      await settleReservation(inTok, outTok, usage)
     } catch {
       return json({ error: 'credit_settlement_failed' }, 503, { 'x-nt-request-id': requestId })
     }
@@ -282,7 +301,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     try {
       const inTok = usageTokens(usage?.prompt_tokens, estInput)
       const outTok = usageTokens(usage?.completion_tokens, estimateTokens(outputText))
-      await settleReservation(inTok, outTok)
+      await settleReservation(inTok, outTok, usage)
     } catch (e) {
       console.error('NT Studio partial settle failed:', requestId, e instanceof Error ? e.message : 'unknown_error')
     }
@@ -298,7 +317,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           if (claimSettlement()) {
             const inTok = usageTokens(usage?.prompt_tokens, estInput)
             const outTok = usageTokens(usage?.completion_tokens, estimateTokens(outputText))
-            await settleReservation(inTok, outTok)
+            await settleReservation(inTok, outTok, usage)
           }
           controller.close()
           return

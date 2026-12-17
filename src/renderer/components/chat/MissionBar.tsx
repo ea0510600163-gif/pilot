@@ -1,4 +1,4 @@
-import { Bot, FileCode2, Globe, Hourglass, LoaderCircle, Plug, RefreshCw, Sparkles, SquareTerminal, Users, type LucideIcon } from 'lucide-react'
+import { FileCode2, Globe, Hourglass, LoaderCircle, Plug, RefreshCw, Sparkles, SquareTerminal, Users, type LucideIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { IntegrationId, Phase } from '@shared/types'
 import { parseIntegrationTool, PLATFORMS } from '@shared/integrations'
@@ -21,7 +21,6 @@ interface Mission {
   connectors: IntegrationId[]
   skills: string[]
   agents: number
-  firstAt: number | null
 }
 
 function missionOf(flow: FlowEntry[]): Mission {
@@ -30,9 +29,8 @@ function missionOf(flow: FlowEntry[]): Mission {
   const files = new Set<string>()
   const connectors = new Set<IntegrationId>()
   const skills = new Set<string>()
-  const m: Mission = { tools, files: 0, added: 0, removed: 0, cmdOk: 0, cmdFail: 0, web: 0, connectors: [], skills: [], agents: 0, firstAt: null }
+  const m: Mission = { tools, files: 0, added: 0, removed: 0, cmdOk: 0, cmdFail: 0, web: 0, connectors: [], skills: [], agents: 0 }
   for (const t of tools) {
-    if (t.startedAt) m.firstAt = Math.min(m.firstAt ?? t.startedAt, t.startedAt)
     if (t.diff) {
       files.add(t.diff.path)
       m.added += t.diff.added
@@ -133,7 +131,6 @@ export function MissionLive({ flow }: { flow: FlowEntry[] }) {
   const { lang } = useLang()
   const phase = useStore((s) => s.phase)
   const phaseLabel = useStore((s) => s.phaseLabel)
-  const plan = useStore((s) => s.plan)
   const m = useMemo(() => missionOf(flow), [flow])
   const [mountedAt] = useState(() => Date.now())
   const [now, setNow] = useState(() => Date.now())
@@ -145,49 +142,26 @@ export function MissionLive({ flow }: { flow: FlowEntry[] }) {
   const running = [...m.tools].reverse().find((t) => t.status === 'running')
   const current = running ? toolMeta(running.name, running.input, lang) : null
   const CurIcon = current?.icon
-  const PhaseIcon = PHASE_ICON[phase]
+  const PhaseIcon = PHASE_ICON[phase] ?? LoaderCircle
   const phaseText = (phase === 'waiting' || phase === 'retrying') && phaseLabel ? phaseLabel : L(lang, ...PHASE_TEXT[phase])
-  const done = plan.filter((p) => p.status === 'done').length
-  const step = plan.find((p) => p.status === 'doing') ?? plan.find((p) => p.status === 'pending' || p.status === 'blocked')
 
   return (
-    <section className="mission ai-ring rise" data-phase={phase} aria-label={L(lang, 'لوحة المهمة', 'Mission console')}>
-      <div className="mission-top">
-        <span className="mission-orb" aria-hidden>
-          {PhaseIcon ? <PhaseIcon size={15} /> : <Bot size={15} strokeWidth={1.9} />}
-        </span>
-        <div className="mission-main">
-          <span className="mission-phase" role="status" aria-live="polite">{phaseText}</span>
-          <span className="mission-now" dir="auto">
-            {current && CurIcon ? (
-              <>
-                <CurIcon size={12} style={{ color: CATS[current.cat].color }} aria-hidden />
-                <span className="stage-wave">{current.runningLabel}</span>
-                {current.arg && <span className="mission-arg mono" dir="ltr">{current.arg}</span>}
-              </>
-            ) : (
-              <>
-                <LoaderCircle size={12} className="spin" aria-hidden />
-                <span>{m.tools.length ? L(lang, 'يدرس النتيجة ويقرر الخطوة التالية', 'Reading the result and choosing the next step') : L(lang, 'يقرأ طلبك ويجهّز الخطة', 'Reading your request and preparing the plan')}</span>
-              </>
-            )}
-          </span>
-        </div>
-        <span className="mission-clock num" dir="ltr" aria-label={L(lang, 'الوقت المنقضي', 'Elapsed time')}>{clock(now - (m.firstAt ?? mountedAt))}</span>
-      </div>
-      {plan.length > 0 && (
-        <div className="mission-plan">
-          <div className="mission-track" role="progressbar" aria-valuemin={0} aria-valuemax={plan.length} aria-valuenow={done} aria-label={L(lang, 'تقدّم الخطة', 'Plan progress')}>
-            {plan.map((p) => <i key={p.id} data-status={p.status} />)}
-          </div>
-          <span className="mission-step" dir="auto">
-            <span className="num">{Math.min(done + 1, plan.length)}/{plan.length}</span>
-            {step ? <span className="truncate">{step.text}</span> : <span>{L(lang, 'اكتملت بنود الخطة', 'All plan items complete')}</span>}
-          </span>
-        </div>
-      )}
-      <MissionChips m={m} lang={lang} />
-    </section>
+    <div className="mission" data-phase={phase} role="status" aria-live="polite" aria-label={L(lang, 'حالة التنفيذ', 'Run status')}>
+      <PhaseIcon size={13} className={PHASE_ICON[phase] ? 'mission-icon' : 'mission-icon spin'} aria-hidden />
+      <span className="mission-phase">{phaseText}</span>
+      <span className="mission-now" dir="auto">
+        {current && CurIcon ? (
+          <>
+            <CurIcon size={12} style={{ color: CATS[current.cat].color }} aria-hidden />
+            <span>{current.runningLabel}</span>
+            {current.arg && <span className="mission-arg mono" dir="ltr">{current.arg}</span>}
+          </>
+        ) : (
+          <span>{m.tools.length ? L(lang, 'يقرر الخطوة التالية', 'Choosing the next step') : L(lang, 'يقرأ طلبك', 'Reading your request')}</span>
+        )}
+      </span>
+      <span className="mission-clock num" dir="ltr" aria-label={L(lang, 'الوقت المنقضي', 'Elapsed time')}>{clock(now - mountedAt)}</span>
+    </div>
   )
 }
 

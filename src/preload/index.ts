@@ -22,10 +22,6 @@ const api: NtApi = {
     test: (id, m) => inv('providers:test', id, m),
     fetchModels: (i) => inv('providers:fetchModels', i)
   },
-  agents: {
-    scan: () => inv('agents:scan'),
-    link: (id, modelIds) => inv('agents:link', id, modelIds)
-  },
   settings: {
     get: () => inv('settings:get'),
     set: (p) => inv('settings:set', p),
@@ -125,6 +121,8 @@ const api: NtApi = {
     isMaximized: () => inv('window:isMaximized')
   },
   app: {
+    updateState: () => inv('app:updateState'),
+    applyUpdate: () => inv('app:applyUpdate'),
     info: () => inv('app:info'),
     browsers: () => inv('app:browsers'),
     openDataFolder: (which) => inv('app:openDataFolder', which)
@@ -159,10 +157,6 @@ const api: NtApi = {
     assetUrl: (id, rel) => inv('montage:assetUrl', id, rel)
   },
   game: {
-    stock: () => inv('game:stock'),
-    stockUrl: (id) => inv('game:stockUrl', id),
-    sendStockPreview: (requestId, data) => inv('game:stockPreviewResult', requestId, data),
-    importStock: (sid, id) => inv('game:importStock', sid, id),
     readScene: (sid) => inv('game:readScene', sid),
     writeScene: (sid, content) => inv('game:writeScene', sid, content)
   },

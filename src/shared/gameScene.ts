@@ -15,19 +15,6 @@ export interface GameScene {
   [key: string]: unknown
 }
 
-export interface GameStockItem {
-  id: string
-  name: string
-  category: string
-  file: string
-  rigged: boolean
-  animations: string[]
-  license: string
-  source: string
-  description?: string
-  tags?: string[]
-}
-
 const num = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN)
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 

@@ -41,13 +41,14 @@ NT Studio بيئة عمل مكتبية عامة على Windows، تمنح نمو
 ## 3. البنية
 
 ```
-src/shared/              عقود مشتركة بين العمليتين (19 ملفاً)
+src/shared/              عقود مشتركة بين العمليتين (21 ملفاً)
   types.ts                 Settings، SessionMode (studio/agent)، PermissionMode (5)، ChatItem، ComputerState …
   ipc.ts                   EVENT_CHANNELS وواجهة NtApi (منها sessions.setPermissionMode وdictation وmontage/game/site/appConfig)
   endpoint.ts              بناء عنوان كل مزوّد وترويسة مصادقته من نوع الواجهة
   models.ts modelMeta.ts   القدرات الافتراضية والإعدادات الجاهزة واستخراج القدرات من بيانات المزوّدين
   catalogs.ts              كتالوجات OpenCode Go وCodeCraft
-  connectors.ts integrations.ts  كتالوج الـ34 موصّلاً وسجل المنصات وتصنيف أدواتها
+  connectors.ts integrations.ts  كتالوج الـ36 موصّلاً وسجل المنصات وتصنيف أدواتها
+  composerRefs.ts          سطر المهارات والموصلات المحددة في رسالة المستخدم (يُخفى من العرض ويحمّل مجموعات أدواتها)
   accountService.ts        ثوابت خدمة الحساب ونقطة Madar
   images.ts diff.ts        تحقق المرفقات وحساب الفروق
   trusted.ts               تمييز الصفحات المحلية (file/loopback/LAN) عن الويب العام
@@ -71,7 +72,7 @@ src/main/
     loop.ts                الحلقة: نداء النموذج ← الأدوات ← النتائج
     toolExecutor.ts        تحقق ثم موافقة ثم تشغيل مع مهلة
     prompt.ts              دليل Studio وبناء قسم ENVIRONMENT
-    agentPrompt.ts         دليل تحكم الكمبيوتر
+    agentPrompt.ts         دليل تحكم الكمبيوتر (ومهارة computer-control تُحقن تلقائياً في وضع agent)
     persona.ts             شخصية المشغّل وقواعد سلوكه، تُحقن في كل وضع وكل وكيل فرعي
     context.ts             تقدير التوكن والتقليص والتلخيص
     session.ts             الجلسات والحفظ والاستئناف والإيقاف الشجري
@@ -92,21 +93,23 @@ src/main/
     montage.ts game.ts site.ts app.ts  أدوات ورش الإنشاء الأربع (فيديو ولعبة وموقع وتطبيق)
   desktop/
     controller.ts          منسّق التحكم بسطح المكتب
-    win32Worker.ts         عامل PowerShell/C# مستمر
+    win32Worker.ts         عامل PowerShell/C# مستمر (درع المؤشر: انتظار سكون يد المستخدم وامتصاص حركته أثناء الاستعارة، وOCR عبر Windows.Media.Ocr)
     workerScript.ts        سكربت Win32/UIA المضمّن
     axSnapshot.ts          تسطيح شجرة UIA وحساب فرقها (full/delta/no_change)
     cuaKeys.ts             أوتار المفاتيح والنص الاصطناعي ومرجع التطبيق
     hudRules.ts hudConversation.ts  قواعد ظهور HUD ومحادثته (تخطيط ووضعيات وكلام)
     geometry.ts visualDiff.ts floatingHud.ts appLaunch.ts appAliases.ts
+                           floatingHud يُظهر الروبوت وإطار الحواف فقط أثناء التحكم الفعلي (engage عند أول أداة computer)
   providers/               OpenAI / Anthropic / Responses + SSE والمحاولات
   integrations/            تكاملات MCP: hub (اتصال ودورة حياة وخوادم مخصصة واستيراد) وmcp وtools وtoolIndex وauth وgenericAuth وgumroadServer
+  store/providerAccess.ts  إتاحة المزوّدين حسب اشتراك الحساب
   store/                   SQLite (مع بديل JSON) والمزوّدون والإعدادات والذاكرة العامة
   workspace/projects.ts    المشاريع وGit ونقاط الاسترجاع وخريطة المشروع
   preview/index.ts         المعاينة الحيّة (WebContentsView بلا preload)
   preview/bounds.ts        احتواء الحدود ومنع القفزات
   preview/logins.ts        تثبيت جلسات الدخول
   publish/github.ts pages.ts  النشر على GitHub Pages واستبعاد الملفات الحساسة من الحزمة
-  env/                     fingerprint.ts وinstalledApps.ts وlocalAgents.ts وkiloToolLink.ts وdeepaiLink.ts: بصمة الجهاز والمثبتة والوكلاء المحليون وروابط Kilo وDeepAI
+  env/                     fingerprint.ts وinstalledApps.ts لبصمة الجهاز والتطبيقات المثبتة
   util/index.ts            أدوات مشتركة: تنفيذ، مسارات، إلغاء، اقتطاع
   util/                    sensitive.ts وwebUrl.ts وexternalUrl.ts وopenExternal.ts: حساسية المسارات وسياسات الروابط
 
@@ -120,13 +123,14 @@ src/renderer/
   lib/groups.ts            تجميع المحادثة في أدوار ومجموعات
   lib/toolMeta.tsx         اسم وأيقونة وتصنيف كل أداة
   lib/i18n.tsx lang.ts theme.tsx  اللغة والسمة
-  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses وskillBlock وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
+  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
   components/
     AccountGate.tsx AccountChip.tsx  بوابة تسجيل الدخول وشريحة الحساب
     Chat.tsx               هيكل المحادثة
     chat/items.tsx         عرض الرسائل والأدوات والأدوار
     chat/Composer.tsx      صندوق الكتابة والمرفقات والأوامر السريعة والإملاء
     chat/StartComposer.tsx صندوق شاشة البداية وبطاقات الورش الأربع
+    chat/ComposerKit.tsx   المشترك بين الصندوقين: لوحة / و@ ورقائق المهارات والموصلات المتعددة وقائمة الإضافة والربط المباشر عبر المتصفح
     Stage.tsx              هيكل المعاينة والورشة والكود والطرفية والسجل
     stage/PreviewPane.tsx  المعاينة وأدواتها
     stage/WorkshopControls.tsx + lib/workshopDraft.ts  أدوات التراجع والإعادة وحفظ مسودات المونتاج والألعاب والتطبيقات
@@ -141,6 +145,7 @@ src/renderer/
     integrations/          IntegrationsHub وIntegrationRow وIntegrationApproval
     computer/AgentConsole.tsx    لوحة تحكم الكمبيوتر
     computer/HudOverlay.tsx      واجهة نافذة HUD المنفصلة
+    computer/EdgeGlow.tsx        إطار توهّج حواف الشاشة وشريط الحالة أثناء التحكم (hud.html#edge)
     …                      TopBar، WorkspaceRail، CommandPalette،
                            ModelPicker، PermissionPicker، ProviderForm،
                            ConfirmDialog، DiffView، ThinkPill، PlanCard،
@@ -148,10 +153,11 @@ src/renderer/
 
 billing/                 موقع الفوترة والاشتراك الثابت
 scripts/build-pages.mjs  تجهيز نسخة Cloudflare Pages للمعاينة في مجلد مستقل داخل dist
+supabase/migrations/20261217010000_pilot_windows_version.sql  رقم إصدار Windows لروابط التنزيل
 supabase/                خلفية الحساب والفوترة (26 ملفاً: 9 هجرات و7 دوال Edge و_shared)
 tests/                   register-hooks.mjs وhelpers/ (منها electronHooks.mjs: بديل electron للاختبارات) + حزمة الاختبار الكاملة (مونتاج ولعبة وموقع وتطبيق وفحوص حيّة)
   core/                  الحزمة السريعة: البوابة والأمان والجلسات والمزوّدون والحماية البصرية (بلا نوافذ ولا شبكة)
-scripts/                 verify-agent-fixes.mjs وcheck-billing-parse.mjs وpreview-server.mjs وmake-ico.mjs وdownload-game-stock.mjs (Gobkit) وdownload-polypizza-stock.mjs (Poly Pizza) وbuild-stock-index.mjs (وصف ووسوم بحث لكل مجسم)
+scripts/                 verify-agent-fixes.mjs وcheck-billing-parse.mjs وpreview-server.mjs وmake-ico.mjs
 ```
 
 هذه الشجرة وصفية لحظة كتابتها — تحقق منها بـ glob قبل أي تعديل معماري، وحدّثها مع كل ملف جديد.

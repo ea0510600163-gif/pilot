@@ -90,13 +90,52 @@ function applyZoom(intent: number) {
   win.webContents.setZoomLevel(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, level)))
 }
 
-function checkForUpdates() {
+let update: import('@shared/ipc').AppUpdate = null
+let checking = false
+let installing = false
+let lastCheck = 0
+
+function publishUpdate(next: typeof update) {
+  update = next
+  send('app:update', next)
+}
+
+async function checkForUpdates() {
+  if (!app.isPackaged || checking || update?.phase === 'ready') return
+  checking = true
+  lastCheck = Date.now()
+  try {
+    const result = await autoUpdater.checkForUpdates()
+    if (result?.downloadPromise) await result.downloadPromise
+  } catch (error) {
+    log.warn('تعذّر تحديث Pilot', String(error))
+    if (update) publishUpdate({ ...update, phase: 'failed' })
+  } finally {
+    checking = false
+  }
+}
+
+function watchUpdates() {
   if (!app.isPackaged) return
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
-  autoUpdater.on('update-downloaded', (info) => log.info(`تحديث جاهز للتثبيت عند الخروج: ${info.version}`))
-  autoUpdater.on('error', (e) => log.warn('تعذّر فحص التحديثات', String(e)))
-  void autoUpdater.checkForUpdatesAndNotify().catch((e) => log.warn('تعذّر فحص التحديثات', String(e)))
+  autoUpdater.on('update-available', ({ version }) => publishUpdate({ version, phase: 'downloading', percent: 0 }))
+  autoUpdater.on('update-not-available', () => publishUpdate(null))
+  autoUpdater.on('download-progress', ({ percent }) => {
+    const value = Math.max(0, Math.min(99, Math.floor(percent)))
+    if (update?.phase === 'downloading' && value !== update.percent) publishUpdate({ ...update, percent: value })
+  })
+  autoUpdater.on('update-downloaded', ({ version }) => publishUpdate({ version, phase: 'ready', percent: 100 }))
+  autoUpdater.on('error', (error) => {
+    log.warn('خطأ في تحديث Pilot', String(error))
+    if (update) publishUpdate({ ...update, phase: 'failed' })
+    installing = false
+  })
+  app.on('browser-window-focus', (_event, win) => {
+    if (win === winRef && Date.now() - lastCheck > 60_000) void checkForUpdates()
+  })
+  setInterval(() => void checkForUpdates(), 15 * 60_000).unref()
+  void checkForUpdates()
 }
 
 function initializeRuntime() {
@@ -104,10 +143,10 @@ function initializeRuntime() {
     const n = db().sweepOrphans?.()
     if (n) log.info('نُظّفت سجلات قاعدة بيانات يتيمة', n)
   } catch (e) { log.warn('تعذّر تنظيف السجلات اليتيمة', String(e)) }
-  checkForUpdates()
+  watchUpdates()
   scheduleAccountChatPull()
   try { ensureRoot() } catch (e) { log.error('تعذّر إنشاء مساحة العمل', String(e)) }
-  try { if (ensureMadarProvider()) send('providers:changed', null) } catch (e) { log.warn('تعذّر إضافة نموذج مدار الافتراضي', String(e)) }
+  try { if (ensureMadarProvider()) send('providers:changed', null) } catch (e) { log.warn('تعذّر إضافة نموذج Pilot الافتراضي', String(e)) }
   try { syncOpencodeCatalog() } catch (e) { log.warn('تعذّر تحديث كتالوج OpenCode Go', String(e)) }
   try { warmSecrets() } catch (e) { log.warn('تعذّر تهيئة المفاتيح', String(e)) }
   try { initIntegrations() } catch (e) { log.warn('تعذّر استعادة التكاملات', String(e)) }
@@ -194,7 +233,20 @@ app.whenReady().then(() => {
     log.info(`لغة النظام RTL (${app.getLocale()}): فُرض اتجاه الواجهة LTR لمنع عكس موضع المعاينة`)
   }
   try {
-    registerIpc()
+    registerIpc({
+      updateState: async () => update,
+      applyUpdate: async () => {
+        if (update?.phase === 'failed') {
+          void checkForUpdates()
+          return 'started'
+        }
+        if (update?.phase !== 'ready' || installing) return 'unavailable'
+        if (allLive().some(s => s.running)) return 'busy'
+        installing = true
+        autoUpdater.quitAndInstall(false, true)
+        return 'started'
+      }
+    })
   } catch (e) {
     log.error('تعذّر تهيئة التطبيق (قاعدة البيانات)', String(e))
     dialog.showErrorBox('تعذّر فتح قاعدة البيانات', `${String(e)}\n\nراجع ملفات السجل في مجلد بيانات التطبيق ثم أعد المحاولة.`)

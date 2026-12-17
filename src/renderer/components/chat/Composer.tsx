@@ -1,17 +1,13 @@
-import { AlertTriangle, Check, ChevronLeft, FilePlus2, FileText, FolderOpen, FolderPlus, ImagePlus, ListChecks, LoaderCircle, Mic, Plug, Plus, RotateCcw, Search, SendHorizontal, Settings2, Sparkles, Square, Target, TerminalSquare, Upload, WandSparkles, X } from 'lucide-react'
+import { AlertTriangle, FileText, FolderOpen, LoaderCircle, Mic, RotateCcw, SendHorizontal, Sparkles, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { IntegrationId, Lang, Phase, PickedFile, PickedFolder, SkillInfo } from '@shared/types'
-import { PLATFORMS, isConnectorEnabled } from '@shared/integrations'
+import type { Lang, Phase, PickedFile, PickedFolder } from '@shared/types'
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, validateImages } from '@shared/images'
 import PlanCard from '@/components/PlanCard'
 import ProjectPicker from '@/components/ProjectPicker'
-import { applyPermissionMode } from '@/components/PermissionPicker'
 import { useStore } from '@/lib/store'
 import { buildComposerMessage, readImageFile, type ComposerImage } from '@/lib/composerSubmit'
 import { formatDictationTime, useDictation, type DictationError } from '@/lib/useDictation'
-import { skillLabel, skillDesc } from '@/lib/skillDisplay'
-import { skillInitial, skillTone } from '@/lib/skillTone'
-import { PlatformIcon, platformAccent } from '@/lib/platforms'
+import { AddMenu, ComposerPalette, ComposerRefChips, skillsPlaceholder, useComposerKit } from '@/components/chat/ComposerKit'
 import { L, useLang } from '@/lib/i18n'
 import type { WorkspaceLayout } from '@/components/WorkspaceRail'
 
@@ -52,13 +48,6 @@ const MAX_IMAGE_MB = MAX_IMAGE_BYTES / (1024 * 1024)
 
 type PendingImage = ComposerImage
 
-interface SlashCommand {
-  id: string
-  label: string
-  hint: string
-  run: () => void
-}
-
 export default function Composer({ sessionId, wide = false, onLayout }: { sessionId: string | null; wide?: boolean; onLayout?: (l: WorkspaceLayout) => void }) {
   const { lang } = useLang()
   const running = useStore((s) => s.running)
@@ -75,30 +64,17 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
   const hasMessages = useStore((s) => s.items.length > 0)
   const providers = useStore((s) => s.providers)
   const defaultModel = useStore((s) => s.settings?.defaultModel ?? null)
-  const skills = useStore((s) => s.skills)
   const usage = useStore((s) => s.usage)
-  const activeSkill = useStore((s) => s.activeSkill)
-  const setActiveSkill = useStore((s) => s.setActiveSkill)
-  const importSkills = useStore((s) => s.importSkills)
-  const openSettingsTab = useStore((s) => s.openSettingsTab)
-  const integrations = useStore((s) => s.integrations)
-  const sessionConnectors = useStore((s) => s.sessionConnectors)
-  const setSessionConnectors = useStore((s) => s.setSessionConnectors)
-  const connected = integrations.filter((x) => x.status === 'connected')
-  const enabledCount = connected.filter((c) => isConnectorEnabled(sessionConnectors, c.id)).length
+  const activeSkills = useStore((s) => s.activeSkills)
+  const pickedConnectors = useStore((s) => s.pickedConnectors)
+  const clearComposerPicks = useStore((s) => s.clearComposerPicks)
   const usagePct = usage && usage.window > 0 ? Math.min(100, (usage.tokens / usage.window) * 100) : 0
 
   const [text, setText] = useState('')
   const [images, setImages] = useState<PendingImage[]>([])
   const [pickedFiles, setPickedFiles] = useState<PickedFile[]>([])
   const [pickedFolder, setPickedFolder] = useState<PickedFolder | null>(null)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [menuView, setMenuView] = useState<'main' | 'skills' | 'connectors'>('main')
-  const [skillQuery, setSkillQuery] = useState('')
-  const [importing, setImporting] = useState(false)
   const [reading, setReading] = useState(0)
-  const [slash, setSlash] = useState<string | null>(null)
-  const [slashActive, setSlashActive] = useState(0)
   const [usageOpen, setUsageOpen] = useState(false)
 
   const dictationErrorText = (code: DictationError): string =>
@@ -125,7 +101,6 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
   sessionRef.current = sessionId
   const fileRef = useRef<HTMLInputElement>(null)
   const ta = useRef<HTMLTextAreaElement>(null)
-  const menuWrap = useRef<HTMLDivElement>(null)
   const usageWrap = useRef<HTMLDivElement>(null)
 
   const vision = useMemo(() => {
@@ -134,72 +109,12 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
     return m ? m.vision : true
   }, [providers, defaultModel])
 
-  const slashCommands = useMemo<SlashCommand[]>(() => {
-    const all: SlashCommand[] = [
-      { id: 'skills', label: L(lang, 'إدارة المهارات', 'Manage skills'), hint: L(lang, 'مكتبة المهارات وإنشاء مهارة جديدة', 'Skill library and creating a new skill'), run: () => openSettingsTab('skills') },
-      { id: 'prompt', label: L(lang, 'تخصيص برومنت الوكلاء', 'Customize agent prompts'), hint: L(lang, 'برومنت الوكيل الباني والمتحكّم بالكمبيوتر', 'Builder and computer-control agent prompts'), run: () => openSettingsTab('prompts') },
-      { id: 'settings', label: L(lang, 'الإعدادات', 'Settings'), hint: L(lang, 'المزوّدون والنماذج والحدود', 'Providers, models, and limits'), run: () => openSettingsTab('providers') },
-      { id: 'projects', label: L(lang, 'المشاريع', 'Projects'), hint: L(lang, 'فتح درج المشاريع', 'Open the projects drawer'), run: () => useStore.getState().setOverlay('projects') },
-      { id: 'new', label: L(lang, 'محادثة جديدة', 'New chat'), hint: L(lang, 'بدء شات فارغ', 'Start an empty chat'), run: () => void useStore.getState().newSession() },
-      { id: 'preview', label: L(lang, 'المعاينة', 'Preview'), hint: L(lang, 'فتح لوحة المعاينة الحيّة', 'Open the live preview panel'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('preview') } },
-      { id: 'code', label: L(lang, 'الكود', 'Code'), hint: L(lang, 'فتح شجرة الملفات', 'Open the file tree'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('code') } },
-      { id: 'terminal', label: L(lang, 'الطرفية', 'Terminal'), hint: L(lang, 'فتح طرفية العمليات', 'Open the process terminal'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('terminal') } },
-      { id: 'log', label: L(lang, 'سجل الوكيل', 'Agent log'), hint: L(lang, 'فتح سجل الأدوات والتنبيهات', 'Open the tools and alerts log'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('log') } },
-      { id: 'workbench', label: L(lang, 'بيئة العمل', 'Workbench'), hint: L(lang, 'خط الإنتاج والمونتاج والتدقيق', 'Pipeline, montage, and audits'), run: () => { onLayout?.('stage'); useStore.getState().focusTab('workbench') } }
-    ]
-    const q = (slash ?? '').trim().toLowerCase()
-    if (!q) return all
-    return all.filter((c) => c.id.startsWith(q) || c.label.toLowerCase().includes(q))
-  }, [slash, openSettingsTab, lang, onLayout])
-
-  const slashSkills = useMemo(() => {
-    const q = (slash ?? '').trim().toLowerCase()
-    if (!q) return skills
-    return skills.filter((s) => s.id.toLowerCase().includes(q) || s.label.toLowerCase().includes(q))
-  }, [slash, skills])
-
-  const slashOpen = slash !== null
-  const slashIndex = Math.max(0, Math.min(slashActive, slashCommands.length + slashSkills.length - 1))
-
-  const skillFiltered = useMemo(() => {
-    const q = skillQuery.trim().toLowerCase()
-    if (!q) return skills
-    return skills.filter((s) => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q) || s.description.toLowerCase().includes(q) || (s.labelAr ?? '').toLowerCase().includes(q) || (s.descriptionAr ?? '').toLowerCase().includes(q))
-  }, [skillQuery, skills])
-
-  const closeMenu = () => {
-    setMenuOpen(false)
-    setMenuView('main')
-    setSkillQuery('')
-  }
-
-  const toggleConnector = (id: IntegrationId) => {
-    const base = (sessionConnectors ?? connected.map((c) => c.id)).filter((x) => connected.some((c) => c.id === x))
-    const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id]
-    void setSessionConnectors(next).catch((e) =>
-      notify(L(lang, `تعذّر حفظ اختيار الموصلات: ${(e as Error).message}`, `Could not save the connector selection: ${(e as Error).message}`), 'error')
-    )
-  }
-
   const updateText = (value: string) => {
     setText(value)
     saveDraft(sessionRef.current, value)
   }
 
-  const applySlashCommand = (c: SlashCommand) => {
-    updateText('')
-    setSlash(null)
-    c.run()
-    ta.current?.focus()
-  }
-
-  const applySlashSkill = (s: SkillInfo) => {
-    setActiveSkill(s)
-    updateText('')
-    setSlash(null)
-    notify(L(lang, `فُعّلت مهارة «${skillLabel(s, lang)}»`, `Skill “${skillLabel(s, lang)}” activated`), 'info')
-    ta.current?.focus()
-  }
+  const kit = useComposerKit({ text, updateText, ta, onLayout })
 
   useEffect(() => {
     dictation.cancel()
@@ -207,25 +122,8 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
     setImages([])
     setPickedFiles([])
     setPickedFolder(null)
-    setMenuOpen(false)
-    setSlash(null)
+    kit.close()
   }, [sessionId])
-
-  useEffect(() => {
-    if (!menuOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (!menuWrap.current?.contains(e.target as Node)) closeMenu()
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeMenu()
-    }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [menuOpen])
 
   useEffect(() => {
     if (!usageOpen) return
@@ -280,7 +178,6 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
   }
 
   const handlePickNativeFiles = async () => {
-    closeMenu()
     try {
       const list = await window.nt.fs.pickFiles()
       if (!list.length) return
@@ -320,7 +217,6 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
   }
 
   const handlePickNativeFolder = async () => {
-    closeMenu()
     try {
       const folder = await window.nt.fs.pickFolder()
       if (folder) {
@@ -332,29 +228,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
     }
   }
 
-  const handleSelectSkill = (skill: SkillInfo) => {
-    setActiveSkill(skill)
-    closeMenu()
-    ta.current?.focus()
-  }
-
-  const handleImportSkills = async () => {
-    setImporting(true)
-    try {
-      const { imported, failed } = await importSkills()
-      if (imported.length) {
-        notify(L(lang, `أُضيفت ${imported.length} مهارة إلى مكتبتك`, `Added ${imported.length} skill${imported.length > 1 ? 's' : ''} to your library`), 'info')
-        closeMenu()
-      }
-      if (failed.length) notify(L(lang, `تعذّر استيراد: ${failed.join('، ')}`, `Could not import: ${failed.join(', ')}`), 'error')
-    } catch (e) {
-      notify(L(lang, `تعذّر استيراد المهارة: ${(e as Error).message}`, `Could not import skill: ${(e as Error).message}`), 'error')
-    } finally {
-      setImporting(false)
-    }
-  }
-
-  const hasAttachments = images.length > 0 || pickedFiles.length > 0 || !!pickedFolder || !!activeSkill
+  const hasAttachments = images.length > 0 || pickedFiles.length > 0 || !!pickedFolder || activeSkills.length > 0
   const canSubmit = !noModel && !!sessionId && reading === 0 && (!!text.trim() || hasAttachments)
 
   const submit = async () => {
@@ -371,7 +245,8 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
     if (dictation.recording) dictation.stop()
     const finalMessage = buildComposerMessage({
       text: mergedText,
-      skill: activeSkill,
+      skills: activeSkills,
+      connectors: pickedConnectors,
       folder: pickedFolder,
       files: pickedFiles,
       lang
@@ -387,7 +262,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
       setImages([])
       setPickedFiles([])
       setPickedFolder(null)
-      setActiveSkill(null)
+      clearComposerPicks()
       setText('')
     } finally {
       submitting.current = false
@@ -398,7 +273,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
   return (
     <div className="composer-shell">
       <PlanCard />
-      {!hasMessages && !running && !noModel && !text && !activeSkill && !pickedFolder && !pickedFiles.length && !images.length && mode === 'studio' && (
+      {!hasMessages && !running && !noModel && !text && !activeSkills.length && !pickedConnectors.length && !pickedFolder && !pickedFiles.length && !images.length && mode === 'studio' && (
         <button type="button" className="btn btn-ghost mb-2 t-xs text-mute" onClick={() => {
           updateText(L(lang, 'أنشئ صفحة عربية لمقهى مع قائمة أسعار وزر تواصل، ثم اعرضها في المعاينة.', 'Build a café page with a menu, prices and a contact button, then open a live preview.'))
           ta.current?.focus()
@@ -424,22 +299,9 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
           </div>
         )}
 
-        {(activeSkill || pickedFolder || pickedFiles.length > 0 || images.length > 0) && (
+        {(activeSkills.length > 0 || pickedConnectors.length > 0 || pickedFolder || pickedFiles.length > 0 || images.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
-            {activeSkill && (
-              <span className="composer-chip" data-kind="skill">
-                <Sparkles size={12} className="shrink-0" />
-                <span className="truncate">{L(lang, 'مهارة: ', 'Skill: ')}{skillLabel(activeSkill, lang)}</span>
-                <button
-                  type="button"
-                  aria-label={L(lang, 'إزالة المهارة', 'Remove skill')}
-                  onClick={() => setActiveSkill(null)}
-                  className="ms-0.5 grid size-4 place-items-center rounded-full hover:bg-black/20"
-                >
-                  <X size={10} strokeWidth={3} />
-                </button>
-              </span>
-            )}
+            <ComposerRefChips />
             {pickedFolder && (
               <span className="composer-chip">
                 <FolderOpen size={12} className="shrink-0" />
@@ -484,67 +346,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
           </div>
         )}
 
-        {slashOpen && (
-          <div className="slash-menu rise" role="listbox" aria-label={L(lang, 'أوامر ومهارات سريعة', 'Quick commands and skills')}>
-            {slashCommands.length > 0 && (
-              <>
-                <p className="px-2 pb-1 pt-0.5 t-2xs text-faint">{L(lang, 'أوامر', 'Commands')}</p>
-                {slashCommands.map((c, i) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    role="option"
-                    aria-selected={i === slashIndex}
-                    data-active={i === slashIndex}
-                    className="slash-item"
-                    onMouseEnter={() => setSlashActive(i)}
-                    onClick={() => applySlashCommand(c)}
-                  >
-                    <span className="slash-icon"><TerminalSquare size={13} /></span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-semibold text-ink">{c.label}</span>
-                      <span className="block truncate t-2xs text-mute">{c.hint}</span>
-                    </span>
-                    <span className="mono shrink-0 t-2xs text-faint">/{c.id}</span>
-                  </button>
-                ))}
-              </>
-            )}
-            {slashSkills.length > 0 && (
-              <>
-                <p className="px-2 pb-1 pt-1.5 t-2xs text-faint">{L(lang, 'مهارات', 'Skills')}</p>
-                {slashSkills.map((s, i) => {
-                  const idx = slashCommands.length + i
-                  const isCreator = s.id === 'skill-creator'
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      role="option"
-                      aria-selected={idx === slashIndex}
-                      data-active={idx === slashIndex}
-                      className="slash-item"
-                      onMouseEnter={() => setSlashActive(idx)}
-                      onClick={() => applySlashSkill(s)}
-                    >
-                      <span className="slash-icon" style={isCreator ? { color: 'var(--color-brass-hi)' } : undefined}>
-                        {isCreator ? <WandSparkles size={13} /> : <Sparkles size={12} />}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-semibold text-ink">{skillLabel(s, lang)}</span>
-                        <span className="block truncate t-2xs text-mute">{skillDesc(s, lang)}</span>
-                      </span>
-                      {isCreator && <span className="badge !h-4 !px-1.5 !text-[9px]" data-tone="jade">{L(lang, 'افتراضية', 'Default')}</span>}
-                    </button>
-                  )
-                })}
-              </>
-            )}
-            {slashCommands.length === 0 && slashSkills.length === 0 && (
-              <p className="px-2 py-3 text-center t-xs text-mute">{L(lang, 'لا نتيجة مطابقة', 'No matching results')}</p>
-            )}
-          </div>
-        )}
+        <ComposerPalette kit={kit} />
 
         <textarea
           ref={ta}
@@ -556,11 +358,10 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
           onChange={(e) => {
             const v = e.target.value
             updateText(v)
-            if (v.startsWith('/') && !v.slice(1).includes(' ')) {
-              setSlash(v.slice(1))
-              setSlashActive(0)
-            } else setSlash(null)
+            kit.sync(v, e.target.selectionStart)
           }}
+          onSelect={(e) => kit.sync(e.currentTarget.value, e.currentTarget.selectionStart)}
+          onBlur={() => kit.close()}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData?.items ?? []).filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter((f): f is File => !!f)
             if (files.length) {
@@ -569,26 +370,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
             }
           }}
           onKeyDown={(e) => {
-            if (slashOpen) {
-              const total = slashCommands.length + slashSkills.length
-              if (e.key === 'ArrowDown') {
-                e.preventDefault()
-                setSlashActive((a) => (total ? (a + 1) % total : 0))
-                return
-              }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault()
-                setSlashActive((a) => (total ? (a - 1 + total) % total : 0))
-                return
-              }
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                const command = slashCommands[slashIndex]
-                const skill = slashSkills[slashIndex - slashCommands.length]
-                if (command) { e.preventDefault(); applySlashCommand(command); return }
-                if (skill) { e.preventDefault(); applySlashSkill(skill); return }
-              }
-              if (e.key === 'Escape') { e.preventDefault(); setSlash(null); return }
-            }
+            if (kit.onKeyDown(e)) return
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               void submit()
@@ -597,15 +379,11 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
           placeholder={
             noModel
               ? L(lang, 'اختر نموذجاً من الأعلى أولاً', 'Pick a model above first')
-              : activeSkill?.id === 'skill-creator'
-                ? L(lang, 'صف المهارة الاحترافية التي تريد من الوكيل صناعتها وحفظها في التطبيق…', 'Describe the professional skill you want the agent to craft and save in the app…')
-                : activeSkill
-                  ? L(lang, `اكتب طلبك لتنفيذه بمهارة «${skillLabel(activeSkill, lang)}»…`, `Write your request to run with skill “${skillLabel(activeSkill, lang)}”…`)
-                  : running
-                    ? L(lang, 'اكتب توجيهاً يصل للوكيل في خطوته القادمة…', 'Write a steer message for the agent’s next step…')
-                    : mode === 'agent'
-                      ? L(lang, 'اطلب من الإيجنت فتح أي برنامج أو تنفيذ مهمة على جهازك…', 'Ask the agent to open any app or perform a task on your device…')
-                      : L(lang, 'اكتب رسالتك هنا…', 'Type your message here…')
+              : skillsPlaceholder(lang, activeSkills) ?? (running
+                ? L(lang, 'اكتب توجيهاً يصل للوكيل في خطوته القادمة…', 'Write a steer message for the agent’s next step…')
+                : mode === 'agent'
+                  ? L(lang, 'اطلب من الإيجنت فتح أي برنامج أو تنفيذ مهمة على جهازك…', 'Ask the agent to open any app or perform a task on your device…')
+                  : L(lang, 'اكتب رسالتك… / للمهارات و @ للموصلات', 'Type your message… / for skills, @ for connectors'))
           }
           className={`block max-h-[200px] w-full resize-none bg-transparent pb-1 pt-0.5 outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:bg-bg/40 disabled:opacity-45 ${text ? '' : lang === 'ar' ? 'text-right' : 'text-left'}`}
         />
@@ -627,262 +405,18 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
             }}
           />
 
-          <div ref={menuWrap}>
-            <button
-              type="button"
-              className="composer-plus-btn disabled:cursor-not-allowed disabled:opacity-45"
-              data-open={menuOpen}
-              title={L(lang, 'إضافة صورة، ملف، مجلد، مهارة، أو موصلات', 'Add an image, file, folder, skill, or connectors')}
-              aria-label={L(lang, 'قائمة الإضافات والمهارات والموصلات', 'Attachments, skills, and connectors menu')}
-              aria-expanded={menuOpen}
-              disabled={noModel}
-              onClick={() => {
-                if (menuOpen) {
-                  closeMenu()
-                  return
-                }
-                setMenuOpen(true)
-                setMenuView('main')
-                setSkillQuery('')
-                void useStore.getState().refreshSkills().catch(() => {})
-              }}
-            >
-              <Plus size={16} strokeWidth={2.4} />
-            </button>
-
-            {menuOpen && (
-              <div className="composer-menu rise" data-view={menuView} role="menu" aria-label={L(lang, 'إضافات المحادثة', 'Conversation attachments')}>
-                {menuView === 'main' ? (
-                  <div className="space-y-0.5">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="composer-menu-item"
-                      title={L(lang, 'إرفاق صورة أو لقطة شاشة (Ctrl+V)', 'Attach an image or screenshot (Ctrl+V)')}
-                      onClick={() => {
-                        closeMenu()
-                        fileRef.current?.click()
-                      }}
-                    >
-                      <span className="composer-menu-icon"><ImagePlus size={12} /></span>
-                      <span className="min-w-0 flex-1 truncate">{L(lang, 'إضافة صورة', 'Add image')}</span>
-                      <kbd className="composer-menu-kbd" dir="ltr">Ctrl+V</kbd>
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="composer-menu-item"
-                      onClick={() => void handlePickNativeFiles()}
-                    >
-                      <span className="composer-menu-icon"><FilePlus2 size={12} /></span>
-                      <span className="min-w-0 flex-1 truncate">{L(lang, 'إضافة ملف', 'Add file')}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="composer-menu-item"
-                      onClick={() => void handlePickNativeFolder()}
-                    >
-                      <span className="composer-menu-icon"><FolderPlus size={12} /></span>
-                      <span className="min-w-0 flex-1 truncate">{L(lang, 'إضافة مجلد', 'Add folder')}</span>
-                    </button>
-
-                    <div className="composer-menu-sep" />
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="composer-menu-item"
-                      onClick={() => setMenuView('skills')}
-                    >
-                      <span className="composer-menu-icon"><Sparkles size={12} /></span>
-                      <span className="min-w-0 flex-1 truncate">{L(lang, 'المهارات', 'Skills')}</span>
-                      <span className="badge !h-4 !px-1.5 !text-[9.5px]" data-tone="sky">{skills.length}</span>
-                      <ChevronLeft size={13} className="shrink-0 text-faint" />
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="composer-menu-item"
-                      disabled={!sessionId}
-                      onClick={() => setMenuView('connectors')}
-                    >
-                      <span className="composer-menu-icon"><Plug size={12} /></span>
-                      <span className="min-w-0 flex-1 truncate">{L(lang, 'الموصلات', 'Connectors')}</span>
-                      <span className="badge !h-4 !px-1.5 !text-[9.5px]" data-tone="sky">{enabledCount}/{connected.length}</span>
-                      <ChevronLeft size={13} className="shrink-0 text-faint" />
-                    </button>
-
-                    {wide && (
-                      <>
-                        <div className="composer-menu-sep" />
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="composer-menu-item"
-                          onClick={() => {
-                            closeMenu()
-                            if (!text.trim()) updateText(L(lang, 'الهدف: ', 'Goal: '))
-                            ta.current?.focus()
-                          }}
-                        >
-                          <span className="composer-menu-icon"><Target size={12} /></span>
-                          <span className="min-w-0 flex-1 truncate">{L(lang, 'هدف', 'Goal')}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="composer-menu-item"
-                          onClick={() => {
-                            closeMenu()
-                            void applyPermissionMode('plan').then((ok) => {
-                              if (ok) notify(L(lang, 'فُعّل وضع الخطة: فحص وعرض خطة دون تنفيذ', 'Plan mode on: inspect and present a plan without executing'), 'info')
-                            })
-                          }}
-                        >
-                          <span className="composer-menu-icon"><ListChecks size={12} /></span>
-                          <span className="min-w-0 flex-1 truncate">{L(lang, 'خطة', 'Plan')}</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                ) : menuView === 'skills' ? (
-                  <div className="space-y-1">
-                    <div className="composer-menu-search">
-                      <button
-                        type="button"
-                        onClick={() => { setMenuView('main'); setSkillQuery('') }}
-                        className="composer-menu-back"
-                        aria-label={L(lang, 'رجوع', 'Back')}
-                        title={L(lang, 'رجوع', 'Back')}
-                      >
-                        <ChevronLeft size={13} className="rotate-180" />
-                      </button>
-                      <Search size={12} className="shrink-0" />
-                      <input
-                        value={skillQuery}
-                        onChange={(e) => setSkillQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') { e.preventDefault(); setMenuView('main'); setSkillQuery(''); return }
-                          if (e.key === 'Enter' && skillFiltered[0]) { e.preventDefault(); handleSelectSkill(skillFiltered[0]) }
-                        }}
-                        placeholder={L(lang, 'ابحث عن مهارة', 'Search skills')}
-                        aria-label={L(lang, 'ابحث عن مهارة', 'Search skills')}
-                        autoFocus
-                        spellCheck={false}
-                      />
-                    </div>
-
-                    <div className="composer-menu-scroll">
-                      {skillFiltered.map((s) => {
-                        const selected = activeSkill?.id === s.id
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => handleSelectSkill(s)}
-                            className="composer-menu-item"
-                            title={skillDesc(s, lang) || skillLabel(s, lang)}
-                          >
-                            <span className="skill-avatar" data-tone={skillTone(s.id)}>{skillInitial(skillLabel(s, lang), s.id)}</span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate font-semibold text-ink">{skillLabel(s, lang)}</span>
-                              <span className="block truncate t-2xs text-mute">{skillDesc(s, lang)}</span>
-                            </span>
-                            {selected && <Check size={13} strokeWidth={3} className="shrink-0 text-brass-hi" />}
-                          </button>
-                        )
-                      })}
-                      {skillFiltered.length === 0 && (
-                        <p className="px-2 py-3 text-center t-xs text-mute">{L(lang, 'لا مهارة مطابقة', 'No matching skill')}</p>
-                      )}
-                    </div>
-
-                    <div className="composer-menu-sep" />
-
-                    <button type="button" className="composer-menu-item" onClick={() => void handleImportSkills()} disabled={importing}>
-                      <span className="composer-menu-icon">
-                        {importing ? <LoaderCircle size={12} className="spin" /> : <Upload size={12} />}
-                      </span>
-                      <span className="min-w-0 flex-1">{L(lang, 'إضافة مهارة من جهازك', 'Add skill from local')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="composer-menu-item"
-                      onClick={() => {
-                        closeMenu()
-                        openSettingsTab('skills')
-                      }}
-                    >
-                      <span className="composer-menu-icon"><Settings2 size={12} /></span>
-                      <span className="min-w-0 flex-1">{L(lang, 'إدارة المهارات', 'Manage skills')}</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    <div className="composer-menu-search">
-                      <button
-                        type="button"
-                        onClick={() => setMenuView('main')}
-                        className="composer-menu-back"
-                        aria-label={L(lang, 'رجوع', 'Back')}
-                        title={L(lang, 'رجوع', 'Back')}
-                      >
-                        <ChevronLeft size={13} className="rotate-180" />
-                      </button>
-                      <Plug size={12} className="shrink-0" />
-                      <span className="min-w-0 flex-1 truncate font-semibold text-ink">{L(lang, 'الموصلات', 'Connectors')}</span>
-                      <span className="t-2xs num">{enabledCount}/{connected.length}</span>
-                    </div>
-
-                    <div className="composer-menu-scroll">
-                      {connected.map((c) => {
-                        const on = isConnectorEnabled(sessionConnectors, c.id)
-                        return (
-                          <button
-                            key={c.id}
-                            type="button"
-                            role="switch"
-                            aria-checked={on}
-                            className="composer-menu-item int-pick-row"
-                            onClick={() => toggleConnector(c.id)}
-                          >
-                            <span className="int-icon" style={{ color: platformAccent(c.id) }}>
-                              <PlatformIcon id={c.id} size={13} />
-                            </span>
-                            <span className="min-w-0 flex-1 truncate font-semibold text-ink">{PLATFORMS[c.id].name[lang]}</span>
-                            <span className="int-switch" data-on={on} aria-hidden><span /></span>
-                          </button>
-                        )
-                      })}
-                      {connected.length === 0 && (
-                        <p className="int-pick-empty">{L(lang, 'لا يوجد موصل متصل بعد.', 'No connector is connected yet.')}</p>
-                      )}
-                    </div>
-
-                    <div className="composer-menu-sep" />
-
-                    <button
-                      type="button"
-                      className="composer-menu-item"
-                      onClick={() => {
-                        closeMenu()
-                        useStore.getState().setOverlay('integrations')
-                      }}
-                    >
-                      <span className="composer-menu-icon"><Settings2 size={12} /></span>
-                      <span className="min-w-0 flex-1">{L(lang, 'إدارة الموصلات', 'Manage connectors')}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          <AddMenu
+            sessionId={sessionId}
+            disabled={noModel}
+            withGoalPlan={wide}
+            onImage={() => fileRef.current?.click()}
+            onFiles={() => void handlePickNativeFiles()}
+            onFolder={() => void handlePickNativeFolder()}
+            onGoal={() => {
+              if (!text.trim()) updateText(L(lang, 'الهدف: ', 'Goal: '))
+              ta.current?.focus()
+            }}
+          />
 
           <span className="flex min-w-0 items-center gap-2 t-xs text-mute">
             {phase === 'retrying'

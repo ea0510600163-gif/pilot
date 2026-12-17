@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import { ACCOUNT_PUBLISHABLE_KEY, ACCOUNT_SERVICE_URL, BILLING_SITE } from '@shared/accountService'
+import { canManageProviders, setProviderAccess } from './store/providerAccess'
 import { send } from './bus'
 import { deleteSecret, readSecret, saveSecret } from './store/secrets'
 import { openExternalUrl } from './util/openExternal'
@@ -29,6 +30,27 @@ let walletPromise: Promise<AccountWallet> | null = null
 let signInFlight: { key: string; promise: Promise<boolean> } | null = null
 let refreshGeneration = -1
 let generation = 0
+let accessTimer: ReturnType<typeof setTimeout> | undefined
+
+function updateProviderAccess(wallet: AccountWallet | null) {
+  const previous = canManageProviders()
+  const until = setProviderAccess(wallet)
+  clearTimeout(accessTimer)
+  if (previous !== canManageProviders()) send('providers:changed', null)
+  if (canManageProviders()) {
+    accessTimer = setTimeout(() => {
+      if (!canManageProviders()) send('providers:changed', null)
+      void accountWallet().catch((error) => log.warn('تعذّر تحديث الاشتراك', String(error)))
+    }, Math.min(900_000, Math.max(1, until - Date.now())))
+    accessTimer.unref()
+  }
+}
+
+function resetProviderAccess() {
+  walletPromise = null
+  updateProviderAccess(null)
+  return ++generation
+}
 let flowGeneration = 0
 let signInServer: Server | null = null
 let signInUrl: string | null = null
@@ -138,6 +160,7 @@ async function session(): Promise<AccountSession | null> {
         return saved
       }
       cachedUserId = null
+      resetProviderAccess()
       deleteSecret(SESSION_KEY)
       throw e
     }).finally(() => { if (refreshPromise === pending) refreshPromise = null })
@@ -234,7 +257,7 @@ export function scheduleAccountWalletRefresh(): void {
   if (walletRefreshTimer) clearTimeout(walletRefreshTimer)
   walletRefreshTimer = setTimeout(() => {
     walletRefreshTimer = null
-    void accountWallet().catch((error: unknown) => log.warn('تعذّر تحديث محفظة Madar', error instanceof Error ? error.message : String(error)))
+    void accountWallet().catch((error: unknown) => log.warn('تعذّر تحديث محفظة Pilot', error instanceof Error ? error.message : String(error)))
   }, 600)
   walletRefreshTimer.unref?.()
 }
@@ -310,7 +333,7 @@ async function completeSignInAttempt(ticket: string, state: string): Promise<boo
     if (flowGeneration !== currentGeneration) return false
     deleteSecret(FLOW_KEY)
     closeSignInServer()
-    generation++
+    resetProviderAccess()
     flowGeneration++
     rememberUserId(next.user)
     saveSecret(SESSION_KEY, JSON.stringify(next))
@@ -435,7 +458,7 @@ export async function signOutAccount(): Promise<void> {
   }
   if (refreshPromise) await refreshPromise.catch(() => null)
   if (flowGeneration !== currentFlow) return
-  const currentGeneration = ++generation
+  const currentGeneration = resetProviderAccess()
   let current: AccountSession | null = null
   let refreshFailed = false
   try { current = await session() } catch { refreshFailed = true }
@@ -469,6 +492,7 @@ export function accountWallet(): Promise<AccountWallet> {
 }
 
 async function fetchAccountWallet(): Promise<AccountWallet> {
+  const owner = generation
   try {
     const token = await accountAccessToken()
     if (!token) throw new Error('account_required')
@@ -501,9 +525,13 @@ async function fetchAccountWallet(): Promise<AccountWallet> {
     if (!response.ok) throw new Error('account_wallet_unavailable')
     const wallet = await response.json() as AccountWallet
     if (typeof wallet.plan_id !== 'string' || !wallet.plan_id || typeof wallet.subscription_status !== 'string' || !wallet.subscription_status || !Number.isFinite(wallet.credits) || wallet.credits < 0 || !Number.isFinite(wallet.reserved) || wallet.reserved < 0 || !Number.isFinite(wallet.available) || wallet.available < 0) throw new Error('account_wallet_invalid')
+    if (owner !== generation) throw new Error('account_session_changed')
+    updateProviderAccess(wallet)
     send('account:wallet-changed', { wallet, error: null })
     return wallet
   } catch (error) {
+    if (owner !== generation) throw new Error('account_session_changed')
+    updateProviderAccess(null)
     send('account:wallet-changed', { wallet: null, error: 'account_wallet_unavailable' })
     throw error
   }

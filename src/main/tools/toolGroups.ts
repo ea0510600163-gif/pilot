@@ -1,5 +1,6 @@
 import type { IntegrationId, PermissionMode, SessionMode } from '@shared/types'
-import { PLATFORMS, parseIntegrationTool } from '@shared/integrations'
+import { PLATFORMS, isIntegrationId, parseIntegrationTool } from '@shared/integrations'
+import { parseComposerRefs } from '@shared/composerRefs'
 import type { Msg } from '../providers/types'
 import { Tool, fail, ok, schema } from './types'
 
@@ -11,7 +12,7 @@ interface Group {
 export const TOOL_GROUPS: Record<string, Group> = {
   desktop: { tools: ['computer', 'progress', 'verify_file'], purpose: 'real mouse/keyboard control of the Windows desktop on screenshots, launching and arranging apps and windows, the floating HUD checklist, on-disk file proof' },
   montage: { tools: ['montage_probe', 'montage_frame', 'montage_timeline', 'montage_loudness', 'montage_normalize'], purpose: 'video montage timeline (.agent/montage.json) rendered live in the Workbench Montage pane, media probing, still frames, loudness measurement and normalization' },
-  game: { tools: ['game_assets', 'game_scene'], purpose: '3D game scene (.agent/game.json) rendered in the Workbench Game viewport and the built-in CC0 model stock' },
+  game: { tools: ['game_assets', 'game_scene'], purpose: '3D game scene (.agent/game.json) rendered in the Workbench Game viewport' },
   site: { tools: ['site_audit', 'site_tokens'], purpose: 'website design tokens (.agent/site.json) edited live in the Workbench Website pane and a static audit of a real HTML file' },
   app: { tools: ['app_targets', 'app_config'], purpose: 'per-platform app evidence tiers and the .agent/app.json configuration shown in the Workbench App pane' },
   publish: { tools: ['publish_site'], purpose: "publishing a static site folder to a permanent public URL on the user's GitHub Pages" },
@@ -36,8 +37,6 @@ const SKILL_GROUP: Record<string, string> = {
 const GROUP_OF = new Map<string, string>()
 for (const [g, def] of Object.entries(TOOL_GROUPS)) for (const t of def.tools) GROUP_OF.set(t, g)
 
-const SKILL_IN_TEXT = /\[(?:المهارة المفعّلة|Active skill): .+? \(([a-z0-9-]+)\)\]/g
-
 export function groupOfTool(name: string): string | null {
   return GROUP_OF.get(name) ?? parseIntegrationTool(name)?.platform ?? null
 }
@@ -48,7 +47,11 @@ export function activeToolGroups(msgs: Msg[], mode: SessionMode, permission: Per
   if (permission === 'plan') on.add('plan')
   for (const m of msgs) {
     for (const b of m.content) {
-      if (b.type === 'text' && m.role === 'user') for (const hit of b.text.matchAll(SKILL_IN_TEXT)) if (SKILL_GROUP[hit[1]]) on.add(SKILL_GROUP[hit[1]])
+      if (b.type === 'text' && m.role === 'user') {
+        const refs = parseComposerRefs(b.text)
+        for (const id of refs.skills) if (SKILL_GROUP[id]) on.add(SKILL_GROUP[id])
+        for (const id of refs.connectors) if (isIntegrationId(id) || id.startsWith('custom_')) on.add(id)
+      }
       if (b.type !== 'tool_use') continue
       const g = groupOfTool(b.name)
       if (g) on.add(g)

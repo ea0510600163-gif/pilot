@@ -139,6 +139,7 @@ test('browser_eval وحافظة الحاسوب وweb_open المحلي تُبو�
   assert.equal(isRisky('browser_eval', { js: 'document.title' }).risky, true)
   assert.equal(isRisky('computer', { action: 'clipboard_read' }).risky, true)
   assert.equal(isRisky('computer', { action: 'screenshot' }).risky, false)
+  assert.equal(isRisky('computer', { action: 'find_text', text: 'Save' }).risky, false)
   assert.equal(isRisky('computer', { action: 'invoke_element', target: 'حذف' }).risky, true)
   assert.equal(isRisky('computer', { action: 'set_value', target: 'MyField', value: 'x' }).risky, true)
   assert.equal(isRisky('computer', { action: 'batch', steps: [{ action: 'wait', duration: 1 }, { action: 'invoke_element', element_ref: 'e1-2' }] }).risky, true)

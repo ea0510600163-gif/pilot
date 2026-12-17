@@ -4,7 +4,7 @@ import { join } from 'path'
 import type { AgentEvent, ComputerControlAction, ComputerState, HudMotion, HudPayload, Lang } from '@shared/types'
 import { log } from '../logger'
 import { HudConversation } from './hudConversation'
-import { clamp, entryPoint, hudLayout, hudShouldShow, hudTipOffset, hudTrackingPose, resolveContact, PET_HEIGHT, PET_WIDTH, type HudPoint } from './hudRules'
+import { clamp, entryPoint, hudLayout, hudShouldShow, hudTipOffset, hudTrackingPose, resolveContact, HUD_LINGER_MS, PET_HEIGHT, PET_WIDTH, type HudPoint } from './hudRules'
 
 const WINDOWS_CAPTURE_EXCLUSION_BUILD = 19041
 const ENTRY_MS = 1450
@@ -12,9 +12,16 @@ const TICK_MS = 16
 
 class FloatingHudManager {
   private win: BrowserWindow | null = null
+  private edge: BrowserWindow | null = null
+  private edgeReady = false
   private ready = false
-  private foreground = true
+  private controlling = false
+  private lingerUntil = 0
+  private lingerTimer: ReturnType<typeof setTimeout> | null = null
   private visible = false
+  private killKey = ''
+  private focus: HudPayload['focus'] = null
+  private focusSeq = 0
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private entryAt = 0
@@ -54,6 +61,12 @@ class FloatingHudManager {
     if (nx === this.originPhysX && ny === this.originPhysY) return
     this.originPhysX = nx
     this.originPhysY = ny
+  }
+
+  setKillKey(key: string) {
+    if (this.killKey === key) return
+    this.killKey = key
+    this.push()
   }
 
   setCommandHandler(handler: (action: ComputerControlAction) => void) { this.handler = handler }
@@ -129,14 +142,12 @@ class FloatingHudManager {
       }
     })
     this.win = win
-    win.setAlwaysOnTop(true, 'screen-saver')
-    if (process.platform === 'win32' && Number(release().split('.')[2]) >= WINDOWS_CAPTURE_EXCLUSION_BUILD) win.setContentProtection(true)
+    this.harden(win)
     win.setIgnoreMouseEvents(true, { forward: true })
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    win.webContents.on('will-navigate', (event) => event.preventDefault())
     const fit = () => {
       this.work = screen.getPrimaryDisplay().workArea
       this.place(this.position ?? this.destination())
+      this.liveEdge()?.setBounds(screen.getPrimaryDisplay().bounds)
     }
     screen.on('display-metrics-changed', fit)
     screen.on('display-removed', fit)
@@ -169,31 +180,96 @@ class FloatingHudManager {
       this.ready = true
       this.syncVisibility()
     })
+    this.loadHud(win, '', 'تعذّر تحميل روبوت سطح المكتب')
+  }
+
+  private harden(win: BrowserWindow) {
+    win.setAlwaysOnTop(true, 'screen-saver')
+    if (process.platform === 'win32' && Number(release().split('.')[2]) >= WINDOWS_CAPTURE_EXCLUSION_BUILD) win.setContentProtection(true)
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (event) => event.preventDefault())
+  }
+
+  private loadHud(win: BrowserWindow, hash: string, failure: string) {
     const dev = process.env['ELECTRON_RENDERER_URL']
-    const load = dev ? win.loadURL(new URL('/hud.html', dev).href) : win.loadFile(join(__dirname, '../renderer/hud.html'))
+    const load = dev
+      ? win.loadURL(new URL('/hud.html' + (hash ? '#' + hash : ''), dev).href)
+      : win.loadFile(join(__dirname, '../renderer/hud.html'), hash ? { hash } : undefined)
     void load.catch((error) => {
-      log.warn('تعذّر تحميل روبوت سطح المكتب', String(error))
+      log.warn(failure, String(error))
       if (!win.isDestroyed()) win.destroy()
     })
   }
 
-  update(state: ComputerState, studioInForeground: boolean, agentActive = false) {
+  private liveEdge(): BrowserWindow | null {
+    return this.edge && !this.edge.isDestroyed() ? this.edge : null
+  }
+
+  private ensureEdge() {
+    if (this.liveEdge()) return
+    const win = new BrowserWindow({
+      ...screen.getPrimaryDisplay().bounds,
+      frame: false, transparent: true, resizable: false, minimizable: false, maximizable: false, movable: false,
+      fullscreenable: false, skipTaskbar: true, focusable: false, show: false, hasShadow: false,
+      backgroundColor: '#00000000',
+      webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false }
+    })
+    this.edge = win
+    this.edgeReady = false
+    this.harden(win)
+    win.setIgnoreMouseEvents(true)
+    win.on('closed', () => {
+      if (this.edge !== win) return
+      this.edge = null
+      this.edgeReady = false
+    })
+    win.webContents.on('did-finish-load', () => {
+      if (this.edge !== win) return
+      this.edgeReady = true
+      this.previous = ''
+      this.syncVisibility()
+    })
+    this.loadHud(win, 'edge', 'تعذّر تحميل إطار التحكم')
+  }
+
+  update(state: ComputerState, controlling: boolean) {
     if (state.ownerSessionId && state.ownerSessionId !== this.chat.sessionId) {
       this.chat.select(state.ownerSessionId)
       this.readable = false
       this.liveWin()?.setFocusable(false)
       this.applyHitTest()
     }
-    const leavingStudio = this.foreground && !studioInForeground
-    this.foreground = studioInForeground
+    if (controlling && !this.controlling) this.focus = null
+    if (this.controlling && !controlling) this.lingerUntil = state.status === 'done' ? Date.now() + HUD_LINGER_MS : 0
+    if (controlling) this.lingerUntil = 0
+    this.controlling = controlling
     this.state = state
-    this.visible = hudShouldShow(studioInForeground, agentActive)
-    if (this.visible) this.ensureWindow()
-    if (leavingStudio && this.liveWin()?.isVisible() && this.animKind !== 'track' && !this.expanded && !this.readable && !this.drag) this.beginEntry()
+    this.visible = hudShouldShow(controlling, this.lingerUntil, Date.now())
+    if (this.lingerTimer) clearTimeout(this.lingerTimer)
+    this.lingerTimer = null
+    if (this.visible && !controlling) {
+      this.lingerTimer = setTimeout(() => {
+        this.lingerTimer = null
+        if (this.state) this.update(this.state, this.controlling)
+      }, Math.max(1, this.lingerUntil - Date.now()))
+    }
+    if (this.visible) {
+      this.ensureWindow()
+      this.ensureEdge()
+    }
     this.syncVisibility()
   }
 
   private syncVisibility() {
+    const edge = this.liveEdge()
+    if (edge && this.edgeReady) {
+      const show = this.visible && !this.hiddenTimer
+      if (show && !edge.isVisible()) {
+        edge.showInactive()
+        this.liveWin()?.moveTop()
+      }
+      else if (!show && edge.isVisible()) edge.hide()
+    }
     const win = this.liveWin()
     if (!win || !this.ready) return
     if (!this.visible || this.hiddenTimer) {
@@ -244,6 +320,7 @@ class FloatingHudManager {
 
   trackToPhysical(physX: number, physY: number, physW: number, physH: number, durMs: number, pose: string, kind: string, touchId?: string, touchVerified?: boolean) {
     if (!this.work || ![physX, physY, physW, physH].every(Number.isFinite) || physW <= 0 || physH <= 0) return
+    this.spotlight(physX, physY, physW, physH)
     if (this.expanded || this.readable || this.drag) {
       if (touchId) this.emitTouch(touchId, touchVerified)
       return
@@ -282,6 +359,7 @@ class FloatingHudManager {
   ) {
     if (!this.work || points.length < 1 || physW <= 0 || physH <= 0) return
     if (!points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)) || !dursMs.every((d) => Number.isFinite(d))) return
+    this.spotlight(points[points.length - 1].x, points[points.length - 1].y, physW, physH)
     if (this.expanded || this.readable || this.drag) {
       if (touchId) this.emitTouch(touchId, touchVerified)
       return
@@ -319,6 +397,13 @@ class FloatingHudManager {
     this.applyHitTest()
     this.startMotion()
     this.tick()
+  }
+
+  private spotlight(physX: number, physY: number, physW: number, physH: number) {
+    const tip = this.tipPoint(physX, physY, physW, physH)
+    const bounds = screen.getPrimaryDisplay().bounds
+    this.focus = { x: Math.round(tip.x - bounds.x), y: Math.round(tip.y - bounds.y), id: ++this.focusSeq }
+    this.push()
   }
 
   cancelTracking() {
@@ -544,7 +629,7 @@ class FloatingHudManager {
             verified: lastAction.verified
           }
         : null,
-      enter: !!this.entryAt, ...this.motion
+      enter: !!this.entryAt, killKey: this.killKey, focus: this.focus, ...this.motion
     }
   }
 
@@ -555,18 +640,24 @@ class FloatingHudManager {
     const key = JSON.stringify(payload)
     if (key === this.previous) return
     this.previous = key
-    const win = this.liveWin()
-    if (win) win.webContents.send('computer:hud', payload)
+    this.liveWin()?.webContents.send('computer:hud', payload)
+    if (this.edgeReady) this.liveEdge()?.webContents.send('computer:hud', payload)
   }
 
   destroy() {
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
+    if (this.lingerTimer) clearTimeout(this.lingerTimer)
     this.hiddenTimer = null
+    this.lingerTimer = null
     this.stopMotion()
     const win = this.win
+    const edge = this.edge
     this.win = null
+    this.edge = null
     this.ready = false
+    this.edgeReady = false
     win?.destroy()
+    edge?.destroy()
   }
 }
 

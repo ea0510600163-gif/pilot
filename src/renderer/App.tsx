@@ -12,7 +12,7 @@ import SettingsModal from './components/overlays/SettingsModal'
 import ProviderForm from './components/ProviderForm'
 import Stage from './components/Stage'
 import { MontageExportHost } from './components/stage/MontagePane'
-import { GameStockPreviewHost } from './components/stage/GamePane'
+
 import TopBar from './components/TopBar'
 import WorkspaceRail, { type WorkspaceLayout } from './components/WorkspaceRail'
 import { ThemeProvider } from './lib/theme'
@@ -280,7 +280,6 @@ function AppContent() {
       {overlay === 'integrations' && <IntegrationsHub />}
       <ConfirmDialogHost />
       <MontageExportHost />
-      <GameStockPreviewHost />
       <IntegrationApprovalHost />
       {toast && (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[60] flex justify-center px-4">

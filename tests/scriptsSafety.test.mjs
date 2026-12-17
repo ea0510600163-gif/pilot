@@ -117,21 +117,6 @@ test('فحص تحليل الفوترة يعمل بلا علم تجريبي وي�
   assert.match(src, /vacuous/)
 })
 
-test('تنزيل مخزون اللعبة محمي ضد معرّفات وأسمة غير آمنة', () => {
-  const src = readFileSync(join(ROOT, 'scripts', 'download-game-stock.mjs'), 'utf8')
-  assert.match(src, /function safeModelId\(raw\) \{/)
-  assert.match(src, /\.replace\(\/\[\^a-zA-Z0-9-\]\+\/g, '-'\)/)
-  assert.match(src, /if \(!id \|\| id\.length > 100 \|\| \/\^\(con\|prn\|aux\|nul\|com\[1-9\]\|lpt\[1-9\]\)\$\/i\.test\(id\)\) return null/)
-  assert.match(src, /if \(!safeId\) \{ console\.warn\('unsafe model id skipped:', m\.id\)/)
-  assert.match(src, /seenIds\.has\(safeId\)/)
-  assert.match(src, /seenIds\.add\(safeId\)/)
-  assert.match(src, /modelUrl\.protocol !== 'https:'/)
-  assert.match(src, /typeof m\.license !== 'string' \|\| !m\.license\.includes\('CC0'\)/)
-  assert.match(src, /buf\.subarray\(0, 4\)\.toString\(\) !== 'glTF'/)
-  assert.match(src, /const MAX_MODEL_BYTES = 8 \* 1024 \* 1024/)
-  assert.match(src, /if \(buf\.length > MAX_MODEL_BYTES\) \{ console\.warn\('model over size cap skipped:', m\.id, buf\.length\); failed\+\+; return null \}/)
-})
-
 test('قائمة verify-agent-fixes محدّثة وتشير كلها إلى ملفات موجودة', () => {
   const src = readFileSync(join(ROOT, 'scripts', 'verify-agent-fixes.mjs'), 'utf8')
   const files = [...src.matchAll(/'(tests\/[\w./-]+\.test\.mjs)'/g)].map((m) => m[1])

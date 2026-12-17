@@ -41,9 +41,7 @@ test('إعداد electron-builder: فك ضغط sqlite وبروتوكول nt-stud
   assert.match(yml, /schemes:\s*\n\s*- nt-studio/)
   assert.match(yml, /provider: github/)
   assert.match(yml, /@ffmpeg-installer\/win32-x64\/ffmpeg\.exe/)
-  assert.match(yml, /assets\/game-stock/)
   assert.equal(existsSync(join(ROOT, 'build', 'icon.ico')), true)
-  assert.equal(existsSync(join(ROOT, 'assets', 'game-stock')), true)
 })
 
 test('تكافؤ صرامة tsconfig بين العقدتين مع resolveJsonModule للويب', () => {

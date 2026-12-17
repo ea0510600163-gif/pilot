@@ -36,6 +36,7 @@ const COMPUTER_READ_ACTIONS = new Set([
   'inspect_ui',
   'ui_map',
   'zoom',
+  'find_text',
   'wait',
   'wait_for',
   'cursor_position',
@@ -353,7 +354,7 @@ function capabilityOf(toolName: string, args: unknown, verdict: RiskVerdict, tar
   const batchSteps = Array.isArray(a.steps) ? (a.steps as Record<string, unknown>[]) : []
   const computerRead = toolName === 'computer' && (COMPUTER_READ_ACTIONS.has(String(a.action ?? '')) || (String(a.action ?? '') === 'batch' && batchSteps.length > 0 && batchSteps.every((s) => COMPUTER_READ_ACTIONS.has(String((s ?? {}).action ?? '')))))
   if (AGENT_JSON_TOOLS[toolName] && String(a.action ?? '') === 'read' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
-  if (toolName === 'game_assets' && (String(a.action ?? '') === 'list' || String(a.action ?? '') === 'scan') && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
+  if (toolName === 'game_assets' && String(a.action ?? '') === 'scan' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
   if (READ_TOOLS.has(toolName) || BROWSER_READ_TOOLS.has(toolName) || computerRead) return { readOnly: true, destructive: false, needsApproval: verdict.risky, riskLevel: risk, scope: 'none', edit: false, mcp: false }
   const edit = EDIT_TOOLS.has(toolName)
   return { readOnly: false, destructive: verdict.destructive, needsApproval: true, riskLevel: verdict.risky ? risk : 'medium', scope: toolName === 'publish_site' || toolName === 'browser_upload' ? 'network' : 'workspace', edit, mcp: false }
@@ -376,7 +377,6 @@ export function describeTarget(toolName: string, args: unknown, cwd?: string): s
   if (toolName === 'browser_eval') return clip(String(a.js ?? ''), 300, 0.7)
   if (toolName === 'computer') return `action: ${String(a.action ?? '')}`
   if (AGENT_JSON_TOOLS[toolName]) return `.agent/${AGENT_JSON_TOOLS[toolName]} (${String(a.action ?? '')})`
-  if (toolName === 'game_assets' && String(a.action ?? '') === 'import') return `import model: ${String(a.id ?? '')} ← public/models/`
   if (toolName === 'publish_site') return `المجلد «${String(a.dir ?? '')}» ← المستودع «${String(a.repo ?? '')}»`
   if (toolName === 'system_info') return String(a.section ?? '')
   if (toolName === 'skill_delete') return String(a.id ?? '')

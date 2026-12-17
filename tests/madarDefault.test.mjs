@@ -28,15 +28,17 @@ registerHooks({
   }
 })
 
+const { setProviderAccess } = await import('../src/main/store/providerAccess.ts')
+setProviderAccess({ lifetime_access: true })
 const providers = await import('../src/main/store/providers.ts')
 const { PRESETS } = await import('../src/shared/models.ts')
 
-test('المستخدم الجديد يحصل على نموذج مدار مضافا ومضبوطا افتراضيا عند أول تشغيل', () => {
+test('المستخدم الجديد يحصل على نموذج Pilot مضافا ومضبوطا افتراضيا عند أول تشغيل', () => {
   assert.equal(providers.ensureMadarProvider(), true)
   const list = providers.listProviders()
   assert.equal(list.length, 1)
   assert.equal(list[0].id, 'madar')
-  assert.equal(list[0].name, 'Madar')
+  assert.equal(list[0].name, 'Pilot')
   assert.match(list[0].baseUrl, /functions\/v1\/nt-chat$/)
   assert.equal(list[0].models[0].id, 'pilot-lite')
   assert.equal(list[0].models[0].vision, true)
@@ -55,21 +57,45 @@ test('الزرع مرة واحدة فقط: لا تكرار عند إعادة ا�
   assert.equal(providers.listProviders().length, 0)
 })
 
-test('نموذج مدار في الإعدادات الجاهزة مطابق للزرع الافتراضي', () => {
-  const preset = PRESETS.find((p) => p.name === 'Madar')
+test('نموذج Pilot في الإعدادات الجاهزة مطابق للزرع الافتراضي', () => {
+  const preset = PRESETS.find((p) => p.name === 'Pilot')
   assert.equal(preset.models[0].id, 'pilot-lite')
   assert.equal(preset.models[0].vision, true)
   assert.deepEqual(preset.models.map((x) => [x.id, x.effort]), [['pilot-lite', 'medium'], ['pilot', 'high'], ['pilot-pro', 'xhigh']])
   assert.equal(preset.models[0].maxOutput, 32_000)
 })
 
-test("ترقية مثبّت قديم: تُستبدل نماذج مدار بالمستويات الثلاثة والافتراضي يعود لنموذج صالح", () => {
+test("ترقية مثبّت قديم: تُستبدل نماذج Pilot بالمستويات الثلاثة والافتراضي يعود لنموذج صالح", () => {
   tables.clear()
-  providers.saveProvider({ id: "madar", name: "Madar", baseUrl: providers.getProvider("madar")?.baseUrl ?? PRESETS.find((p) => p.name === "Madar").baseUrl, apiStyle: "openai", models: [{ id: "nt-studio-madar", tools: true, vision: true, contextWindow: 128000 }] })
+  providers.saveProvider({ id: "madar", name: "Pilot", baseUrl: providers.getProvider("madar")?.baseUrl ?? PRESETS.find((p) => p.name === "Pilot").baseUrl, apiStyle: "openai", models: [{ id: "nt-studio-madar", tools: true, vision: true, contextWindow: 128000 }] })
   assert.equal(providers.getSettings().defaultModel.modelId, "nt-studio-madar")
   assert.equal(providers.ensureMadarProvider(), true)
   const madar = providers.getProvider("madar")
   assert.deepEqual(madar.models.map((x) => x.id), ["pilot-lite", "pilot", "pilot-pro"])
   assert.deepEqual(madar.models.map((x) => x.effort), ["medium", "high", "xhigh"])
   assert.equal(providers.getSettings().defaultModel.modelId, "pilot-lite")
+})
+
+test('Pilot remains available after expiry and custom providers return on renewal', () => {
+  const paid = { plan_id: 'starter', subscription_status: 'active', current_period_end: null }
+  setProviderAccess(paid)
+  const input = { ...PRESETS.find(p => p.name === 'OpenAI'), id: 'external' }
+  providers.saveProvider(input)
+  const ref = { providerId: input.id, modelId: input.models[0].id }
+  const target = providers.resolveModel(ref)
+  assert.ok(target)
+  for (const wallet of [null, { ...paid, plan_id: 'free' }, { ...paid, current_period_end: new Date(0).toISOString() }]) {
+    setProviderAccess(wallet)
+    assert.deepEqual(providers.listProviders().map(p => p.name), ['Pilot'])
+    assert.equal(providers.listProviders()[0].models[0].maxOutput, 16_000)
+    assert.equal(providers.resolveModel(ref), null)
+    assert.throws(() => providers.saveProvider(input))
+    assert.throws(() => target.checkAccess())
+  }
+  for (const plan_id of ['starter', 'plus', 'pro']) {
+    setProviderAccess({ ...paid, plan_id })
+    assert.ok(providers.resolveModel(ref))
+  }
+  setProviderAccess({ ...paid, subscription_status: 'cancelled', current_period_end: new Date(Date.now() + 60000).toISOString() })
+  assert.ok(providers.resolveModel(ref))
 })

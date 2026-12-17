@@ -10,6 +10,7 @@ export const ROBOT_ACTION_POSE: Record<string, RobotPoseName> = {
   wait_for: 'search',
   cursor_position: 'pointer',
   zoom: 'search',
+  find_text: 'search',
   mouse_move: 'pointer',
   left_click: 'pointer',
   click: 'pointer',

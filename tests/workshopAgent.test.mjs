@@ -8,6 +8,7 @@ import { join } from 'node:path'
 await import('./helpers/electronHooks.mjs')
 const { ALL_TOOLS, getTool } = await import('../src/main/tools/registry.ts')
 const { activeToolGroups, selectTools, groupOfTool, loadToolsTool, TOOL_GROUPS } = await import('../src/main/tools/toolGroups.ts')
+const { formatComposerRefs } = await import('../src/shared/composerRefs.ts')
 const { drawFunctionBody, parseTimelineText } = await import('../src/shared/montage.ts')
 const { writeTimelineFile, resolveTimelineFrame } = await import('../src/main/tools/montage.ts')
 const { setWindow } = await import('../src/main/bus.ts')
@@ -26,9 +27,10 @@ test('مجموعات الأدوات: المحادثة الجديدة في الا
   assert.ok(names.length < ALL_TOOLS.length / 2 + 10)
 })
 
-test('مجموعات الأدوات: كتلة المهارة في رسالة المستخدم تحمّل مجموعتها من أول طلب', () => {
-  const groups = activeToolGroups([user('[المهارة المفعّلة: مونتاج احترافي (video-montage-pro)]\nاصنع فيديو')], 'studio', 'ask')
-  assert.deepEqual([...groups], ['montage'])
+test('مجموعات الأدوات: المهارات والموصلات المحددة في رسالة المستخدم تحمّل مجموعاتها من أول طلب', () => {
+  const header = formatComposerRefs(['video-montage-pro', 'interactive-website'], ['instagram'])
+  const groups = activeToolGroups([user(`${header}\nاصنع فيديو`)], 'studio', 'ask')
+  assert.deepEqual([...groups].sort(), ['instagram', 'montage', 'site'])
   assert.ok(selectTools(ALL_TOOLS, groups).some((t) => t.name === 'montage_frame'))
 })
 

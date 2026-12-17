@@ -11,6 +11,7 @@ import { MADAR_MODELS } from '../../shared/models'
 import { fetchModelList } from '../providers/llm'
 import { log, registerSecret } from '../logger'
 import { uid } from '../util/index'
+import { canManageProviders } from './providerAccess'
 import { db } from './db'
 
 interface StoredProvider extends Omit<ProviderPublic, 'hasKey'> {}
@@ -85,7 +86,7 @@ let settingsCache: Settings | null = null
 let providersCache: ProviderPublic[] | null = null
 const keyCache = new Map<string, string>()
 
-export function getSettings(): Settings {
+function storedSettings(): Settings {
   if (!settingsCache) {
     const raw = db().get<Partial<Settings>>('kv', 'settings')
     settingsCache = freezeSettings(normalizeSettings({ ...DEFAULT_SETTINGS(), ...(raw ?? {}) }))
@@ -93,11 +94,20 @@ export function getSettings(): Settings {
   return settingsCache
 }
 
+export function getSettings(): Settings {
+  const settings = storedSettings()
+  if (canManageProviders()) return settings
+  const pilot = listProviders()[0]
+  const ref = settings.defaultModel
+  if (ref?.providerId === pilot.id && pilot.models.some(m => m.id === ref.modelId)) return settings
+  return { ...settings, defaultModel: { providerId: pilot.id, modelId: pilot.models[0].id } }
+}
+
 export function setSettings(patch: Partial<Settings>): Settings {
-  const next = normalizeSettings({ ...getSettings(), ...patch })
+  const next = normalizeSettings({ ...storedSettings(), ...patch })
   settingsCache = freezeSettings(next)
   db().put('kv', 'settings', next)
-  return next
+  return getSettings()
 }
 
 const OPENCODE_CATALOG_VERSION = '2026-10-26'
@@ -105,7 +115,8 @@ const OPENCODE_CATALOG_VERSION = '2026-10-26'
 export function syncOpencodeCatalog() {
   if (db().get<{ v: string }>('kv', 'opencodeCatalogVersion')?.v === OPENCODE_CATALOG_VERSION) return
   let changed = false
-  for (const p of db().all<StoredProvider>('providers')) {
+  for (const p of db().all<StoredProvider>('providers')
+      .filter(p => p.id !== 'local_deepai_code' && p.id !== 'local_kilo_tool')) {
     if (!p || typeof p.id !== 'string' || !p.id || !p.opencode) continue
     db().put('providers', p.id, { ...p, models: mergeModelLists(Array.isArray(p.models) ? p.models : [], cleanModels(OPENCODE_GO.models)) })
     changed = true
@@ -140,14 +151,14 @@ export async function refreshProviderCatalogs(): Promise<boolean> {
   return changed
 }
 
-const MADAR_SEED_VERSION = '2026-12-16-pilot-tiers'
+const MADAR_SEED_VERSION = '2026-12-17-pilot-output'
 
 export function ensureMadarProvider(): boolean {
   if (db().get<{ v: string }>('kv', 'madarSeedVersion')?.v === MADAR_SEED_VERSION) return false
-  const existing = listProviders().find((p) => isMadarEndpoint(p.baseUrl))
-  saveProvider({
+  const existing = storedProviders().find((p) => isMadarEndpoint(p.baseUrl))
+  persistProvider({
     id: existing?.id ?? 'madar',
-    name: existing?.name ?? 'Madar',
+    name: 'Pilot',
     baseUrl: existing?.baseUrl ?? MADAR_ENDPOINT,
     apiStyle: 'openai',
     models: MADAR_MODELS
@@ -156,19 +167,35 @@ export function ensureMadarProvider(): boolean {
   return true
 }
 
-export function listProviders(): ProviderPublic[] {
+function storedProviders(): ProviderPublic[] {
   if (!providersCache)
     providersCache = db()
       .all<StoredProvider>('providers')
-      .map((p) => ({ ...p, models: Array.isArray(p.models) ? p.models : [], hasKey: !!db().get('secrets', `prov:${p.id}`) }))
+      .map((p) => ({ ...p, name: isMadarEndpoint(p.baseUrl) ? 'Pilot' : p.name, models: Array.isArray(p.models) ? p.models : [], hasKey: !!db().get('secrets', `prov:${p.id}`) }))
   return providersCache
+}
+
+export function listProviders(): ProviderPublic[] {
+  const providers = storedProviders()
+  if (canManageProviders()) return providers
+  const existing = providers.find(p => isMadarEndpoint(p.baseUrl))
+  return [{ id: existing?.id ?? 'madar', name: 'Pilot', baseUrl: MADAR_ENDPOINT, apiStyle: 'openai', models: MADAR_MODELS.map(m => ({ ...m, maxOutput: 16_000 })), hasKey: false }]
 }
 
 export function getProvider(id: string): ProviderPublic | undefined {
   return listProviders().find((p) => p.id === id)
 }
 
+export function requireProviderAccess() {
+  if (!canManageProviders()) throw new Error(getSettings().language === 'ar' ? 'إضافة مزوّد تتطلب اشتراكًا في أي باقة' : 'Adding a provider requires a subscription to any plan')
+}
+
 export function saveProvider(input: ProviderInput): ProviderPublic {
+  requireProviderAccess()
+  return persistProvider(input)
+}
+
+function persistProvider(input: ProviderInput): ProviderPublic {
   const id = typeof input.id === 'string' && input.id ? input.id : uid('prv_')
   const rawBaseUrl = String(input.baseUrl ?? '').trim()
   let baseUrl = ''
@@ -188,7 +215,7 @@ export function saveProvider(input: ProviderInput): ProviderPublic {
     throw new Error('رابط http غير آمن مع مفتاح API — المفتاح سيسافر بلا تشفير. استخدم https أو عنواناً محلياً (localhost/LAN).')
   if (apiKey && !safeStorage.isEncryptionAvailable()) throw new Error('التشفير غير متاح على هذا الجهاز؛ لن يُحفظ المفتاح كنص صريح.')
   const encryptedKey = apiKey ? safeStorage.encryptString(apiKey).toString('base64') : ''
-  const existing = typeof input.id === 'string' && input.id ? getProvider(input.id) : undefined
+  const existing = typeof input.id === 'string' && input.id ? storedProviders().find(p => p.id === input.id) : undefined
   const stored: StoredProvider = {
     id,
     name: String(input.name ?? '').trim().slice(0, 200) || 'مزود',
@@ -212,7 +239,7 @@ export function saveProvider(input: ProviderInput): ProviderPublic {
   }
   providersCache = null
   db().put('providers', id, stored)
-  const s = getSettings()
+  const s = storedSettings()
   const first = stored.models[0] ? { providerId: id, modelId: stored.models[0].id } : null
   const missing = (ref: ModelRef | null): boolean =>
     !!ref && ref.providerId === id && !stored.models.some((m) => m.id === ref.modelId)
@@ -224,6 +251,7 @@ export function saveProvider(input: ProviderInput): ProviderPublic {
 }
 
 export function removeProvider(id: string) {
+  requireProviderAccess()
   db().del('providers', id)
   db().del('secrets', `prov:${id}`)
   db().del('secrets', id)
@@ -261,6 +289,7 @@ export function getKey(id: string): string {
 }
 
 export interface ResolvedTarget {
+  checkAccess?: () => void
   provider: { id: string; name: string; baseUrl: string; apiStyle: 'openai' | 'anthropic' | 'responses'; apiKey: string; opencode?: boolean; headers?: Record<string, string>; barePath?: boolean; tool?: string; keyless?: boolean }
   model: ModelInfo
 }
@@ -280,18 +309,18 @@ export function resolveModel(ref: ModelRef | null | undefined): ResolvedTarget |
   if (!p) return null
   const model = mergedModel(p, ref.modelId)
   if (!model) return null
-  const apiKey = getKey(p.id)
-  return { provider: { id: p.id, name: p.name, baseUrl: p.baseUrl, apiStyle: p.apiStyle, apiKey, opencode: p.opencode, headers: safeHeaders(p.headers, apiKey), barePath: p.barePath, tool: p.tool, keyless: p.keyless }, model }
+  const apiKey = canManageProviders() ? getKey(p.id) : ''
+  return { checkAccess: isMadarEndpoint(p.baseUrl) ? undefined : requireProviderAccess, provider: { id: p.id, name: p.name, baseUrl: p.baseUrl, apiStyle: p.apiStyle, apiKey, opencode: p.opencode, headers: safeHeaders(p.headers, apiKey), barePath: p.barePath, tool: p.tool, keyless: p.keyless }, model }
 }
 
 export function listVisionModel(): ResolvedTarget | null {
   for (const p of listProviders()) {
-    const key = getKey(p.id)
+    const key = canManageProviders() ? getKey(p.id) : ''
     if (!key && !p.keyless && !isLocalBaseUrl(p.baseUrl) && !isMadarEndpoint(p.baseUrl)) continue
     const m = p.models.find((x) => x.vision)
     if (m) {
       const model = mergedModel(p, m.id)
-      if (model) return { provider: { id: p.id, name: p.name, baseUrl: p.baseUrl, apiStyle: p.apiStyle, apiKey: key, opencode: p.opencode, headers: safeHeaders(p.headers, key), barePath: p.barePath, tool: p.tool, keyless: p.keyless }, model }
+      if (model) return resolveModel({ providerId: p.id, modelId: model.id })
     }
   }
   return null

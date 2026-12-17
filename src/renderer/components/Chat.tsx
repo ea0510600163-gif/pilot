@@ -20,7 +20,7 @@ export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen:
   const mode = useStore((s) => s.mode)
   const newSession = useStore((s) => s.newSession)
   const sessionId = useStore((s) => s.sessionId)
-  const activeSkill = useStore((s) => s.activeSkill)
+  const skillMark = useStore((s) => s.activeSkills.map((x) => x.id).join(' '))
   const [away, setAway] = useState(false)
   const [composerH, setComposerH] = useState(140)
   const [extraBlocks, setExtraBlocks] = useState(0)
@@ -126,7 +126,7 @@ export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen:
   const heroEmpty = items.length === 0 && layout === 'chat'
 
   return (
-    <section className={heroEmpty ? 'chat-workspace chat-workspace--empty' : 'chat-workspace'} data-skill={activeSkill?.id ?? ''}>
+    <section className={heroEmpty ? 'chat-workspace chat-workspace--empty' : 'chat-workspace'} data-skill={skillMark}>
       <header className="chat-header">
         <button
           type="button"
@@ -219,11 +219,6 @@ export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen:
               <h2 className="font-display t-xl font-bold">
                 {mode === 'agent' ? L(lang, 'ماذا تريد أن تنجز على جهازك؟', 'What would you like to do on your PC?') : L(lang, 'ماذا تريد أن تبني اليوم؟', 'What would you like to build today?')}
               </h2>
-              <p className="t-sm text-mute">
-                {mode === 'agent'
-                  ? L(lang, 'صِف المهمة والتطبيق الذي تريد العمل فيه. يمكنك متابعة الخطوات وإيقافها في أي وقت.', 'Describe the task and the app to use. You can follow each step and stop at any time.')
-                  : L(lang, 'صِف فكرتك أو اختر مشروعًا من أسفل المحادثة. ستظهر هنا خطوات العمل وتغييرات الملفات.', 'Describe your idea or pick a project below. Follow the steps and review file changes here.')}
-              </p>
             </div>
           </div>
         )}

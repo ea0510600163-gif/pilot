@@ -177,11 +177,6 @@ test('parseTimeline model3d: شخصية كرتونية ومخزون وملف —
   assert.equal(spec.camera.orbit, 0)
   assert.equal('distance' in spec.camera, false, 'distance غائب = ملاءمة تلقائية للإطار')
 
-  const stock = parseTimeline(JSON.stringify({ scenes: [{ id: 'm2', kind: 'model3d', duration: 3, model3d: { stock: 'trex', animation: 'Walk', camera: { distance: 5, orbit: 0.4 }, scale: [1, 2, 1] } }] }))
-  assert.equal(stock.ok, true, stock.error)
-  assert.equal(stock.value.scenes[0].model3d.camera.distance, 5)
-  assert.deepEqual(stock.value.scenes[0].model3d.scale, [1, 2, 1])
-  assert.equal(model3dAssetKey(stock.value.scenes[0].model3d), 'stock:trex')
   assert.equal(model3dAssetKey(fig.value.scenes[0].model3d), null, 'الشخصية المولّدة لا تحتاج أصلاً خارجياً')
 
   const file = parseTimeline(JSON.stringify({ scenes: [{ id: 'm3', kind: 'model3d', duration: 3, model3d: { src: 'public/models/car.glb' } }] }))
@@ -196,8 +191,6 @@ test('parseTimeline model3d: شخصية كرتونية ومخزون وملف —
   const bad = [
     [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1 }] }), /model3d مطلوب/],
     [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: {} }] }), /بلا مصدر/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { stock: 'trex', figure: 'cartoon' } }] }), /مصادر متعددة/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { stock: 'bad id!' } }] }), /model3d\.stock/],
     [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { src: 'public/models/car.fbx' } }] }), /model3d\.src/],
     [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'robot' } }] }), /model3d\.figure/],
     [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', scale: 0 } }] }), /model3d\.scale/],
@@ -518,7 +511,7 @@ test('assembleFrames e2e: إطارات JPEG + موسيقى مولّدة → MP4 
   }
 })
 
-test('prepareTimelineExport model3d: مخزون مدمج معروف يجهّز بمفتاح stock:، ومجهول أو ملف مفقود خطأ صريح', async () => {
+test('prepareTimelineExport model3d: الشخصية المولّدة بلا أصول وملف مفقود خطأ صريح', async () => {
   const dir = fixture()
   try {
     writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'm', kind: 'model3d', duration: 1, model3d: { figure: 'cartoon' } }] }))
@@ -526,17 +519,6 @@ test('prepareTimelineExport model3d: مخزون مدمج معروف يجهّز �
     assert.equal(fig.ok, true, fig.ok ? '' : fig.message)
     assert.equal(Object.keys(fig.job.assets).length, 0, 'الشخصية المولّدة بلا أصول خارجية')
     failExportJob(fig.job.jobId, 'تنظيف اختبار')
-
-    writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'm', kind: 'model3d', duration: 1, model3d: { stock: 'trex' } }] }))
-    const stock = await prepareTimelineExport(dir, {})
-    assert.equal(stock.ok, true, stock.ok ? '' : stock.message)
-    assert.match(stock.job.assets['stock:trex'] ?? '', /^nt-asset:\/\//)
-    failExportJob(stock.job.jobId, 'تنظيف اختبار')
-
-    writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'm', kind: 'model3d', duration: 1, model3d: { stock: 'no-such-model-xyz' } }] }))
-    const unknown = await prepareTimelineExport(dir, {})
-    assert.equal(unknown.ok, false)
-    assert.match(unknown.message, /مجسّم مخزون غير معروف/)
 
     writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'm', kind: 'model3d', duration: 1, model3d: { src: 'public/models/nope.glb' } }] }))
     const missing = await prepareTimelineExport(dir, {})
@@ -585,7 +567,7 @@ test('أدوات المونتاج الخمس مسجلة بلا أداة تصدي
   )
   const skill = DEFAULT_SKILL_FILES['video-montage-pro']
   assert.ok(skill)
-  for (const needle of ['Nothing to install', 'montage_loudness', 'Export video button', 'draw', 'character', 'generated', '-14 LUFS', 'S(t,a,b)', 'Math.random', 'model3d', 'cartoon', 'game_assets action=list', 'only when a three-dimensional subject fits'])
+  for (const needle of ['Nothing to install', 'montage_loudness', 'Export video button', 'draw', 'character', 'generated', '-14 LUFS', 'S(t,a,b)', 'Math.random', 'model3d', 'cartoon', 'only when a three-dimensional subject fits'])
     assert.ok(skill.includes(needle), `skill missing: ${needle}`)
   assert.ok(!skill.includes('npm install -D') && !skill.includes('npm install remotion') && !skill.includes('@ffmpeg-installer/ffmpeg`'), 'المهارة يجب ألا تأمر بتثبيت أي شيء')
   assert.ok(!skill.includes('Remotion compositions'), 'المهارة يجب ألا ترجع إلى Remotion')
