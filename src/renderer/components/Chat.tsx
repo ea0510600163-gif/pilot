@@ -2,8 +2,6 @@ import { ArrowDown, Layers3, MessageSquarePlus, PanelLeftClose, PanelLeftOpen } 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { groupHistory, type History } from '@/lib/groups'
 import { useStore } from '@/lib/store'
-import ModelPicker from '@/components/ModelPicker'
-import PermissionPicker from '@/components/PermissionPicker'
 import Composer from '@/components/chat/Composer'
 import StartComposer from '@/components/chat/StartComposer'
 import { MessageItem, PendingAgent, TurnBlock } from '@/components/chat/items'
@@ -139,7 +137,7 @@ export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen:
         >
           {railOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
         </button>
-        <button
+        {!railOpen && <button
           type="button"
           className="new-chat me-2"
           disabled={running && mode === 'agent'}
@@ -148,14 +146,7 @@ export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen:
           onClick={() => void newSession().catch(() => useStore.getState().notify(L(lang, 'تعذّر فتح المحادثة', 'Could not open the conversation'), 'error'))}
         >
           <MessageSquarePlus size={14} />
-        </button>
-        <span className="flex-1" />
-        {!heroEmpty && (
-          <div className="flex items-center gap-2">
-            <PermissionPicker />
-            <ModelPicker />
-          </div>
-        )}
+        </button>}
       </header>
       <div
         ref={box}
@@ -208,7 +199,8 @@ export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen:
         {items.length === 0 && heroEmpty && (
           <div className="chat-empty">
             <div className="chat-empty-hero">
-              <img src={logoHeroUrl} width={160} height={160} className="chat-empty-logo" alt="" draggable={false} />
+              <img src={logoHeroUrl} width={64} height={64} className="chat-empty-logo" alt="" draggable={false} />
+              <h1 className="chat-empty-title">{mode === 'agent' ? L(lang, 'ماذا تريد أن تنجز على جهازك؟', 'What should Pilot do on your PC?') : L(lang, 'اكتب فكرتك، ودع Pilot يبنيها.', 'Describe it. Pilot builds it.')}</h1>
             </div>
           </div>
         )}

@@ -42,7 +42,7 @@ export default function Stage({ active = true }: { active?: boolean }) {
     <section className="stage-workspace">
       <header className="stage-heading @container">
         <div className="min-w-0">
-          <h2>{mode === 'agent' ? (lang === 'ar' ? 'إيجنت — تحكم كامل بالكمبيوتر' : 'Agent — full computer control') : project?.name || (lang === 'ar' ? 'مساحة البناء' : 'Build space')}</h2>
+          <h2>{mode === 'agent' ? (lang === 'ar' ? 'التحكم بالكمبيوتر' : 'Computer control') : project?.name || (lang === 'ar' ? 'مساحة العمل' : 'Workspace')}</h2>
         </div>
         <div ref={bar} role="tablist" aria-label={lang === 'ar' ? 'ألواح المسرح' : 'Stage panels'} onKeyDown={onTabKey} className="seg min-w-0 max-w-full overflow-x-auto">
           <button id="stage-tab-preview" role="tab" aria-selected={tab === 'preview'} aria-controls="stage-panel-preview" tabIndex={tab === 'preview' ? 0 : -1}

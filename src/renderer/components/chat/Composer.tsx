@@ -4,6 +4,8 @@ import type { Lang, Phase, PickedFile, PickedFolder } from '@shared/types'
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, validateImages } from '@shared/images'
 import PlanCard from '@/components/PlanCard'
 import ProjectPicker from '@/components/ProjectPicker'
+import PermissionPicker from '@/components/PermissionPicker'
+import ModelPicker from '@/components/ModelPicker'
 import { useStore } from '@/lib/store'
 import { buildComposerMessage, readImageFile, type ComposerImage } from '@/lib/composerSubmit'
 import { formatDictationTime, useDictation, type DictationError } from '@/lib/useDictation'
@@ -417,6 +419,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
               ta.current?.focus()
             }}
           />
+          <PermissionPicker compact />
 
           {(running || phase === 'retrying' || phase === 'stopping') && (
             <span className="flex min-w-0 items-center gap-2 t-xs text-mute" role="status">
@@ -427,6 +430,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
             </span>
           )}
           <span className="flex-1" />
+          <ModelPicker dropUp />
           {dictation.recording ? (
             <div className="dictation-cluster" role="status" aria-label={L(lang, 'التسجيل الصوتي جارٍ', 'Recording')}>
               <button type="button" className="dictation-icon-btn" onClick={() => dictation.cancel()} aria-label={L(lang, 'إلغاء الإملاء', 'Cancel dictation')} title={L(lang, 'إلغاء الإملاء', 'Cancel dictation')}>

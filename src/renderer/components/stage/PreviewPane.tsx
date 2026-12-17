@@ -177,14 +177,14 @@ function PreviewIdle() {
       <div className="preview-idle-copy">
         <span className="preview-idle-icon">{running ? <LoaderCircle size={18} className="spin" /> : <MonitorPlay size={18} />}</span>
         <p className="t-base font-semibold text-ink">
-          {running ? L(lang, 'يُبنى عملك الآن — ستظهر الصفحة هنا فور جاهزيتها', 'Building now — the page appears here as soon as it is ready') : L(lang, 'لا توجد صفحة معروضة بعد', 'Nothing to preview yet')}
+          {running ? L(lang, 'جارٍ البناء…', 'Building…') : L(lang, 'لا توجد معاينة بعد', 'Nothing to preview yet')}
         </p>
         <p className="t-sm text-mute">
           {step ? (
             <>
               {step.label} {step.arg && <span className="mono t-xs" dir="ltr">{step.arg}</span>}
             </>
-          ) : running ? L(lang, 'يحلل الطلب ويجهّز الخطة…', 'Reading the request and preparing a plan…') : L(lang, 'اطلب موقعاً أو صفحة، أو افتح ملف HTML من مشروعك، وستعمل هنا مباشرة على مقاس الجوال والتابلت والديسكتوب.', 'Ask for a site or page, or open an HTML file from your project, and it runs here live at phone, tablet and desktop sizes.')}
+          ) : running ? L(lang, 'يقرأ الطلب ويجهّز الخطة.', 'Reading the request.') : L(lang, 'اطلب صفحة أو افتح ملف HTML لتظهر هنا.', 'Ask for a page or open an HTML file to see it here.')}
         </p>
       </div>
     </div>

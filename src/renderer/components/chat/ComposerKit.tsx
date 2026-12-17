@@ -176,22 +176,6 @@ export function useComposerKit({ text, updateText, ta, onLayout }: { text: strin
     else void connectFromComposer(item.id, lang)
   }
 
-  const insertTrigger = (kind: '/' | '@') => {
-    const el = ta.current
-    const caret = el?.selectionStart ?? text.length
-    const before = text.slice(0, caret)
-    const pad = before && !/\s$/.test(before) ? ' ' : ''
-    const next = `${before}${pad}${kind}${text.slice(caret)}`
-    const pos = caret + pad.length + 1
-    updateText(next)
-    setTrigger({ kind, query: '', start: pos - 1, end: pos })
-    setActive(0)
-    requestAnimationFrame(() => {
-      el?.focus()
-      el?.setSelectionRange(pos, pos)
-    })
-  }
-
   const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (trigger) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -222,7 +206,7 @@ export function useComposerKit({ text, updateText, ta, onLayout }: { text: strin
     return false
   }
 
-  return { lang, trigger, items, index, setActive, choose, sync, onKeyDown, insertTrigger, close: () => setTrigger(null), activeSkills, pickedConnectors }
+  return { lang, trigger, items, index, setActive, choose, sync, onKeyDown, close: () => setTrigger(null), activeSkills, pickedConnectors }
 }
 
 export type ComposerKit = ReturnType<typeof useComposerKit>
@@ -360,22 +344,6 @@ export function MessageRefChips({ skills, connectors }: { skills: string[]; conn
       {connectors.map((id) => (
         <RefChip key={`c:${id}`} kind="connector" id={id} label={connectorName(id as IntegrationId, lang)} />
       ))}
-    </div>
-  )
-}
-
-export function ComposerHints({ kit }: { kit: ComposerKit }) {
-  const { lang } = kit
-  return (
-    <div className="composer-hints" aria-label={L(lang, 'اختصارات صندوق الكتابة', 'Composer shortcuts')}>
-      <button type="button" className="composer-hint" onClick={() => kit.insertTrigger('/')}>
-        <kbd>/</kbd>{L(lang, 'مهارات وأوامر', 'Skills & commands')}
-      </button>
-      <button type="button" className="composer-hint" onClick={() => kit.insertTrigger('@')}>
-        <kbd>@</kbd>{L(lang, 'موصلات', 'Connectors')}
-      </button>
-      <span className="composer-hint" aria-hidden><kbd dir="ltr">Ctrl V</kbd>{L(lang, 'صورة', 'Image')}</span>
-      <span className="composer-hint" aria-hidden><kbd dir="ltr">Shift ↵</kbd>{L(lang, 'سطر جديد', 'New line')}</span>
     </div>
   )
 }

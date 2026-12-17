@@ -23,7 +23,7 @@ import ProjectPicker from '@/components/ProjectPicker'
 import { useStore } from '@/lib/store'
 import { buildComposerMessage, readImageFile, type ComposerImage } from '@/lib/composerSubmit'
 import { formatDictationTime, useDictation, type DictationError } from '@/lib/useDictation'
-import { AddMenu, ComposerHints, ComposerPalette, ComposerRefChips, skillsPlaceholder, useComposerKit } from '@/components/chat/ComposerKit'
+import { AddMenu, ComposerPalette, ComposerRefChips, skillsPlaceholder, useComposerKit } from '@/components/chat/ComposerKit'
 import { L, useLang } from '@/lib/i18n'
 import type { WorkspaceLayout } from '@/components/WorkspaceRail'
 import gameCardImg from '@/assets/start-cards/game-3d.jpg'
@@ -431,7 +431,7 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
               ? L(lang, 'اختر نموذجاً من الأسفل أولاً', 'Pick a model below first')
               : skillsPlaceholder(lang, activeSkills) ?? (mode === 'agent'
                 ? L(lang, 'اطلب من الإيجنت فتح أي برنامج أو تنفيذ مهمة على جهازك…', 'Ask the agent to open any app or perform a task on your device…')
-                : L(lang, 'اكتب رسالتك هنا…', 'Type your message here…'))
+                : L(lang, 'اكتب ما تريد بناءه…', 'Describe what to build…'))
           }
           className={`block max-h-[200px] w-full resize-none bg-transparent outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:bg-bg/40 disabled:opacity-45 ${text ? '' : lang === 'ar' ? 'text-right' : 'text-left'}`}
         />
@@ -510,8 +510,6 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
         </div>
       </div>
 
-      <ComposerHints kit={kit} />
-
       {workshopSkill && (
         <div className="start-env-row" role="status">
           <span className="start-env-label">
@@ -533,7 +531,7 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
       )}
 
       <div className="start-suggest-row" aria-label={L(lang, 'اقتراحات للبدء', 'Starter suggestions')}>
-        {SUGGESTIONS.map((suggestion) => {
+        {SUGGESTIONS.slice(4).map((suggestion) => {
           const Icon = suggestion.icon
           return (
             <button key={suggestion.labelEn} type="button" className="start-suggest-chip" onClick={() => applySuggestion(suggestion)}>

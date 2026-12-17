@@ -1,10 +1,9 @@
-import { Archive, CreditCard, FolderKanban, GitFork, History, MessageSquarePlus, Moon, Pencil, Pin, Plug, RotateCcw, Search, Settings2, Sparkles, Sun, Trash2, X } from 'lucide-react'
+import { Archive, CreditCard, FolderKanban, GitFork, MessageSquarePlus, Moon, Pencil, Pin, Plug, RotateCcw, Search, Settings2, Sparkles, Sun, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { SessionInfo, SessionSearchHit } from '@shared/types'
 import AccountChip from './AccountChip'
-import { confirmAction, trapDialogFocus } from './ConfirmDialog'
+import { confirmAction } from './ConfirmDialog'
 import { useLang } from '@/lib/i18n'
-import { useOverlayHold } from '@/lib/overlay'
 import { useStore } from '@/lib/store'
 import { useTheme } from '@/lib/theme'
 
@@ -80,26 +79,14 @@ export default function WorkspaceRail({ onLayout }: {
     }, 350)
     return () => clearTimeout(t)
   }, [sq])
-  const history = useStore((s) => s.overlay === 'sessions')
-  useOverlayHold(history)
   const setOverlay = useStore((s) => s.setOverlay)
   const openSettingsTab = useStore((s) => s.openSettingsTab)
-  const setHistory = (open: boolean) => setOverlay(open ? 'sessions' : null)
-  const historyPanel = useRef<HTMLElement>(null)
   const { effective, toggle } = useTheme()
   const { lang } = useLang()
 
   useEffect(() => {
-    if (!history) return
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    historyPanel.current?.focus()
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); setOverlay(null) }
-      if (e.key === 'Tab') trapDialogFocus(historyPanel.current, e)
-    }
-    window.addEventListener('keydown', key)
-    return () => { window.removeEventListener('keydown', key); previous?.focus() }
-  }, [history, setOverlay])
+    void useStore.getState().refreshSessions().catch(() => useStore.getState().notify(lang === 'ar' ? 'تعذّر تحديث المحادثات' : 'Could not refresh chats', 'error'))
+  }, [lang])
 
   const act = async (action: () => Promise<void>, targetId?: string) => {
     if (busy || (running && mode === 'agent')) return
@@ -109,7 +96,7 @@ export default function WorkspaceRail({ onLayout }: {
       return
     }
     setBusy(true)
-    try { await action(); setHistory(false); onLayout('split') }
+    try { await action(); onLayout('split') }
     catch (e) { useStore.getState().notify(lang === 'ar' ? `تعذّر فتح المحادثة: ${e instanceof Error ? e.message : String(e)}` : `Could not open the chat: ${e instanceof Error ? e.message : String(e)}`, 'error') }
     finally { setBusy(false) }
   }
@@ -207,74 +194,67 @@ export default function WorkspaceRail({ onLayout }: {
     )
   }
 
+  const sideLink = (label: string, icon: React.ReactNode, onClick: () => void, disabled = false) => (
+    <button type="button" className="side-link" disabled={disabled} onClick={onClick}>{icon}<span>{label}</span></button>
+  )
+
   return (
     <aside className="workspace-rail" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>
-      <div className="rail-spacer" />
-      <button className="rail-action" aria-label={lang === 'ar' ? 'المشاريع' : 'Projects'} title={lang === 'ar' ? 'المشاريع' : 'Projects'} onClick={() => setOverlay('projects')}><FolderKanban size={18} /><span>{lang === 'ar' ? 'المشاريع' : 'Projects'}</span></button>
-      <button className="rail-action" aria-label={lang === 'ar' ? 'المهارات' : 'Skills'} title={lang === 'ar' ? 'المهارات والبرومنت' : 'Skills & prompts'} onClick={() => openSettingsTab('skills')}><Sparkles size={18} /><span>{lang === 'ar' ? 'المهارات' : 'Skills'}</span></button>
-      <button className="rail-action" aria-label={lang === 'ar' ? 'التطبيقات والتكاملات' : 'Apps & integrations'} title={lang === 'ar' ? 'التطبيقات والتكاملات' : 'Apps & integrations'} onClick={() => setOverlay('integrations')}><Plug size={18} /><span>{lang === 'ar' ? 'التكاملات' : 'Integrations'}</span></button>
-      <div className="rail-history-wrap">
-        <button className="rail-action" data-active={history} aria-label={lang === 'ar' ? 'المحادثات المحفوظة' : 'Saved chats'} aria-expanded={history} onClick={() => { setHistory(!history); if (!history) void useStore.getState().refreshSessions().catch(() => useStore.getState().notify(lang === 'ar' ? 'تعذّر تحديث المحادثات' : 'Could not refresh chats', 'error')) }}><History size={18} /><span>{lang === 'ar' ? 'السجل' : 'History'}</span></button>
+      <nav className="side-top">
+        {sideLink(mode === 'agent' ? (lang === 'ar' ? 'مهمة تحكم جديدة' : 'New control task') : (lang === 'ar' ? 'مهمة جديدة' : 'New task'), <MessageSquarePlus size={16} />, () => void act(() => useStore.getState().newSession()), busy || (mode === 'agent' && agentBusy))}
+        {sideLink(lang === 'ar' ? 'المشاريع' : 'Projects', <FolderKanban size={16} />, () => setOverlay('projects'))}
+        {sideLink(lang === 'ar' ? 'المهارات' : 'Skills', <Sparkles size={16} />, () => openSettingsTab('skills'))}
+        {sideLink(lang === 'ar' ? 'التكاملات' : 'Integrations', <Plug size={16} />, () => setOverlay('integrations'))}
+      </nav>
+      <div className="history-search side-search">
+        <Search size={14} aria-hidden />
+        <input value={sq} onChange={(e) => setSq(e.target.value)} placeholder={lang === 'ar' ? 'ابحث في المهام…' : 'Search tasks…'} aria-label={lang === 'ar' ? 'بحث في المحادثات' : 'Search chats'} />
       </div>
-      <button className="rail-action" aria-label={lang === 'ar' ? 'الاشتراك' : 'Subscription'} title={lang === 'ar' ? 'الاشتراك والرصيد' : 'Subscription & credits'} onClick={() => { void window.nt.account.openCheckout(null).catch((e) => useStore.getState().notify(lang === 'ar' ? `تعذّر فتح صفحة الدفع: ${e instanceof Error ? e.message : String(e)}` : `Could not open checkout: ${e instanceof Error ? e.message : String(e)}`, 'error')) }}><CreditCard size={18} /><span>{lang === 'ar' ? 'الاشتراك' : 'Subscription'}</span></button>
-      <button className="rail-action" aria-label={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} title={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} onClick={toggle}>{effective === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
-      <button className="rail-action" aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'} title={lang === 'ar' ? 'الإعدادات' : 'Settings'} onClick={() => openSettingsTab('system')}><Settings2 size={18} /></button>
-      <AccountChip rail />
-      {history && (
-        <div className="history-backdrop" onClick={() => setHistory(false)} onKeyDown={(e) => { if (e.key === 'Escape') setHistory(false) }}>
-          <section ref={historyPanel} tabIndex={-1} role="dialog" aria-modal="true" className="history-panel pop rise" aria-label={lang === 'ar' ? 'المحادثات المحفوظة' : 'Saved chats'} onClick={(e) => e.stopPropagation()}>
-            <header>
-              <strong>{lang === 'ar' ? 'المحادثات' : 'Chats'}</strong>
-              <button type="button" className="icon-btn" aria-label={lang === 'ar' ? 'إغلاق' : 'Close'} title={lang === 'ar' ? 'إغلاق' : 'Close'} onClick={() => setHistory(false)}><X size={16} /></button>
-            </header>
-            <button type="button" className="history-new" disabled={busy || (mode === 'agent' && agentBusy)} onClick={() => void act(() => useStore.getState().newSession())}><MessageSquarePlus size={15} /> {mode === 'agent' ? (lang === 'ar' ? 'شات وكيل جديد' : 'New agent chat') : (lang === 'ar' ? 'محادثة جديدة' : 'New chat')}</button>
-            <div className="history-search">
-              <Search size={14} aria-hidden />
-              <input value={sq} onChange={(e) => setSq(e.target.value)} placeholder={lang === 'ar' ? 'ابحث بالعنوان أو المحتوى…' : 'Search by title or content…'} aria-label={lang === 'ar' ? 'بحث في المحادثات' : 'Search chats'} />
-            </div>
-            <div className="history-list flex-1 min-h-0">
-              {sq.trim() ? (
-                hits === null ? (
-                  <p className="text-mute t-sm">{lang === 'ar' ? 'جارٍ البحث…' : 'Searching…'}</p>
-                ) : hits.length === 0 ? (
-                  <p className="text-mute t-sm">{lang === 'ar' ? `لا نتائج تطابق «${sq.trim()}».` : `No results matching "${sq.trim()}".`}</p>
-                ) : (
-                  hits.map((h) => (
-                    <button key={h.sessionId} type="button" className="history-hit" data-active={h.sessionId === sessionId || undefined} onClick={() => void act(() => useStore.getState().loadSession(h.sessionId), h.sessionId)}>
-                      <bdi className="history-title">{h.title}</bdi>
-                      <bdi className="history-snippet">{h.snippet}</bdi>
-                      {h.archived && <span className="history-kind">{lang === 'ar' ? 'مؤرشفة' : 'Archived'}</span>}
-                    </button>
-                  ))
-                )
-              ) : (
-                <>
-                  {!shown.length && <p className="history-empty">{lang === 'ar' ? 'لا محادثات محفوظة بعد.' : 'No saved chats yet.'}</p>}
-                  {grouped(activeList).map(([bucket, list]) => (
-                    <div key={bucket} className="history-group">
-                      <h3 className="history-group-label">{lang === 'ar' ? BUCKET_LABEL[bucket][0] : BUCKET_LABEL[bucket][1]}</h3>
-                      {list.map(renderRow)}
-                    </div>
-                  ))}
-                  {archivedList.length > 0 && (
-                    <details className="history-group">
-                      <summary className="history-group-label">{lang === 'ar' ? `المؤرشفة (${archivedList.length})` : `Archived (${archivedList.length})`}</summary>
-                      {archivedList.map(renderRow)}
-                    </details>
-                  )}
-                </>
-              )}
-            </div>
-            {shown.length > 0 && (
-              <footer className="history-footer">
-                <button type="button" className="history-wipe" disabled={busy || (running && mode === 'agent')} onClick={() => void wipe()}>
-                  <Trash2 size={13} /> {lang === 'ar' ? 'حذف كل المحادثات' : 'Delete all chats'}
-                </button>
-              </footer>
+      <div className="history-list side-list">
+        {sq.trim() ? (
+          hits === null ? (
+            <p className="history-empty">{lang === 'ar' ? 'جارٍ البحث…' : 'Searching…'}</p>
+          ) : hits.length === 0 ? (
+            <p className="history-empty">{lang === 'ar' ? `لا نتائج تطابق «${sq.trim()}».` : `No results matching "${sq.trim()}".`}</p>
+          ) : (
+            hits.map((h) => (
+              <button key={h.sessionId} type="button" className="history-hit" data-active={h.sessionId === sessionId || undefined} onClick={() => void act(() => useStore.getState().loadSession(h.sessionId), h.sessionId)}>
+                <bdi className="history-title">{h.title}</bdi>
+                <bdi className="history-snippet">{h.snippet}</bdi>
+                {h.archived && <span className="history-kind">{lang === 'ar' ? 'مؤرشفة' : 'Archived'}</span>}
+              </button>
+            ))
+          )
+        ) : (
+          <>
+            {!shown.length && <p className="history-empty">{lang === 'ar' ? 'لا مهام بعد.' : 'No tasks yet.'}</p>}
+            {grouped(activeList).map(([bucket, list]) => (
+              <div key={bucket} className="history-group">
+                <h3 className="history-group-label">{lang === 'ar' ? BUCKET_LABEL[bucket][0] : BUCKET_LABEL[bucket][1]}</h3>
+                {list.map(renderRow)}
+              </div>
+            ))}
+            {archivedList.length > 0 && (
+              <details className="history-group">
+                <summary className="history-group-label">{lang === 'ar' ? `المؤرشفة (${archivedList.length})` : `Archived (${archivedList.length})`}</summary>
+                {archivedList.map(renderRow)}
+              </details>
             )}
-          </section>
-        </div>
-      )}
+            {shown.length > 0 && (
+              <button type="button" className="history-wipe" disabled={busy || (running && mode === 'agent')} onClick={() => void wipe()}>
+                <Trash2 size={13} /> {lang === 'ar' ? 'حذف كل المحادثات' : 'Delete all chats'}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      <footer className="side-foot">
+        <AccountChip rail />
+        <span className="flex-1" />
+        <button type="button" className="icon-btn" title={lang === 'ar' ? 'الاشتراك والرصيد' : 'Subscription & credits'} aria-label={lang === 'ar' ? 'الاشتراك' : 'Subscription'} onClick={() => { void window.nt.account.openCheckout(null).catch((e) => useStore.getState().notify(lang === 'ar' ? `تعذّر فتح صفحة الدفع: ${e instanceof Error ? e.message : String(e)}` : `Could not open checkout: ${e instanceof Error ? e.message : String(e)}`, 'error')) }}><CreditCard size={16} /></button>
+        <button type="button" className="icon-btn" aria-label={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} title={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} onClick={toggle}>{effective === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
+        <button type="button" className="icon-btn" aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'} title={lang === 'ar' ? 'الإعدادات' : 'Settings'} onClick={() => openSettingsTab('system')}><Settings2 size={16} /></button>
+      </footer>
     </aside>
   )
 }

@@ -129,9 +129,42 @@ export default function SystemTab() {
   return (
     <div className="set-stack">
       <SectionCard
+        icon={Languages}
+        title={lang === 'ar' ? 'اللغة' : 'Language'}
+        desc={lang === 'ar' ? 'لغة الواجهة.' : 'Interface language.'}
+        action={lang !== 'ar' ? (
+          <button type="button" className="chip" onClick={() => setLang('ar')}>
+            Restore default
+          </button>
+        ) : undefined}
+      >
+        <div className="seg set-seg" role="listbox" aria-label={lang === 'ar' ? 'اللغة' : 'Language'}>
+          {(['ar', 'en'] as const).map((l) => (
+            <button key={l} type="button" role="option" aria-selected={lang === l} onClick={() => setLang(l)} className="seg-item">
+              {l === 'ar' ? 'العربية' : 'English'}
+            </button>
+          ))}
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        icon={Palette}
+        title={lang === 'ar' ? 'المظهر' : 'Appearance'}
+        desc={lang === 'ar' ? 'داكن أو فاتح أو حسب النظام.' : 'Dark, light or match your system.'}
+      >
+        <div className="seg set-seg" role="listbox" aria-label={lang === 'ar' ? 'المظهر' : 'Appearance'}>
+          {([['dark', Moon], ['light', Sun], ['system', Monitor]] as const).map(([m, I]) => (
+            <button key={m} type="button" role="option" aria-selected={theme.mode === m} onClick={() => theme.setMode(m as ThemeMode)} className="seg-item">
+              <I size={15} /> {themeLabel(lang, m)}
+            </button>
+          ))}
+        </div>
+      </SectionCard>
+
+      <SectionCard
         icon={ShieldCheck}
-        title={lang === 'ar' ? 'صلاحيات الأدوات' : 'Tool permissions'}
-        desc={lang === 'ar' ? 'من يقرّر تنفيذ الإجراء الخطر: أنت أم النموذج.' : 'Who approves risky actions: you or the model.'}
+        title={lang === 'ar' ? 'الصلاحيات' : 'Permissions'}
+        desc={lang === 'ar' ? 'متى يسألك Pilot قبل التنفيذ.' : 'When Pilot asks before acting.'}
       >
         <div className="seg set-seg" role="listbox" aria-label={lang === 'ar' ? 'صلاحيات الأدوات' : 'Tool permissions'}>
           {PERMISSION_OPTIONS.map((o) => {
@@ -146,6 +179,8 @@ export default function SystemTab() {
         </div>
         <p className="set-hint">{pickPermissionText(activePermission, lang).hint}</p>
         {sessionOverride && <p className="set-hint mt-1">{lang === 'ar' ? 'للجلسة الحالية تجاوز خاص — الاختيار هنا يغيّر هذه الجلسة فقط. لتغيير الوضع العام: بدّل من جلسة بلا تجاوز (يُلغي كل التجاوزات) أو اخرج من وضع الخطة.' : 'The current session has its own override — choosing here changes this session only. To change the global mode, switch from a session without an override (clears all overrides) or exit plan mode.'}</p>}
+        <details className="set-advanced">
+          <summary>{lang === 'ar' ? 'متقدم' : 'Advanced'}</summary>
         <label className="mt-3 flex items-center gap-2 t-sm">
           <input
             type="checkbox"
@@ -193,39 +228,7 @@ export default function SystemTab() {
           )}
         </div>
         <p className="set-hint mt-3">{lang === 'ar' ? 'الأسماء يجب أن تطابق أسماء الأدوات حرفياً؛ الأسماء المميزة بالأحمر غير معروفة وبلا أي أثر. تُحفظ القوائم عند مغادرة الحقل أو Enter.' : 'Names must match tool names exactly; names flagged in red are unrecognized and have no effect. Lists save on blur or Enter.'}</p>
-      </SectionCard>
-
-      <SectionCard
-        icon={Palette}
-        title={lang === 'ar' ? 'المظهر الهندسي' : 'Engineering appearance'}
-        desc={lang === 'ar' ? 'ليلي (Obsidian Cyber) أو نهاري أو تبعاً للنظام.' : 'Dark (Obsidian Cyber), light, or system.'}
-      >
-        <div className="seg set-seg" role="listbox" aria-label={lang === 'ar' ? 'المظهر' : 'Appearance'}>
-          {([['dark', Moon], ['light', Sun], ['system', Monitor]] as const).map(([m, I]) => (
-            <button key={m} type="button" role="option" aria-selected={theme.mode === m} onClick={() => theme.setMode(m as ThemeMode)} className="seg-item">
-              <I size={15} /> {themeLabel(lang, m)}
-            </button>
-          ))}
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        icon={Languages}
-        title={lang === 'ar' ? 'اللغة' : 'Language'}
-        desc={lang === 'ar' ? 'لغة الواجهة — تُطبَّق فوراً على كل الشاشات.' : 'Interface language — applies instantly to all screens.'}
-        action={lang !== 'ar' ? (
-          <button type="button" className="chip" onClick={() => setLang('ar')}>
-            Restore default
-          </button>
-        ) : undefined}
-      >
-        <div className="seg set-seg" role="listbox" aria-label={lang === 'ar' ? 'اللغة' : 'Language'}>
-          {(['ar', 'en'] as const).map((l) => (
-            <button key={l} type="button" role="option" aria-selected={lang === l} onClick={() => setLang(l)} className="seg-item">
-              {l === 'ar' ? 'العربية' : 'English'}
-            </button>
-          ))}
-        </div>
+        </details>
       </SectionCard>
 
       <SectionCard

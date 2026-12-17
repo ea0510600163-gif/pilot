@@ -103,7 +103,7 @@ function AppContent() {
   const { lang } = useLang()
   const [palette, setPalette] = useState(false)
   const [layout, setLayout] = useState<WorkspaceLayout>('split')
-  const [railOpen, setRailOpen] = useState(false)
+  const [railOpen, setRailOpen] = useState(true)
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 720px)').matches)
   const workspace = useRef<HTMLDivElement>(null)
   const drag = useRef(false)
