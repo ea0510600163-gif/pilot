@@ -265,6 +265,12 @@ export interface NtApi {
   appConfig: {
     writeConfig(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
   }
+  image: {
+    readCollection(sessionId: string): Promise<{ state: 'ok'; raw: string } | { state: 'missing' } | { state: 'error'; message: string }>
+    writeCollection(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
+    quote(): Promise<{ creditsPerImage: number | null; available: number | null }>
+    generate(sessionId: string, input: { prompt: string; aspectRatio?: string; count?: number; references?: string[] }): Promise<{ ok: boolean; message: string }>
+  }
   on<T = unknown>(channel: EventChannel, cb: (payload: T) => void): () => void
 }
 

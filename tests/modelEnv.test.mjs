@@ -167,6 +167,18 @@ test('runShell: أمر متسلسل فاشل يبلغ برمز خروج غير �
   assert.equal(passed.code, 0)
 })
 
+test('xmlToolsPrompt يعرض التوقيع المتداخل (files[].edits) حتى لا يرسل النموذج path فقط', async () => {
+  const { xmlToolsPrompt } = await import(ROOT + '/src/main/providers/xmlTools.ts')
+  const { fileTools } = await import(ROOT + '/src/main/tools/files.ts')
+  const patch = fileTools.find((t) => t.name === 'apply_patch')
+  const prompt = xmlToolsPrompt([{ name: patch.name, description: patch.description, input_schema: patch.schema }])
+  assert.match(prompt, /files.*edits/s)
+  assert.match(prompt, /old_str/)
+  assert.match(prompt, /new_str/)
+  assert.match(prompt, /content/)
+  assert.match(prompt, /delete/)
+})
+
 test('apply_patch ذري: نجاح متعدد الملفات وفشل لا يكتب شيئاً', async () => {
   const { fileTools } = await import(ROOT + '/src/main/tools/files.ts')
   const tool = fileTools.find((t) => t.name === 'apply_patch')

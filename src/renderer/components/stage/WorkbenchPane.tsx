@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Clapperboard, Gamepad2, Globe, Smartphone } from 'lucide-react'
+import { Clapperboard, Gamepad2, Globe, Smartphone, Camera } from 'lucide-react'
 import { useStore, type WorkbenchMode as Mode } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
 import MontagePane from '@/components/stage/MontagePane'
+import ImagePane from '@/components/stage/ImagePane'
 import GamePane from '@/components/stage/GamePane'
 import SitePane from '@/components/stage/SitePane'
 import AppPane from '@/components/stage/AppPane'
@@ -12,10 +13,11 @@ const MODE_OF_SKILL: Record<string, Mode> = {
   'game-3d-pro': 'game',
   'interactive-website': 'site',
   'app-builder': 'app',
-  'video-montage-pro': 'montage'
+  'video-montage-pro': 'montage',
+  'image-studio-pro': 'image'
 }
 
-const MODES = ['game', 'site', 'app', 'montage'] as Mode[]
+const MODES = ['game', 'site', 'app', 'montage', 'image'] as Mode[]
 
 function storedMode(): Mode {
   try {
@@ -91,6 +93,9 @@ export default function WorkbenchPane({ active = true }: { active?: boolean }) {
         <button type="button" id="wb-tab-montage" role="tab" aria-selected={mode === 'montage'} aria-controls="wb-panel-montage" tabIndex={mode === 'montage' ? 0 : -1} className="wb-mode" data-active={mode === 'montage'} onClick={() => pickMode('montage')}>
           <Clapperboard size={14} /> {L(lang, 'مونتاج', 'Montage')}
         </button>
+        <button type="button" id="wb-tab-image" role="tab" aria-selected={mode === 'image'} aria-controls="wb-panel-image" tabIndex={mode === 'image' ? 0 : -1} className="wb-mode" data-active={mode === 'image'} onClick={() => pickMode('image')}>
+          <Camera size={14} /> {L(lang, 'صور', 'Images')}
+        </button>
       </div>
 
       {fresh && <WorkshopStart kind={mode} />}
@@ -99,6 +104,7 @@ export default function WorkbenchPane({ active = true }: { active?: boolean }) {
       {!fresh && mode === 'site' && <div id="wb-panel-site" role="tabpanel" aria-labelledby="wb-tab-site" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><SitePane active={active} /></div>}
       {!fresh && sessionId && mode === 'app' && <div id="wb-panel-app" role="tabpanel" aria-labelledby="wb-tab-app" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><AppPane key={sessionId} active={active} /></div>}
       {!fresh && sessionId && mode === 'montage' && <div id="wb-panel-montage" role="tabpanel" aria-labelledby="wb-tab-montage" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><MontagePane key={sessionId} active={active} /></div>}
+      {!fresh && sessionId && mode === 'image' && <div id="wb-panel-image" role="tabpanel" aria-labelledby="wb-tab-image" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><ImagePane key={sessionId} active={active} /></div>}
     </div>
   )
 }

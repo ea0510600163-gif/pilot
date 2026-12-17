@@ -162,6 +162,12 @@ const api: NtApi = {
   site: {
     writeTokens: (sid, content) => inv('site:writeTokens', sid, content)
   },
+  image: {
+    readCollection: (sid) => inv('image:readCollection', sid),
+    writeCollection: (sid, content) => inv('image:writeCollection', sid, content),
+    quote: () => inv('image:quote'),
+    generate: (sid, input) => inv('image:generate', sid, input)
+  },
   appConfig: {
     writeConfig: (sid, content) => inv('app:writeConfig', sid, content)
   },

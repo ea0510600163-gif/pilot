@@ -692,4 +692,29 @@ Common: id (unique), duration (seconds), transitionIn (none|fade|slide|zoom|wipe
 - The pane plays the full timeline; every scene start, transition midpoint and the final frame were visually checked.
 - The deliverable is the verified timeline in the pane: report its path (.agent/montage.json), scene count and total duration, what was visually checked, and that the Export video button (with the user's own save-path choice) is the next step — never claim an exported/rendered file, since exporting is the user's action after watching the preview.
 - Never claim "rendered" from a command alone, and never simulate montage with a video-generation model — every frame comes from the timeline code and source footage in the project.`,
+  'image-studio-pro': `# Pro Image Studio
+#ar استوديو صور احترافي
+> Use when the user asks to create, generate, or edit an image in any chat or project — covers, illustrations, product shots, textures, game art, montage stills — built to a professional standard.
+>ar يُستخدم عندما يطلب المستخدم إنشاء صورة أو توليدها أو تعديلها في أي محادثة أو مشروع.
+
+Purpose: Ship a real, saved image inside the user's work — a cover, an illustration, a texture, a montage still — with its exact credit cost read from the server before anything is charged.
+
+${EXECUTION_CHARTER}
+
+## Environment — the Workbench Image gallery is live
+- Every generation lands under generated/ in the bound project and is recorded in .agent/images.json ({title, images:[{id, prompt, model, aspectRatio, path, width, height, credits, createdAt, requestId}]}). The Stage Workbench Image pane renders that file live — a gallery of real files with prompts, dimensions and credits charged.
+- Tools: generate_image (prompt required; aspect_ratio auto|1:1|3:4|4:3|16:9|9:16|21:9; count 1-4; references up to 5 project image paths), image_quote (read the server per-image credit price and balance before promising a cost), image_collection action=read (the shared collection JSON).
+- Pricing is server-side only: credits = ceil(measured provider cost USD × markup / CREDIT_COST_USD), reserved before generation and settled only on success; a failed image releases its reservation and charges nothing. Never quote a credit number from memory — read it with image_quote, or report the exact charge the tool result returns.
+- The image is the deliverable inside the work: use the returned project-relative path directly in the site/mockup (img src), the montage timeline (image scene src), the game scene references, or the app assets — never copy it to a second location.
+
+## Workflow
+1. When the user asks for an image in any chat, generate_image is the path: write a concrete prompt (subject, style, lighting, composition, text to render if any), pick the aspect ratio that fits the destination (16:9 hero/video still, 1:1 avatar/product, 9:16 story/short, 3:4 portrait, 21:9 banner), and call it. To edit or match an existing image, pass its project path in references with an edit instruction in the prompt.
+2. Verify from the file, not the claim: the tool result carries real pixel dimensions read from the saved file and the credits actually charged. Report both. If the result is wrong for the job, regenerate with a sharper prompt rather than describing the failed one as done.
+3. Wire the path into the user's work in the same turn: a website hero, a montage image scene, a game texture reference — the job is finished when the image sits inside the deliverable, not when a file exists in a folder.
+4. Cost honesty: before a multi-image batch, read image_quote and state the total (price × count) in one line. If the balance cannot cover it, say so with the exact numbers and generate fewer — never let a partial batch silently drop images.
+
+## Quality gates
+- The image file exists at the returned generated/ path with known dimensions; the gallery shows it.
+- The credit charge reported matches the server settlement (per-image price × delivered images).
+- The image is referenced from the actual deliverable (page, timeline, scene, or asset folder) in this same task.`,
 }

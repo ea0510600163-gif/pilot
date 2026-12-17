@@ -1,12 +1,28 @@
 import type { Block, Msg, ToolSchema } from './types'
 import { parseArgs } from './transport'
 
+function typeSig(p: any, depth = 0): string {
+  const base = Array.isArray(p?.type) ? p.type.join('|') : (p?.type ?? 'any')
+  if (depth >= 3) return base
+  if (p?.properties && typeof p.properties === 'object') {
+    const req = new Set(Array.isArray(p.required) ? p.required : [])
+    const inner = Object.entries(p.properties)
+      .map(([k, v]) => `${k}${req.has(k) ? '' : '?'}: ${typeSig(v, depth + 1)}`)
+      .join(', ')
+    return `${base} {${inner}}`
+  }
+  if (p?.items && (p.items.properties || p.items.type === 'array' || p.items.type === 'object')) {
+    return `${base}<${typeSig(p.items, depth + 1)}>`
+  }
+  return base
+}
+
 export function xmlToolsPrompt(tools: ToolSchema[]): string {
   const lines = tools.map((t) => {
-    const props = ((t.input_schema as any).properties ?? {}) as Record<string, { type?: string }>
+    const props = ((t.input_schema as any).properties ?? {}) as Record<string, any>
     const req = new Set(((t.input_schema as any).required ?? []) as string[])
     const sig = Object.entries(props)
-      .map(([k, v]) => `${k}${req.has(k) ? '' : '?'}: ${Array.isArray(v.type) ? v.type.join('|') : (v.type ?? 'any')}`)
+      .map(([k, v]) => `${k}${req.has(k) ? '' : '?'}: ${typeSig(v)}`)
       .join(', ')
     return `- ${t.name}(${sig}) — ${t.description.split('\n')[0]}`
   })

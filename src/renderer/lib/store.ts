@@ -8,7 +8,7 @@ import { isEnglish } from './lang'
 import { maskSecrets } from './redact'
 
 export type Tab = 'preview' | 'workbench' | 'code' | 'terminal' | 'log'
-export type WorkbenchMode = 'game' | 'site' | 'app' | 'montage'
+export type WorkbenchMode = 'game' | 'site' | 'app' | 'montage' | 'image'
 
 const TAB_VALUES: Tab[] = ['preview', 'workbench', 'code', 'terminal', 'log']
 
@@ -291,7 +291,7 @@ export const useStore = create<State>((set, get) => ({
       nt.on<string>('ui:focus', (t) => {
         if (t === 'preview') { set({ tab: 'preview' }); return }
         const mode = t.startsWith('workbench:') ? t.slice('workbench:'.length) : ''
-        if (mode === 'game' || mode === 'site' || mode === 'app' || mode === 'montage') get().openWorkbench(mode)
+        if (mode === 'game' || mode === 'site' || mode === 'app' || mode === 'montage' || mode === 'image') get().openWorkbench(mode)
       }),
       nt.on('providers:changed', () => void get().refreshProviders().catch(() => get().notify(en() ? 'Failed to refresh providers' : 'تعذّر تحديث المزوّدين', 'error'))),
       nt.on('skills:changed', () => void get().refreshSkills().catch(() => get().notify(en() ? 'Failed to refresh skills' : 'تعذّر تحديث المهارات', 'error'))),

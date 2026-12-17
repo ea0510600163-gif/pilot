@@ -1,11 +1,12 @@
 import { accountState, accountActivity, accountWallet, activateAccountLicense, deleteAccount, openAccountCheckout, signOutAccount, startAccountSignIn } from './account'
 import { deleteAccountChats } from './accountSync'
 import { app, clipboard, dialog, ipcMain, shell } from 'electron'
-import { existsSync, mkdirSync } from 'fs'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { open as openFile, readFile as readFileAsync, readdir, stat as statAsync } from 'fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'path'
 import type { AppInfo, Bounds, ComputerControlAction, DeviceKind, FileNode, ImageAttachment, IntegrationId, LoadedSession, ModelRef, PermissionMode, PickedFile, PickedFolder, ProviderInput, SessionMode, SkillInfo } from '@shared/types'
 import { isIntegrationId } from '@shared/integrations'
+import { parseCollectionText } from '@shared/imageGen'
 import { validateImages } from '@shared/images'
 import { answerAsk, runAgent } from './agent/loop'
 import { DEFAULT_SETTINGS } from './config'
@@ -28,6 +29,7 @@ import { processes } from './tools/processes'
 import { transcribeAudio } from './transcribe'
 import { writeAppConfigFile } from './tools/app'
 import { readSceneFile, writeSceneFile } from './tools/game'
+import { generateImage, quoteImage, readCollectionFile } from './tools/image'
 import { writeSiteTokensFile } from './tools/site'
 import { assetUrlFor, failExportJob, finishExportJob, montageOutAbs, requestTimelineRender, resolveTimelineFrame, writeExportFrames, writeTimelineFile } from './tools/montage'
 import { answerApproval } from './tools/permission'
@@ -799,6 +801,51 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     if (!dir || typeof content !== 'string') return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
     if (content.length > IPC_TEXT_CAP) return { ok: false, message: 'المحتوى كبير جداً' }
     return writeAppConfigFile(dir, content)
+  })
+  h('image:readCollection', (_e, id: string) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir) return { state: 'missing' as const }
+    const r = readCollectionFile(dir)
+    if (r.state === 'ok') return { state: 'ok' as const, raw: JSON.stringify(r.value, null, 2) }
+    if (r.state === 'missing') return { state: 'missing' as const }
+    return { state: 'error' as const, message: r.message }
+  })
+  h('image:writeCollection', (_e, id: string, content: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir || typeof content !== 'string') return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
+    if (content.length > IPC_TEXT_CAP) return { ok: false, message: 'المحتوى كبير جداً' }
+    const parsed = parseCollectionText(content)
+    if (!parsed.ok) return { ok: false, message: `مجموعة غير صالحة: ${parsed.error}` }
+    const target = join(dir, '.agent', 'images.json')
+    const tmp = `${target}.tmp-${process.pid}`
+    try {
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(tmp, JSON.stringify(parsed.value, null, 2), 'utf8')
+      renameSync(tmp, target)
+    } catch (e) {
+      try { rmSync(tmp, { force: true }) } catch {}
+      return { ok: false, message: `تعذّر حفظ مجموعة الصور: ${(e as Error).message}` }
+    }
+    send('fs:changed', Date.now())
+    return { ok: true, message: `حُفظت مجموعة الصور في ${target}` }
+  })
+  h('image:quote', async () => {
+    const q = await quoteImage()
+    return { creditsPerImage: q.creditsPerImage, available: q.available }
+  })
+  h('image:generate', async (_e, id: string, input: unknown) => {
+    const s = sessionFor(id)
+    const dir = s.project?.dir ?? getSettings().workspaceRoot
+    if (!dir) return { ok: false, message: 'لا يوجد مجلد مشروع لهذه الجلسة' }
+    const rec = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+    const prompt = typeof rec.prompt === 'string' ? rec.prompt : ''
+    const aspectRatio = typeof rec.aspectRatio === 'string' ? rec.aspectRatio : undefined
+    const count = typeof rec.count === 'number' ? rec.count : 1
+    const references = Array.isArray(rec.references) ? (rec.references as string[]) : undefined
+    const r = await generateImage({ prompt, aspectRatio, count, references, cwd: dir })
+    return { ok: r.ok, message: r.message }
   })
   h('montage:assetUrl', async (_e, id: string, rel: unknown) => {
     const s = sessionFor(id)

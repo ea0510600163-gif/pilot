@@ -222,6 +222,9 @@ const META: Record<string, Meta> = {
   montage_normalize: { label: 'تطبيع جهارة الصوت', en: 'Normalize loudness', icon: AudioLines, arg: (i) => `${short(s(i.path), 30)} ← ${short(s(i.out), 30)}` },
   game_assets: { label: 'ملفات مشروع اللعبة', en: 'Game project files', icon: Gamepad2, arg: (i) => s(i.path ?? '.') },
   game_scene: { label: 'مشهد اللعبة', en: 'Game scene', icon: Gamepad2, arg: (i) => s(i.action) },
+  generate_image: { label: 'إنشاء صورة', en: 'Generate image', icon: Camera, running: 'جارٍ إنشاء الصورة', runningEn: 'Generating image', arg: (i) => short(s(i.prompt), 70) },
+  image_quote: { label: 'سعر الصورة', en: 'Image price', icon: Camera, arg: (_i, lang) => (lang === 'en' ? 'per-image credits' : 'كريدت كل صورة') },
+  image_collection: { label: 'مجموعة الصور', en: 'Image collection', icon: Camera, arg: (i) => s(i.action) },
   site_audit: { label: 'تدقيق موقع', en: 'Site audit', icon: Globe, arg: (i) => s(i.path ?? 'index.html') },
   site_tokens: { label: 'رموز الموقع', en: 'Site tokens', icon: Palette, arg: (i) => s(i.action) },
   app_targets: { label: 'فحص منصات التطبيق', en: 'App targets', icon: Smartphone, arg: (i) => s(i.path ?? '.') },
@@ -237,8 +240,8 @@ const META: Record<string, Meta> = {
 export const TOOL_META_KEYS: readonly string[] = Object.keys(META)
 
 const CAT: Record<string, ToolCat> = {
-  read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', load_tools: 'read', verify_file: 'read', montage_probe: 'read', montage_loudness: 'read', site_audit: 'read', app_targets: 'read',
-  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit', montage_frame: 'edit', montage_timeline: 'edit', montage_normalize: 'edit', game_assets: 'edit', game_scene: 'edit', site_tokens: 'edit', app_config: 'edit',
+  read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', load_tools: 'read', verify_file: 'read', montage_probe: 'read', montage_loudness: 'read', site_audit: 'read', app_targets: 'read', image_quote: 'read', image_collection: 'read',
+  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit', montage_frame: 'edit', montage_timeline: 'edit', montage_normalize: 'edit', game_assets: 'edit', game_scene: 'edit', site_tokens: 'edit', app_config: 'edit', generate_image: 'edit',
   grep: 'search', glob: 'search',
   run_command: 'shell', send_process_input: 'shell', stop_process: 'shell',
   web_search: 'web', web_fetch: 'web', web_open: 'web', publish_site: 'web',

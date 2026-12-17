@@ -1,4 +1,4 @@
-import { Clapperboard, Gamepad2, Globe, Smartphone, type LucideIcon } from 'lucide-react'
+import { Clapperboard, Gamepad2, Globe, Smartphone, Camera, type LucideIcon } from 'lucide-react'
 import type { WorkbenchMode } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
 
@@ -12,7 +12,8 @@ const WORKSHOPS: Record<WorkbenchMode, Workshop> = {
   site: { icon: Globe, titleAr: 'موقع', titleEn: 'Website' },
   app: { icon: Smartphone, titleAr: 'تطبيق', titleEn: 'App' },
   game: { icon: Gamepad2, titleAr: 'لعبة', titleEn: 'Game' },
-  montage: { icon: Clapperboard, titleAr: 'مونتاج', titleEn: 'Montage' }
+  montage: { icon: Clapperboard, titleAr: 'مونتاج', titleEn: 'Montage' },
+  image: { icon: Camera, titleAr: 'صور', titleEn: 'Images' }
 }
 
 export default function WorkshopStart({ kind }: { kind: WorkbenchMode }) {

@@ -13,6 +13,7 @@ export const TOOL_GROUPS: Record<string, Group> = {
   desktop: { tools: ['computer', 'progress', 'verify_file'], purpose: 'real mouse/keyboard control of the Windows desktop on screenshots, launching and arranging apps and windows, the floating HUD checklist, on-disk file proof' },
   montage: { tools: ['montage_probe', 'montage_frame', 'montage_timeline', 'montage_loudness', 'montage_normalize'], purpose: 'video montage timeline (.agent/montage.json) rendered live in the Workbench Montage pane, media probing, still frames, loudness measurement and normalization' },
   game: { tools: ['game_assets', 'game_scene'], purpose: '3D game scene (.agent/game.json) rendered in the Workbench Game viewport' },
+  image: { tools: ['generate_image', 'image_quote', 'image_collection'], purpose: 'built-in image generation saved under generated/ with the shared collection at .agent/images.json rendered in the Workbench Image gallery; server-side credit reservation and settlement per image' },
   site: { tools: ['site_audit', 'site_tokens'], purpose: 'website design tokens (.agent/site.json) edited live in the Workbench Website pane and a static audit of a real HTML file' },
   app: { tools: ['app_targets', 'app_config'], purpose: 'per-platform app evidence tiers and the .agent/app.json configuration shown in the Workbench App pane' },
   publish: { tools: ['publish_site'], purpose: "publishing a static site folder to a permanent public URL on the user's GitHub Pages" },
@@ -26,6 +27,7 @@ export const TOOL_GROUPS: Record<string, Group> = {
 
 const SKILL_GROUP: Record<string, string> = {
   'video-montage-pro': 'montage',
+  'image-studio-pro': 'image',
   'game-3d-pro': 'game',
   'interactive-website': 'site',
   'app-builder': 'app',
