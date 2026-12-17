@@ -91,6 +91,8 @@ src/main/
     project.ts memory.ts skills.ts subagent.ts worktree.ts publish.ts planMode.ts workflow.ts
     toolGroups.ts          مجموعات الأدوات المؤجلة وأداة load_tools (الأساسية تُرسل دائماً والمتخصصة عند الحاجة)
     montage.ts game.ts site.ts app.ts  أدوات ورش الإنشاء الأربع (فيديو ولعبة وموقع وتطبيق)
+  game/                    استوديو الألعاب: glb.ts (قراءة وحزم وفحص GLB) وlibrary.ts (مكتبة CC0 من Poly Haven وKayKit مع سجل .agent/assets.json)
+                           وkaykitCatalog.json (يولّده scripts/build-kaykit-catalog.mjs) وkit.ts (نسخ المحرك والقالب) وserver.ts (خادم 127.0.0.1 لتشغيل اللعبة)
   desktop/
     controller.ts          منسّق التحكم بسطح المكتب
     win32Worker.ts         عامل PowerShell/C# مستمر (درع المؤشر: انتظار سكون يد المستخدم وامتصاص حركته أثناء الاستعارة، وOCR عبر Windows.Media.Ocr)
@@ -157,7 +159,8 @@ supabase/migrations/20261217010000_pilot_windows_version.sql  رقم إصدار 
 supabase/                خلفية الحساب والفوترة (26 ملفاً: 9 هجرات و7 دوال Edge و_shared)
 tests/                   register-hooks.mjs وhelpers/ (منها electronHooks.mjs: بديل electron للاختبارات) + حزمة الاختبار الكاملة (مونتاج ولعبة وموقع وتطبيق وفحوص حيّة)
   core/                  الحزمة السريعة: البوابة والأمان والجلسات والمزوّدون والحماية البصرية (بلا نوافذ ولا شبكة)
-scripts/                 verify-agent-fixes.mjs وcheck-billing-parse.mjs وpreview-server.mjs وmake-ico.mjs
+resources/game-kit/      محرك الألعاب بلا بناء (engine/) وقالب المغامرة (template/) وقائمة أصوله (template.json)؛ يُشحن عبر extraResources
+scripts/                 verify-agent-fixes.mjs وcheck-billing-parse.mjs وpreview-server.mjs وmake-ico.mjs وbuild-kaykit-catalog.mjs
 ```
 
 هذه الشجرة وصفية لحظة كتابتها — تحقق منها بـ glob قبل أي تعديل معماري، وحدّثها مع كل ملف جديد.

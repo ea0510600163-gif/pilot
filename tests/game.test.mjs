@@ -32,6 +32,7 @@ registerHooks({
   }
 })
 
+await import('./helpers/electronHooks.mjs')
 const { gameTools } = await import(ROOT + '/src/main/tools/game.ts')
 const { DEFAULT_SKILL_FILES } = await import(ROOT + '/src/main/agent/skills.ts')
 
@@ -127,11 +128,11 @@ test('game_scene: كتابة وقراءة بمخطط المشهد، وتطبيع
   }
 })
 
-test('أدوات اللعبة مسجلتان فقط (assets/scene)، والمهارة بلا خطوط إنتاج', () => {
-  assert.deepEqual(gameTools.map((t) => t.name).sort(), ['game_assets', 'game_scene'])
+test('أدوات اللعبة الست مسجلة، والمهارة تصف المحرك والمكتبة بلا خطوط إنتاج', () => {
+  assert.deepEqual(gameTools.map((t) => t.name).sort(), ['game_assets', 'game_create', 'game_inspect', 'game_library', 'game_play', 'game_scene'])
   const skill = DEFAULT_SKILL_FILES['game-3d-pro']
   assert.ok(skill)
-  for (const needle of ['game_assets', 'game_scene', 'SkeletonUtils', 'public/models'])
+  for (const needle of ['game_create', 'game_library', 'game_inspect', 'game_play', 'game_assets', 'game_scene', 'window.__game', '.agent/assets.json'])
     assert.ok(skill.includes(needle), `skill missing: ${needle}`)
   assert.ok(!skill.includes('game_stage'), 'المهارة يجب ألا تذكر خط الإنتاج الملغي')
   assert.ok(!skill.includes('Engineering pipeline'), 'المهارة يجب ألا تذكر خط الإنتاج الملغي')

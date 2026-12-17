@@ -16,6 +16,7 @@ import { scheduleAccountChatPull } from './accountSync'
 import { ensureMadarProvider, getSettings, syncOpencodeCatalog, refreshProviderCatalogs, warmSecrets } from './store/providers'
 import { allLive } from './agent/session'
 import { processes } from './tools/processes'
+import { stopGameServers } from './game/server'
 import { ensureRoot } from './workspace/projects'
 import { openExternalUrl } from './util/openExternal'
 import { registerMontageAssetProtocol } from './tools/montage'
@@ -293,6 +294,7 @@ app.on('before-quit', (e) => {
   flushAll()
   for (const s of allLive()) s.save()
   processes.killAll()
+  stopGameServers()
   desktopController.shutdown()
   shutdownIntegrations()
   flushOnQuit()

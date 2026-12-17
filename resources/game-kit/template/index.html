@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>كنز الوادي — Valley of Coins</title>
+  <meta name="description" content="Third-person 3D adventure: collect every coin before the skeletons catch you.">
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/",
+      "@dimforge/rapier3d-compat": "./vendor/rapier/rapier.mjs"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="game" tabindex="0" aria-label="game view"></canvas>
+
+  <div class="ui-loading" data-ui="loading">
+    <div class="ui-loading-card">
+      <div class="ui-title">كنز الوادي</div>
+      <div class="ui-bar"><div data-ui="progress"></div></div>
+      <div class="ui-percent" data-ui="percent">0%</div>
+      <div class="ui-error" data-ui="error" hidden></div>
+    </div>
+  </div>
+
+  <div class="ui-hud" data-ui="hud" hidden>
+    <div class="hud-row">
+      <div class="hud-chip"><span class="hud-icon coin"></span><span data-hud="coins">0/0</span></div>
+      <div class="hud-chip"><span data-hud="time">0:00</span></div>
+      <div class="hud-meter" data-meter="health"><span></span></div>
+      <button type="button" class="hud-btn" data-ui="pause" aria-label="pause">II</button>
+    </div>
+    <div class="hud-objective" data-hud="objective"></div>
+  </div>
+
+  <div class="ui-toast" data-ui="toast" hidden></div>
+  <div class="ui-menu" data-ui="menu" hidden></div>
+
+  <div class="ui-touch" data-ui="touch" hidden>
+    <div class="touch-look" data-look></div>
+    <div class="touch-stick" data-stick><div class="touch-knob" data-knob></div></div>
+    <div class="touch-buttons">
+      <button type="button" class="touch-btn" data-action="attack" aria-label="attack">⚔</button>
+      <button type="button" class="touch-btn" data-action="jump" aria-label="jump">⤒</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

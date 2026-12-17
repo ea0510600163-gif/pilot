@@ -2,6 +2,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import { dirname, join, relative, resolve, sep } from 'path'
 import { parseSceneText, type GameScene } from '../../shared/gameScene'
 import { send } from '../bus'
+import { inspectGlb } from '../game/glb'
+import { createGame, isGameFolder } from '../game/kit'
+import { describeReport, fetchAsset, insideRoot, RESOLUTIONS, searchLibrary, type LibraryKind, type LibrarySource, type Resolution } from '../game/library'
+import { serveGame } from '../game/server'
+import { preview } from '../preview/index'
+import { resolvePath } from '../util/index'
 import { Tool, fail, ok, schema } from './types'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'out', 'build'])
@@ -136,7 +142,7 @@ export const gameTools: Tool[] = [
   {
     name: 'game_scene',
     description:
-      'Read or write the shared game scene at .agent/game.json — the same file the Stage Workbench Game viewport renders live. Shape: {title, entry, objects:[{id, model (project-relative .glb path like public/models/x.glb), name, position:[x,y,z], rotation:[x,y,z] radians, scale}]}. Write validates every object (unique ids, in-project model paths, finite transforms) and stores one canonical normalized form: defaults filled once (position/rotation [0,0,0], scale 1).',
+      'Read or write the shared game scene at .agent/game.json — the same file the Stage Workbench Game viewport renders live. Shape: {title, entry, objects:[{id, model (project-relative .glb path like assets/models/x.glb), name, position:[x,y,z], rotation:[x,y,z] radians, scale}]}. Write validates every object (unique ids, in-project model paths, finite transforms) and stores one canonical normalized form: defaults filled once (position/rotation [0,0,0], scale 1).',
     schema: schema(
       {
         action: { type: 'string', enum: ['read', 'write'], description: 'read returns the scene JSON; write saves content' },
@@ -158,6 +164,122 @@ export const gameTools: Tool[] = [
       const r = writeSceneFile(ctx.cwd(), content)
       if (r.ok) send('ui:focus', 'workbench:game')
       return r.ok ? ok(r.message) : fail(r.message)
+    }
+  },
+  {
+    name: 'game_create',
+    phase: 'acting',
+    timeoutMs: 600_000,
+    description:
+      'Create a playable third-person 3D game in a project folder from the bundled game kit: no build step and no npm install (index.html with an importmap, Three.js and Rapier physics copied from the app into vendor/). Copies engine/ (core loop with fixed physics step and window.__game diagnostics, HDRI environment with sun shadows, post-processing with quality presets, GLTF asset loading with size normalization, Rapier character controller, keyboard/gamepad/touch input, follow camera with wall collision, animation state blending by clip name, procedural sound effects, HUD/menus, procedural terrain and instanced scatter, player controller) plus a starter game in src/main.js and downloads its CC0 assets (KayKit knight and skeletons, trees, rocks, coin; Poly Haven sky HDRI) into assets/, recording each in .agent/assets.json. Refuses when the folder already has an index.html. Returns copied file counts, downloaded assets and any asset that failed.',
+    schema: schema({ dir: { type: 'string', description: 'Game folder inside the project, default "." (project root)' } }),
+    async run(i, ctx) {
+      const dir = String(i.dir ?? '.').trim() || '.'
+      try {
+        const r = await createGame({ cwd: ctx.cwd(), dir, signal: ctx.signal })
+        send('fs:changed', Date.now())
+        const lines = [
+          `Game created in ${r.root}: ${r.files} kit files (${(r.bytes / 1048576).toFixed(1)}MB).`,
+          `Assets downloaded (${r.assets.length}): ${r.assets.map((a) => `${a.entry.id} → ${a.gamePath}`).join(', ')}`,
+          r.failed.length ? `Assets that failed (${r.failed.length}) — the game reports them on its loading screen until fetched with game_library action=get: ${r.failed.map((f) => `${f.id}: ${f.error}`).join('; ')}` : 'All template assets downloaded.',
+          'Run it with game_play. Engine modules live in engine/, game rules and config in src/main.js, styles in style.css.'
+        ]
+        return r.failed.length && !r.assets.length ? fail(lines.join('\n')) : ok(lines.join('\n'))
+      } catch (e) {
+        return fail(`game_create failed: ${(e as Error).message}`)
+      }
+    }
+  },
+  {
+    name: 'game_library',
+    phase: 'acting',
+    timeoutMs: 300_000,
+    description:
+      'Free CC0 asset library for games (commercial use, no attribution required). action=search queries KayKit (stylized low-poly: 9 rigged characters with ~76 animation clips each, plus dungeon, city, medieval hex, furniture, restaurant, halloween, space and prototype props) and Poly Haven (photoreal scanned models, HDRI skies/lighting, PBR textures); results are "Powered by Poly Haven" for its entries. action=get downloads one id into the game folder as a single .glb (models), .hdr (HDRI) or a texture folder with _color/_normal/_arm .jpg maps, records source, author and license in .agent/assets.json, and returns the in-game path plus a model report (triangles, size, bounds, animation clip names).',
+    schema: schema(
+      {
+        action: { type: 'string', enum: ['search', 'get'], description: 'search the library or get (download) one asset' },
+        query: { type: 'string', description: 'Search words in English, e.g. "pine tree", "skeleton", "sunset", "cobblestone"' },
+        kind: { type: 'string', enum: ['model', 'character', 'hdri', 'texture'], description: 'Optional filter for search' },
+        source: { type: 'string', enum: ['kaykit', 'polyhaven'], description: 'Optional source filter for search' },
+        limit: { type: 'number', description: 'Max search results, 1-40 (default 12)' },
+        id: { type: 'string', description: 'Asset id from search, e.g. kaykit/adventures/knight or polyhaven/wooden_crate_01 (get)' },
+        resolution: { type: 'string', enum: ['1k', '2k', '4k'], description: 'Texture/HDRI resolution for Poly Haven (default 1k; 2k suits sky backgrounds)' },
+        dir: { type: 'string', description: 'Game folder inside the project, default "."' }
+      },
+      ['action']
+    ),
+    async run(i, ctx) {
+      const action = String(i.action ?? '')
+      try {
+        if (action === 'search') {
+          const query = String(i.query ?? '').trim()
+          const limit = Math.min(40, Math.max(1, Number(i.limit) || 12))
+          const hits = await searchLibrary({ query, kind: i.kind as LibraryKind | undefined, source: i.source as LibrarySource | undefined, limit, signal: ctx.signal })
+          if (!hits.length) return ok(`No library assets match "${query}". Try broader English words (e.g. "tree" instead of "palm tree") or another kind.`)
+          const credit = hits.some((h) => h.source === 'polyhaven') ? '\nPoly Haven results: Powered by Poly Haven (polyhaven.com), CC0.' : ''
+          return ok(hits.map((h) => `${h.id} [${h.kind}] ${h.name} — ${h.detail}${h.tags.length ? ` — tags: ${h.tags.join(', ')}` : ''}`).join('\n') + credit)
+        }
+        if (action !== 'get') return fail('action must be search or get.')
+        const id = String(i.id ?? '').trim()
+        if (!id) return fail('get needs id from a search result.')
+        const resolution = (RESOLUTIONS as readonly string[]).includes(String(i.resolution)) ? (i.resolution as Resolution) : '1k'
+        const r = await fetchAsset({ cwd: ctx.cwd(), gameDir: String(i.dir ?? '.').trim() || '.', id, resolution, signal: ctx.signal })
+        return ok([
+          `Downloaded ${r.entry.name} (${r.entry.kind}, ${r.entry.license}, by ${r.entry.author}).`,
+          `In-game path: ./${r.gamePath}${r.files.length > 1 ? ` — files: ${r.files.join(', ')}` : ''}`,
+          `Project path: ${r.entry.path}`,
+          r.report ? describeReport(r.report) : ''
+        ].filter(Boolean).join('\n'))
+      } catch (e) {
+        return fail(`game_library ${action} failed: ${(e as Error).message}`)
+      }
+    }
+  },
+  {
+    name: 'game_inspect',
+    parallel: true,
+    description:
+      'Inspect a .glb model inside the project without rendering it: file size, triangles, vertices, mesh instances, materials, embedded texture sizes, whether it is skinned, every animation clip name with duration, axis-aligned bounds in model units (size x × y × z) and required glTF extensions.',
+    schema: schema({ path: { type: 'string', description: 'Project-relative or absolute path of a .glb file' } }, ['path']),
+    async run(i, ctx) {
+      const raw = String(i.path ?? '').trim()
+      if (!raw) return fail('path is required.')
+      const abs = resolvePath(ctx.cwd(), raw)
+      if (!existsSync(abs) || !statSync(abs).isFile()) return fail(`File not found: ${abs}`)
+      try {
+        return ok(`${abs}\n${describeReport(inspectGlb(readFileSync(abs)))}`)
+      } catch (e) {
+        return fail(`${abs} could not be read as GLB: ${(e as Error).message}`)
+      }
+    }
+  },
+  {
+    name: 'game_play',
+    phase: 'testing',
+    description:
+      'Serve a game folder over a local HTTP server bound to 127.0.0.1 (correct MIME types for .js/.wasm/.glb/.hdr, dot-folders such as .agent are not served) and open it in the preview pane, so ES modules, importmaps and asset fetches work as they do on a real web host. Returns the URL plus console and network errors seen while loading; the preview browser tools (browser_press, browser_click, visual_check, browser_console, browser_eval) then drive the running game, whose state is exposed on window.__game.',
+    schema: schema({ dir: { type: 'string', description: 'Game folder inside the project containing index.html, default "."' } }),
+    async run(i, ctx) {
+      let root: string
+      try {
+        root = insideRoot(resolve(ctx.cwd()), String(i.dir ?? '.').trim() || '.')
+      } catch (e) {
+        return fail((e as Error).message)
+      }
+      if (!isGameFolder(root)) return fail(`No index.html in ${root}. Create the game with game_create or point dir at the folder holding index.html.`)
+      const url = await serveGame(root)
+      const conflict = preview.claim(ctx.sessionId)
+      if (conflict) return fail(conflict)
+      const r = await preview.load(url, 30000, ctx.signal)
+      const logs = preview.getLogs()
+      const errs = logs.console.filter((c) => c.level === 'error')
+      const report = [
+        `Serving ${root} at ${url}`,
+        errs.length ? `Console errors (${errs.length}):\n${errs.slice(0, 8).map((e) => '  ' + e.text).join('\n')}` : 'No console errors during load.',
+        logs.network.length ? `Network errors:\n  ${logs.network.slice(0, 8).join('\n  ')}` : ''
+      ].filter(Boolean).join('\n')
+      return r.ok ? ok(report) : fail(`Preview failed to load ${url}: ${r.message}\n${report}`)
     }
   }
 ]

@@ -222,7 +222,12 @@ const META: Record<string, Meta> = {
   montage_normalize: { label: 'تطبيع جهارة الصوت', en: 'Normalize loudness', icon: AudioLines, arg: (i) => `${short(s(i.path), 30)} ← ${short(s(i.out), 30)}` },
   game_assets: { label: 'ملفات مشروع اللعبة', en: 'Game project files', icon: Gamepad2, arg: (i) => s(i.path ?? '.') },
   game_scene: { label: 'مشهد اللعبة', en: 'Game scene', icon: Gamepad2, arg: (i) => s(i.action) },
+  game_create: { label: 'إنشاء لعبة', en: 'Create game', icon: Gamepad2, running: 'جارٍ تجهيز اللعبة وأصولها', runningEn: 'Setting up the game and its assets', arg: (i) => s(i.dir ?? '.') },
+  game_library: { label: 'مكتبة أصول الألعاب', en: 'Game asset library', icon: Search, arg: (i) => (i.action === 'get' ? s(i.id) : short(s(i.query), 50)) },
+  game_inspect: { label: 'فحص نموذج ثلاثي', en: 'Inspect 3D model', icon: Search, arg: (i) => short(s(i.path), 60) },
+  game_play: { label: 'تشغيل اللعبة', en: 'Play game', icon: Play, arg: (i) => s(i.dir ?? '.') },
   generate_image: { label: 'إنشاء صورة', en: 'Generate image', icon: Camera, running: 'جارٍ إنشاء الصورة', runningEn: 'Generating image', arg: (i) => short(s(i.prompt), 70) },
+  stock_photos: { label: 'صور حقيقية', en: 'Stock photos', icon: Camera, running: 'جارٍ جلب الصور', runningEn: 'Fetching photos', arg: (i) => short(s(i.query), 70) },
   image_quote: { label: 'سعر الصورة', en: 'Image price', icon: Camera, arg: (_i, lang) => (lang === 'en' ? 'per-image credits' : 'كريدت كل صورة') },
   image_collection: { label: 'مجموعة الصور', en: 'Image collection', icon: Camera, arg: (i) => s(i.action) },
   site_audit: { label: 'تدقيق موقع', en: 'Site audit', icon: Globe, arg: (i) => s(i.path ?? 'index.html') },
@@ -240,8 +245,8 @@ const META: Record<string, Meta> = {
 export const TOOL_META_KEYS: readonly string[] = Object.keys(META)
 
 const CAT: Record<string, ToolCat> = {
-  read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', load_tools: 'read', verify_file: 'read', montage_probe: 'read', montage_loudness: 'read', site_audit: 'read', app_targets: 'read', image_quote: 'read', image_collection: 'read',
-  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit', montage_frame: 'edit', montage_timeline: 'edit', montage_normalize: 'edit', game_assets: 'edit', game_scene: 'edit', site_tokens: 'edit', app_config: 'edit', generate_image: 'edit',
+  read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', load_tools: 'read', verify_file: 'read', montage_probe: 'read', montage_loudness: 'read', site_audit: 'read', app_targets: 'read', image_quote: 'read', image_collection: 'read', game_inspect: 'read',
+  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit', montage_frame: 'edit', montage_timeline: 'edit', montage_normalize: 'edit', game_assets: 'edit', game_scene: 'edit', game_create: 'edit', game_library: 'edit', site_tokens: 'edit', app_config: 'edit', generate_image: 'edit', stock_photos: 'edit',
   grep: 'search', glob: 'search',
   run_command: 'shell', send_process_input: 'shell', stop_process: 'shell',
   web_search: 'web', web_fetch: 'web', web_open: 'web', publish_site: 'web',

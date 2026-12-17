@@ -1,0 +1,30 @@
+{
+  "name": "adventure",
+  "assets": [
+    {
+      "id": "polyhaven/kloofendal_48d_partly_cloudy_puresky",
+      "resolution": "2k"
+    },
+    {
+      "id": "kaykit/adventures/knight"
+    },
+    {
+      "id": "kaykit/skeletons/skeleton_minion"
+    },
+    {
+      "id": "kaykit/dungeon-remastered/coin"
+    },
+    {
+      "id": "kaykit/medieval-hexagon-pack/tree_single_a"
+    },
+    {
+      "id": "kaykit/medieval-hexagon-pack/tree_single_b"
+    },
+    {
+      "id": "kaykit/medieval-hexagon-pack/rock_single_a"
+    },
+    {
+      "id": "kaykit/medieval-hexagon-pack/rock_single_c"
+    }
+  ]
+}

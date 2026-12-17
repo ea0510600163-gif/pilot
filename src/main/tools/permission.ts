@@ -18,9 +18,9 @@ export const RULE_DENIED = 'هذه الأداة ممنوعة في قائمة م�
 
 export const PLAN_EXIT_DENIED = 'ExitPlanMode can only be used while plan mode is active'
 
-const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'make_dir', 'move_path', 'create_project', 'montage_frame', 'montage_timeline', 'montage_normalize', 'game_assets', 'game_scene', 'site_tokens', 'app_config'])
+const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'make_dir', 'move_path', 'create_project', 'montage_frame', 'montage_timeline', 'montage_normalize', 'game_assets', 'game_scene', 'game_create', 'game_library', 'site_tokens', 'app_config', 'generate_image', 'stock_photos'])
 
-const READ_TOOLS = new Set(['read_file', 'list_dir', 'glob', 'grep', 'git_status', 'git_diff', 'todo_read', 'todo_write', 'session_context', 'verify_file', 'system_info', 'web_search', 'web_fetch', 'web_open', 'ask_user', 'preview_open', 'preview_reload', 'preview_close', 'progress', 'montage_probe', 'montage_loudness', 'site_audit', 'app_targets', 'list_projects', 'open_project', 'memory_read', 'list_sessions', 'read_session', 'wait_sessions', 'skill_read', 'skill_list', 'load_tools', 'worktree_list', 'list_processes', 'read_process_output', 'task_output', 'free_port', 'get_workflow_run', 'list_workflow_runs', 'list_saved_workflows'])
+const READ_TOOLS = new Set(['read_file', 'list_dir', 'glob', 'grep', 'git_status', 'git_diff', 'todo_read', 'todo_write', 'session_context', 'verify_file', 'system_info', 'web_search', 'web_fetch', 'web_open', 'ask_user', 'preview_open', 'preview_reload', 'preview_close', 'progress', 'montage_probe', 'montage_loudness', 'site_audit', 'app_targets', 'game_inspect', 'game_play', 'list_projects', 'open_project', 'memory_read', 'list_sessions', 'read_session', 'wait_sessions', 'skill_read', 'skill_list', 'load_tools', 'worktree_list', 'list_processes', 'read_process_output', 'task_output', 'free_port', 'get_workflow_run', 'list_workflow_runs', 'list_saved_workflows', 'image_quote', 'image_collection'])
 
 const AGENT_JSON_TOOLS: Record<string, string> = {
   montage_timeline: 'montage.json',
@@ -119,6 +119,10 @@ const PATH_KEYS: Record<string, string[]> = {
   montage_normalize: ['path', 'out'],
   site_audit: ['path'],
   game_assets: ['path'],
+  game_inspect: ['path'],
+  game_create: ['dir'],
+  game_library: ['dir'],
+  game_play: ['dir'],
   app_targets: ['path'],
   grep: ['path'],
   list_dir: ['path'],
@@ -355,6 +359,7 @@ function capabilityOf(toolName: string, args: unknown, verdict: RiskVerdict, tar
   const computerRead = toolName === 'computer' && (COMPUTER_READ_ACTIONS.has(String(a.action ?? '')) || (String(a.action ?? '') === 'batch' && batchSteps.length > 0 && batchSteps.every((s) => COMPUTER_READ_ACTIONS.has(String((s ?? {}).action ?? '')))))
   if (AGENT_JSON_TOOLS[toolName] && String(a.action ?? '') === 'read' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
   if (toolName === 'game_assets' && String(a.action ?? '') === 'scan' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
+  if (toolName === 'game_library' && String(a.action ?? '') === 'search' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
   if (READ_TOOLS.has(toolName) || BROWSER_READ_TOOLS.has(toolName) || computerRead) return { readOnly: true, destructive: false, needsApproval: verdict.risky, riskLevel: risk, scope: 'none', edit: false, mcp: false }
   const edit = EDIT_TOOLS.has(toolName)
   return { readOnly: false, destructive: verdict.destructive, needsApproval: true, riskLevel: verdict.risky ? risk : 'medium', scope: toolName === 'publish_site' || toolName === 'browser_upload' ? 'network' : 'workspace', edit, mcp: false }

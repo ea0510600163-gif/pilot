@@ -60,6 +60,7 @@
     "zustand": "^5.0.0"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@ffprobe-installer/ffprobe": "^2.1.2",
     "electron-updater": "^6.8.11",

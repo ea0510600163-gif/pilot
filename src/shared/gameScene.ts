@@ -58,7 +58,7 @@ export function validateScene(value: unknown): string[] {
     if (typeof ob.id !== 'string' || !ob.id.trim()) errors.push(`${at}: id يجب أن يكون نصاً غير فارغ`)
     else if (ids.has(ob.id)) errors.push(`${at}: id مكرر (${ob.id})`)
     else ids.add(ob.id)
-    if (!isSafeModelPath(ob.model)) errors.push(`${at}: model يجب أن يكون مساراً نسبياً داخل المشروع بلا ".." (مثل public/models/car.glb)`)
+    if (!isSafeModelPath(ob.model)) errors.push(`${at}: model يجب أن يكون مساراً نسبياً داخل المشروع بلا ".." (مثل assets/models/car.glb)`)
     else if (!String(ob.model).toLowerCase().endsWith('.glb')) errors.push(`${at}: model يجب أن ينتهي بـ .glb (ملفات glTF خارجية الروابط لا تُحمّل عبر موارد التطبيق)`)
     if (ob.name !== undefined && typeof ob.name !== 'string') errors.push(`${at}: name يجب أن يكون نصاً`)
     if (ob.position !== undefined && !vec3(ob.position)) errors.push(`${at}: position يجب أن يكون [x,y,z] أرقاماً`)
