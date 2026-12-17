@@ -29,6 +29,7 @@ export default defineConfig({
   main: {
     resolve: { alias },
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         external: ['better-sqlite3'],
         input: {
@@ -39,7 +40,8 @@ export default defineConfig({
     }
   },
   preload: {
-    resolve: { alias }
+    resolve: { alias },
+    build: { minify: 'esbuild' }
   },
   renderer: {
     resolve: { alias: { ...alias, '@': resolve('src/renderer') } },

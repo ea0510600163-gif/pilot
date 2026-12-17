@@ -1,3 +1,4 @@
+import { tr } from './i18n'
 import { accountState, accountActivity, accountWallet, activateAccountLicense, deleteAccount, openAccountCheckout, signOutAccount, startAccountSignIn } from './account'
 import { deleteAccountChats } from './accountSync'
 import { app, clipboard, dialog, ipcMain, shell } from 'electron'
@@ -413,7 +414,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
         s.running = false
         s.abort = null
         s.save()
-        send('agent:event', { t: 'notice', sessionId: s.id, level: 'error', text: `توقف الوكيل: ${errMsg(e)}. يمكنك الضغط على «إرسال» مجدداً.` })
+        send('agent:event', { t: 'notice', sessionId: s.id, level: 'error', text: tr(`توقف الوكيل: ${errMsg(e)}. يمكنك الإرسال مجدداً.`, `The agent stopped: ${errMsg(e)}. You can send again.`) })
         send('agent:event', { t: 'run_end', sessionId: s.id, reason: 'error' })
       })
   })
@@ -442,7 +443,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
       s.running = false
       s.abort = null
       s.save()
-      send('agent:event', { t: 'notice', sessionId: s.id, level: 'error', text: `توقف الوكيل: ${errMsg(e)}` })
+      send('agent:event', { t: 'notice', sessionId: s.id, level: 'error', text: tr(`توقف الوكيل: ${errMsg(e)}`, `The agent stopped: ${errMsg(e)}`) })
       send('agent:event', { t: 'run_end', sessionId: s.id, reason: 'error' })
     })
   })
@@ -453,7 +454,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
       s.running = false
       s.abort = null
       s.save()
-      send('agent:event', { t: 'notice', sessionId: s.id, level: 'error', text: `فشل استئناف العمل: ${errMsg(e)}. يمكنك الضغط على «إرسال» مجدداً.` })
+      send('agent:event', { t: 'notice', sessionId: s.id, level: 'error', text: tr(`فشل استئناف العمل: ${errMsg(e)}. يمكنك الإرسال مجدداً.`, `Could not resume: ${errMsg(e)}. You can send again.`) })
       send('agent:event', { t: 'run_end', sessionId: s.id, reason: 'error' })
     })
   })
@@ -463,7 +464,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     s.pending.length = 0
     processes.killByOwner(s.id)
     s.abortAll()
-    send('agent:event', { t: 'notice', sessionId: s.id, level: 'info', text: 'أوقفتَ العمل.' })
+    send('agent:event', { t: 'notice', sessionId: s.id, level: 'info', text: tr('أوقفتَ العمل.', 'You stopped the agent.') })
   })
   const answerQuestion = (askId: string, value: string) => {
     const session = allLive().find((s) => s.asks.has(askId))
@@ -495,7 +496,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     for (const s of live) { s.pending.length = 0; s.abortAll() }
     processes.killAll()
     for (const s of live)
-      send('agent:event', { t: 'notice', sessionId: s.id, level: 'warn', text: 'أُوقف كل شيء: الوكيل وكل العمليات.' })
+      send('agent:event', { t: 'notice', sessionId: s.id, level: 'warn', text: tr('أُوقف كل شيء: الوكيل وكل العمليات.', 'Everything stopped: the agent and all processes.') })
   })
 
   h('preview:setBounds', (_e, b: Bounds) => preview.setBounds(b))
@@ -517,7 +518,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     target.pending.length = 0
     processes.killByOwner(target.id)
     target.abortAll()
-    send('agent:event', { t: 'notice', sessionId: target.id, level: 'warn', text: 'أُوقف إيجنت الكمبيوتر.' })
+    send('agent:event', { t: 'notice', sessionId: target.id, level: 'warn', text: tr('أوقفتَ التحكم بالكمبيوتر.', 'You stopped computer control.') })
   })
 
   h('computer:state', () => desktopController.snapshot())

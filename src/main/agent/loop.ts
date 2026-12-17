@@ -1,3 +1,4 @@
+import { tr } from '../i18n'
 import { normalizeTodoStatus } from '@shared/types'
 import { outputBudget } from '@shared/models'
 import type { AgentEvent, AskRequest, BudgetStopReason, ImageAttachment, IntegrationId, ModelInfo, ModelRef, Phase, ProjectInfo, RunEndReason, Settings, TodoItem } from '@shared/types'
@@ -236,15 +237,16 @@ function toolGroupsFor(s: Session): { active: Set<string>; connected: Integratio
 }
 
 function stopNotice(e: unknown, t: ResolvedTarget, msg: string): string {
-  const who = `«${t.model.id}» من ${t.provider.name}`
-  const detail = `\nتفاصيل المزوّد: ${msg}`
-  if (!(e instanceof LlmError)) return `توقف الوكيل: ${msg}. حالتك محفوظة ويمكنك الضغط على «استئناف».`
-  if (e.kind === 'model') return `النموذج ${who} لم يعد متاحاً لدى المزوّد. اختر نموذجاً آخر من قائمة النماذج أعلى المحادثة ثم اضغط «استئناف» — عملك محفوظ.${detail}`
-  if (e.kind === 'auth') return `رفض ${t.provider.name} مفتاح الوصول. حدّث المفتاح من الإعدادات ← المزوّدون، أو اختر نموذجاً من مزوّد آخر، ثم اضغط «استئناف».${detail}`
-  if (e.kind === 'billing') return `${msg.startsWith('HTTP') ? `رصيدك لدى ${t.provider.name} لا يكفي لهذا الطلب. اشحن الرصيد لدى المزوّد أو اختر نموذجاً آخر، ثم اضغط «استئناف».${detail}` : msg}`
-  if (e.status === 429) return `النموذج ${who} مزدحم أو تجاوزت حد الطلبات لديه، وفشلت إعادة المحاولة التلقائية. انتظر دقيقة أو اختر نموذجاً آخر، ثم اضغط «استئناف» — عملك محفوظ.${detail}`
-  if (e.retryable) return `انقطع الاتصال بالنموذج ${who} أكثر من مرة. تحقق من الإنترنت أو اختر نموذجاً آخر، ثم اضغط «استئناف» — عملك محفوظ.${detail}`
-  return `توقف الوكيل: ${msg}. حالتك محفوظة ويمكنك الضغط على «استئناف».`
+  const who = `«${t.model.id}» (${t.provider.name})`
+  const detail = tr(`\nتفاصيل المزوّد: ${msg}`, `\nProvider details: ${msg}`)
+  const generic = tr(`توقف الوكيل: ${msg}. عملك محفوظ ويمكنك الاستئناف.`, `The agent stopped: ${msg}. Your work is saved — you can resume.`)
+  if (!(e instanceof LlmError)) return generic
+  if (e.kind === 'model') return tr(`النموذج ${who} لم يعد متاحاً. اختر نموذجاً آخر ثم استأنف — عملك محفوظ.`, `The model ${who} is no longer available. Pick another model, then resume — your work is saved.`) + detail
+  if (e.kind === 'auth') return tr(`رفض ${t.provider.name} مفتاح الوصول. حدّث المفتاح من الإعدادات ← النماذج أو اختر نموذجاً آخر ثم استأنف.`, `${t.provider.name} rejected the access key. Update it in Settings → Models or pick another model, then resume.`) + detail
+  if (e.kind === 'billing') return msg.startsWith('HTTP') ? tr(`رصيدك لدى ${t.provider.name} لا يكفي لهذا الطلب. اشحنه أو اختر نموذجاً آخر ثم استأنف.`, `Your ${t.provider.name} balance is not enough for this request. Top it up or pick another model, then resume.`) + detail : msg
+  if (e.status === 429) return tr(`النموذج ${who} مزدحم الآن. انتظر دقيقة أو اختر نموذجاً آخر ثم استأنف — عملك محفوظ.`, `The model ${who} is busy right now. Wait a minute or pick another model, then resume — your work is saved.`) + detail
+  if (e.retryable) return tr(`انقطع الاتصال بالنموذج ${who} أكثر من مرة. تحقق من الإنترنت ثم استأنف — عملك محفوظ.`, `The connection to ${who} dropped repeatedly. Check your internet, then resume — your work is saved.`) + detail
+  return generic
 }
 
 function sameTarget(a: ResolvedTarget, b: ResolvedTarget): boolean {
@@ -333,7 +335,7 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
     if (e.kind !== 'context' && retryableFail && a.fallback && (!needsVision || a.fallback.model.vision) && !sameTarget(a.current, a.fallback)) {
       a.current = a.fallback
       a.sessionId = opencodeSessionKey(a.current.provider.id, s.projectId)
-      emit({ t: 'notice', sessionId: s.id, level: 'warn', text: `فشل النموذج الأساسي بشكل متكرر؛ التحويل إلى النموذج الاحتياطي (${a.fallback.model.id}).` })
+      emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr(`فشل النموذج الأساسي بشكل متكرر؛ التحويل إلى النموذج الاحتياطي (${a.fallback.model.id}).`, `The main model kept failing; switched to the fallback model (${a.fallback.model.id}).`) })
       emit({ t: 'text_reset', sessionId: s.id })
       emit({ t: 'thinking_reset', sessionId: s.id })
       system = await buildSystemPrompt({
@@ -412,7 +414,7 @@ function drainPending(s: Session) {
   if (!s.pending.length) return
   const items = s.pending.splice(0)
   const kept = items.length > PENDING_CAP ? items.slice(-PENDING_CAP) : items
-  if (kept.length < items.length) emit({ t: 'notice', sessionId: s.id, level: 'warn', text: `أُسقطت ${items.length - kept.length} رسائل موجّهة قديمة أثناء العمل (تجاوزت حد ${PENDING_CAP}) وبقيت الأحدث.` })
+  if (kept.length < items.length) emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr(`أُسقطت ${items.length - kept.length} رسائل موجّهة قديمة أثناء العمل (تجاوزت حد ${PENDING_CAP}) وبقيت الأحدث.`, `Dropped ${items.length - kept.length} older notes sent during work (over the ${PENDING_CAP} limit); the newest were kept.`) })
   const blocks: Block[] = []
   for (const item of kept) {
     const t = typeof item === 'string' ? item : item.text
@@ -454,11 +456,11 @@ class RunBudgetStop extends Error {
 
 function enforceRunBudget(s: Session, settings: Settings, step: number, runStartedAt: number): void {
   if (step > settings.maxSteps)
-    throw new RunBudgetStop('max_steps', `بلغ الوكيل حد الخطوات لهذه الجولة (${settings.maxSteps}). اضغط «استئناف» للمتابعة.`)
+    throw new RunBudgetStop('max_steps', tr(`بلغ الوكيل حد الخطوات لهذه الجولة (${settings.maxSteps}). استأنف للمتابعة.`, `The agent reached this run's step limit (${settings.maxSteps}). Resume to continue.`))
   if (s.cumulativeSteps > settings.maxTotalStepsAcrossResumes)
-    throw new RunBudgetStop('max_total_steps', `بلغت المهمة حد الخطوات الإجمالي عبر الاستئنافات (${settings.maxTotalStepsAcrossResumes}). ارفع الحد من الإعدادات ثم اضغط «استئناف».`)
+    throw new RunBudgetStop('max_total_steps', tr(`بلغت المهمة حد الخطوات الإجمالي (${settings.maxTotalStepsAcrossResumes}). ارفع الحد من الإعدادات ثم استأنف.`, `The task reached its total step limit (${settings.maxTotalStepsAcrossResumes}). Raise it in Settings, then resume.`))
   if (Date.now() - runStartedAt >= settings.maxRunMs)
-    throw new RunBudgetStop('max_run_ms', `بلغت الجولة حد الزمن (${Math.round(settings.maxRunMs / 60_000)} دقيقة). اضغط «استئناف» للمتابعة.`)
+    throw new RunBudgetStop('max_run_ms', tr(`بلغت الجولة حد الزمن (${Math.round(settings.maxRunMs / 60_000)} دقيقة). استأنف للمتابعة.`, `This run reached its time limit (${Math.round(settings.maxRunMs / 60_000)} min). Resume to continue.`))
 }
 
 interface RunOptions {
@@ -472,31 +474,31 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
     if (opts.userText || opts.images?.length) {
       if (s.pending.length >= PENDING_CAP) {
         s.pending.splice(0, s.pending.length - PENDING_CAP + 1)
-        emit({ t: 'notice', sessionId: s.id, level: 'warn', text: `تجمعت رسائل موجّهة كثيرة أثناء العمل؛ أُبقيت الأحدث (بحد ${PENDING_CAP}).` })
+        emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr(`تجمعت رسائل موجّهة كثيرة أثناء العمل؛ أُبقيت الأحدث (بحد ${PENDING_CAP}).`, `Many notes piled up during work; the newest ${PENDING_CAP} were kept.`) })
       }
       s.pending.push({ text: opts.userText ?? '', images: opts.images })
     }
     return
   }
   if (isRewindLocked(s)) {
-    emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'جارٍ التراجع عن هذه المحادثة (استعادة الملفات) — انتظر انتهاء التراجع ثم أعد الإرسال.' })
+    emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr('جارٍ التراجع عن هذه المحادثة (استعادة الملفات) — انتظر انتهاء التراجع ثم أعد الإرسال.', 'This chat is being rewound (restoring files) — wait for it to finish, then send again.') })
     emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
   }
   if (s.mode === 'agent' && anyOtherAgentRunning(s.id)) {
-    emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'جلسة تحكم أخرى تعمل الآن على سطح المكتب — انتظر انتهاءها قبل بدء هذه.' })
+    emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr('جلسة تحكم أخرى تعمل الآن على سطح المكتب — انتظر انتهاءها قبل بدء هذه.', 'Another computer-control session is running — wait for it to finish first.') })
     emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
   }
   const settings = getSettings()
   const primary = pickModelRef([opts.model, s.model, settings.defaultModel], resolveModel)
   if (!primary) {
-    emit({ t: 'notice', sessionId: s.id, level: 'error', text: 'لم يُحدَّد نموذج. أضف مزوداً واختر نموذجاً من الإعدادات.' })
+    emit({ t: 'notice', sessionId: s.id, level: 'error', text: tr('لم يُحدَّد نموذج. أضف مزوداً واختر نموذجاً من الإعدادات.', 'No model selected. Add a provider and pick a model in Settings.') })
     emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
   }
   if (!primary.provider.apiKey && !primary.provider.keyless && !isLocalBaseUrl(primary.provider.baseUrl) && !isMadarEndpoint(primary.provider.baseUrl)) {
-    emit({ t: 'notice', sessionId: s.id, level: 'error', text: `مفتاح API غير محفوظ للمزود «${primary.provider.name}».` })
+    emit({ t: 'notice', sessionId: s.id, level: 'error', text: tr(`مفتاح API غير محفوظ للمزود «${primary.provider.name}».`, `No API key saved for “${primary.provider.name}”.`) })
     emit({ t: 'run_end', sessionId: s.id, reason: 'error' })
     return
   }
@@ -514,10 +516,10 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
     if (visionTarget && !sameTarget(active.current, visionTarget)) {
       active.current = visionTarget
       active.sessionId = opencodeSessionKey(visionTarget.provider.id, s.projectId)
-      emit({ t: 'notice', sessionId: s.id, level: 'info', text: `النموذج الأساسي لا يرى الصور — تم التحويل تلقائياً إلى ${visionTarget.model.id} لقراءتها.` })
+      emit({ t: 'notice', sessionId: s.id, level: 'info', text: tr(`النموذج الأساسي لا يرى الصور — تم التحويل تلقائياً إلى ${visionTarget.model.id} لقراءتها.`, `The main model can't see images — switched to ${visionTarget.model.id} to read them.`) })
       s.model = { providerId: visionTarget.provider.id, modelId: visionTarget.model.id }
     } else {
-      emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'النموذج المختار لا يرى الصور — أُرفقت لكنه قد يتجاهلها. اختر نموذجاً يدعم الرؤية لقراءتها.' })
+      emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr('النموذج المختار لا يرى الصور — أُرفقت لكنه قد يتجاهلها. اختر نموذجاً يدعم الرؤية لقراءتها.', 'The selected model can’t see images — it may ignore them. Pick a vision model to read them.') })
     }
   }
 
@@ -691,7 +693,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
             compactFailures++
             if (compactFailures >= 3) compactBreakerOpen = true
             trimmed = shrinkOld(s.messages, 4, true) || trimmed
-            emit({ t: 'notice', sessionId: s.id, level: 'warn', text: compactBreakerOpen ? 'تعذّر تلخيص السياق ثلاث مرات؛ توقّف الضغط التلقائي لهذه الجولة ويُستخدم التقليص القوي بدلاً منه.' : 'تعذّر تلخيص السياق؛ قُلّصت الرسائل القديمة بقوة بدلاً من ذلك.' })
+            emit({ t: 'notice', sessionId: s.id, level: 'warn', text: compactBreakerOpen ? tr('تعذّر تلخيص السياق ثلاث مرات؛ توقّف الضغط التلقائي لهذه الجولة ويُستخدم التقليص القوي بدلاً منه.', 'Summarizing the context failed three times; older messages are trimmed instead for this run.') : tr('تعذّر تلخيص السياق؛ قُلّصت الرسائل القديمة بقوة بدلاً من ذلك.', 'Could not summarize the context; older messages were trimmed instead.') })
           } else {
             compactFailAt = -1
             compactFailures = 0
@@ -707,7 +709,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       } catch (e) {
         if (e instanceof LlmError && e.kind === 'context') {
           enforceRunBudget(s, settings, step, runStartedAt)
-          emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'تجاوز السياق حد النموذج؛ جارٍ التلخيص ثم المحاولة مجدداً.' })
+          emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr('تجاوز السياق حد النموذج؛ جارٍ التلخيص ثم المحاولة مجدداً.', 'The context exceeded the model limit; summarizing and retrying.') })
           trimmed = shrinkOld(s.messages, 4, true) || trimmed
           const compacted = compactBreakerOpen ? false : await compactNow(s, active, signal, 6)
           if (!compacted) {
@@ -717,7 +719,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
               if (compactFailures >= 3) compactBreakerOpen = true
             }
             shrinkOld(s.messages, 4, true)
-            emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'فشل تلخيص السياق؛ قُلّص السجل بقوة قبل إعادة المحاولة.' })
+            emit({ t: 'notice', sessionId: s.id, level: 'warn', text: tr('فشل تلخيص السياق؛ قُلّص السجل بقوة قبل إعادة المحاولة.', 'Summarizing failed; the history was trimmed before retrying.') })
           } else {
             compactFailAt = -1
             compactFailures = 0
@@ -759,8 +761,8 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
           sessionId: s.id,
           level: 'warn',
           text:
-            'قُطع رد النموذج عند حد الإخراج قبل اكتماله' +
-            (broken.length ? ` قبل اكتمال استدعاء «${broken[0].name}» — فلم يُنفَّذ.` : '.')
+            tr('قُطع رد النموذج عند حد الإخراج قبل اكتماله', 'The model reply hit its output limit before finishing') +
+            (broken.length ? tr(` قبل اكتمال استدعاء «${broken[0].name}» — فلم يُنفَّذ.`, ` before “${broken[0].name}” was complete — it did not run.`) : '.')
         })
       }
 
@@ -932,7 +934,7 @@ async function compactNow(s: Session, a: Active, signal: AbortSignal, keep = 10)
     }
     db().msgReplace(s.id, persistableAll(compacted))
     s.messages = compacted
-    emit({ t: 'notice', sessionId: s.id, level: 'info', text: 'جرى تلخيص الجزء القديم من المحادثة للحفاظ على السياق.' })
+    emit({ t: 'notice', sessionId: s.id, level: 'info', text: tr('جرى تلخيص الجزء القديم من المحادثة للحفاظ على السياق.', 'Older parts of the chat were summarized to keep the context.') })
     return true
   } catch (e) {
     if (isAbort(e)) throw e

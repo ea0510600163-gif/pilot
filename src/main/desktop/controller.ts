@@ -17,7 +17,8 @@ import { ROBOT_ACTION_POSE } from '@shared/robotPoseMap'
 import { getSession } from '../agent/session'
 import { getWindow, send } from '../bus'
 import { log, redact } from '../logger'
-import { abortError, clip, sleep, uid } from '../util/index'
+import { abortError, clip, errMsg, sleep, uid } from '../util/index'
+import { screenStream } from './screenStream'
 import { externalUrlVerdict } from '../util/externalUrl'
 import { appQueryHint, launchApplication } from './appLaunch'
 import { floatingHud } from './floatingHud'
@@ -402,6 +403,7 @@ class DesktopController {
     }
     void win32Worker.ensure().catch(() => {})
     void uiWorker.ensure().catch(() => {})
+    void screenStream.start(this.logical.w, this.logical.h)
     this.startTicker()
     this.syncScreenMetrics()
     this.broadcast()
@@ -426,6 +428,7 @@ class DesktopController {
     floatingHud.cancelTracking()
     this.state.hand = { ...this.state.hand, usesSystemCursor: false }
     this.stopTicker()
+    screenStream.stop()
     this.releasePauseWaiters()
     void this.releaseHeldButtons()
     this.parkedUserPhys = null
@@ -946,16 +949,28 @@ class DesktopController {
     }
   }
 
-  async screenshot(countStat = true): Promise<DesktopShot> {
-    const cursorPromise = win32Worker.call<any>('cursor').catch(() => null)
-    const preLogical = this.logical
-    const sourcesPromise = desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: preLogical.w, height: preLogical.h }
-    })
-    const sources = await sourcesPromise
+  private async captureBgra(w: number, h: number): Promise<Buffer> {
     try {
-      const cursorInfo = await cursorPromise
+      const frame = await screenStream.grab(w, h)
+      if (frame) return frame.bgra
+      if (this.ownerSessionId && w === this.logical.w && h === this.logical.h) void screenStream.start(w, h)
+    } catch (e) {
+      log.warn('تعطّل بث الشاشة السريع؛ أُعيد تشغيله والالتقاط الحالي بالطريقة العادية', errMsg(e))
+      screenStream.stop()
+      if (this.ownerSessionId) void screenStream.start(w, h)
+    }
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: w, height: h } })
+    const primary = pickPrimarySource(sources, String(screen.getPrimaryDisplay().id))
+    if (!primary) throw new Error('لم تُطابَق الشاشة الأساسية ضمن مصادر الالتقاط — أُوقف الالتقاط حتى لا تُنفَّذ إحداثيات على شاشة خاطئة')
+    let img = primary.thumbnail
+    const sz = img.getSize()
+    if (sz.width !== w || sz.height !== h) img = img.resize({ width: w, height: h, quality: 'best' })
+    return Buffer.from(img.toBitmap())
+  }
+
+  async screenshot(countStat = true): Promise<DesktopShot> {
+    try {
+      const cursorInfo = await win32Worker.call<any>('cursor')
       if (cursorInfo && cursorInfo.screenW && cursorInfo.screenH) {
         this.applyScreenSize(cursorInfo.screenW, cursorInfo.screenH)
         this.syncOriginPhys()
@@ -971,44 +986,22 @@ class DesktopController {
     }
 
     const { w: LW, h: LH } = this.logical
-    const primaryId = (() => {
-      try {
-        return String(screen.getPrimaryDisplay().id)
-      } catch {
-        return ''
-      }
-    })()
-    const primary = pickPrimarySource(sources, primaryId)
-    if (!primary) throw new Error('لم تُطابَق الشاشة الأساسية ضمن مصادر الالتقاط — أُوقف الالتقاط حتى لا تُنفَّذ إحداثيات على شاشة خاطئة')
-
-    let img = primary.thumbnail
-    const sz = img.getSize()
-    if (sz.width !== LW || sz.height !== LH) {
-      img = img.resize({ width: LW, height: LH, quality: 'best' })
-    }
-
+    const rawBmp = await this.captureBgra(LW, LH)
     let base64 = ''
     let unchanged = false
     let blank = false
-    try {
-      const rawBmp = Buffer.from(img.toBitmap())
-      this.frameFp = fingerprintBitmap(rawBmp, LW, LH)
-      if (this.frameFp.length > 0) {
-        let mn = 255
-        let mx = 0
-        for (const v of this.frameFp) {
-          if (v < mn) mn = v
-          if (v > mx) mx = v
-        }
-        blank = mx - mn <= 2 && mx <= 2
+    this.frameFp = fingerprintBitmap(rawBmp, LW, LH)
+    if (this.frameFp.length > 0) {
+      let mn = 255
+      let mx = 0
+      for (const v of this.frameFp) {
+        if (v < mn) mn = v
+        if (v > mx) mx = v
       }
-      drawCursorAndRulerOnBgra(rawBmp, LW, LH, this.state.cursor.x, this.state.cursor.y, this.state.hand.x, this.state.hand.y)
-      const annotated = nativeImage.createFromBitmap(rawBmp, { width: LW, height: LH })
-      base64 = annotated.toJPEG(82).toString('base64')
-    } catch {
-      this.frameFp = null
-      base64 = img.toJPEG(82).toString('base64')
+      blank = mx - mn <= 2 && mx <= 2
     }
+    drawCursorAndRulerOnBgra(rawBmp, LW, LH, this.state.cursor.x, this.state.cursor.y, this.state.hand.x, this.state.hand.y)
+    base64 = nativeImage.createFromBitmap(rawBmp, { width: LW, height: LH }).toJPEG(82).toString('base64')
 
     if (this.frameFp && this.prevFp) {
       const d = compareFingerprints(this.prevFp, this.frameFp)
@@ -1961,17 +1954,7 @@ class DesktopController {
     const plan = planZoom(region, this.logical, scr)
     this.lastZoom = plan
 
-    const primaryId = (() => {
-      try {
-        return String(screen.getPrimaryDisplay().id)
-      } catch {
-        return ''
-      }
-    })()
-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: scr.w, height: scr.h } })
-    const src = pickPrimarySource(sources, primaryId)
-    if (!src) throw new Error('لم تُطابَق الشاشة الأساسية ضمن مصادر الالتقاط — أُوقف التكبير حتى لا تُنفَّذ إحداثيات على شاشة خاطئة')
-    const full = src.thumbnail
+    const full = nativeImage.createFromBitmap(await this.captureBgra(scr.w, scr.h), { width: scr.w, height: scr.h })
     const fs = full.getSize()
     const kx = fs.width / scr.w
     const ky = fs.height / scr.h
@@ -4946,6 +4929,7 @@ class DesktopController {
     if (this.broadcastTimer) clearTimeout(this.broadcastTimer)
     this.broadcastTimer = null
     this.releasePauseWaiters()
+    screenStream.stop()
     floatingHud.destroy()
     void this.releaseHeldButtons().finally(() => {
       win32Worker.destroy()
