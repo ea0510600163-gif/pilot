@@ -302,6 +302,7 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
                 },
                 onToolStart: (id, name) => {
                   emit({ t: 'tool_pending', sessionId: s.id, callId: id, name })
+                  if (name === 'computer') desktopController.engage(s.id)
                 }
               }
             )

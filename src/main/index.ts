@@ -261,6 +261,7 @@ app.whenReady().then(() => {
     floatingHud.setLanguage(settings.language)
     floatingHud.setVoice(settings.robotVoice !== false)
   } catch (e) { log.warn('تعذّر قراءة لغة الواجهة', String(e)) }
+  floatingHud.warm()
   setActivitySink((event) => floatingHud.onAgentEvent(event))
   if (app.isPackaged) app.setAsDefaultProtocolClient('nt-studio')
   else app.setAsDefaultProtocolClient('nt-studio', process.execPath, [app.getAppPath()])
