@@ -1,0 +1,433 @@
+﻿NT Studio / Pilot
+تقرير تسليم للمراجعة
+التاريخ: 2026-12-16
+الحالة: متوقف قبل تسجيل الدخول إلى Meta وقبل أي دفع
+
+1. الهدف التجاري الأصلي
+
+تجهيز Pilot كتطبيق تجاري يستخدم Meta Model API الرسمي مع Muse Ember 1.1، ويبيع استعمال النموذج بنظام كريدت محسوب بدقة. المطلوب كان أن تكون الحماية في الخادم والمحاسبة والحجز والاستئناف، لا عبر حدود مصطنعة تضعف جودة النموذج.
+
+المستويات المطلوبة:
+- Pilot Lite: نفس النموذج بجهد reasoning_effort=medium، ومتاح للمستخدم غير المشترك للمهام البسيطة.
+- Pilot: نفس النموذج بجهد reasoning_effort=high، مناسب لمعظم المهام.
+- Pilot Pro: نفس النموذج بجهد reasoning_effort=xhigh، للمهام المعقدة. max خيار لاحق داخل Pro.
+- Pilot وPilot Pro مرتبطان بالاشتراك حسب سياسة المنتج.
+- الرصيد الترحيبي 100 كريدت مخصص لـ Pilot Lite فقط.
+
+شروط الرصيد:
+- الرصيد يخصم حسب الاستعمال الفعلي.
+- لا يبدأ الطلب التالي بعد نفاد الرصيد.
+- الطلب الجاري يكمل قدر الإمكان حتى نقطة النفاد.
+- تحفظ الجلسة والإنجازات عند النفاد.
+- تصبح الجلسة قابلة للاستئناف بعد الشحن.
+- لا تعاد أداة سبق تنفيذها عند الاستئناف.
+- القرار الأمني يعتمد على الخادم، وليس على رقم معروض في الواجهة.
+- يمنع التحايل على الرصيد الترحيبي بتبديل البريد على نفس الجهاز.
+
+2. ما تم تنفيذه في الكود
+
+أ. مسار نفاد الرصيد
+- أضيفت حقول منظمة إلى LlmError تشمل code وavailable وcharged وunpaid وrequestId عند توفرها.
+- تحولت أخطاء insufficient_credits إلى code=credit_exhausted مع إبقاء kind=billing للتوافق مع الاختبارات القديمة.
+- أضيف نوع AgentEvent خاص بنفاد الرصيد.
+- أضيف نوع ChatItem خاص بعرض نتيجة نفاد الرصيد.
+- الحلقة ترسل حدث النفاد وتحفظ الجولة بدون نداء LLM جديد.
+- الجلسة تحفظ حالة قابلة للاستئناف.
+- الواجهة تعرض بطاقة شحن داخل المحادثة.
+- البطاقة تعرض Starter وPlus وPro.
+- البطاقة تحدث الرصيد من الخادم.
+- زر الاستئناف لا يتفعل إلا بعد التأكد من available > 0.
+- تصميم المسار يمنع إعادة تنفيذ الأدوات التي اكتملت قبل النفاد.
+
+ب. Meta وMuse Ember 1.1
+- حدثت nt-chat لتستخدم Meta Model API الرسمي افتراضياً.
+- endpoint الافتراضي هو https://api.meta.ai/v1.
+- model الافتراضي هو muse-ember-1.1.
+- أضيف تمرير reasoning_effort إلى المزود.
+- كتالوج Madar المحلي أصبح Muse Ember 1.1.
+- نافذة السياق المحلية مضبوطة على 1,000,000 توكن.
+- max output المحلي مضبوط على 64K.
+- أسعار المحاسبة المحلية المستخدمة هي input=$0.07 لكل مليون، output=$0.35 لكل مليون، وcached input=$0.002 لكل مليون.
+- تم تحديث ملفات إعداد Meta النموذجية والمحلية دون عرض قيمة المفتاح.
+- deploy-billing.ps1 لم يعد يفرض SubQ، بل يتحقق من Meta.
+
+ج. حماية الرصيد الترحيبي
+- حماية الخادم موجودة في migration الخاصة بالمدفوعات الموثقة.
+- التحقق يتطلب بريداً مؤكداً.
+- مفتاح الجهاز يحول إلى SHA-256 قبل استخدامه في الحماية.
+- المطالبة محدودة لكل مستخدم ولكل جهاز.
+- توجد ميزانية يومية.
+- الهدف هو منع إنشاء حسابات بريد متعددة من جهاز واحد للحصول على الترحيب عدة مرات.
+
+د. Supabase
+- نشرت Edge Function باسم nt-chat على مشروع nt-studio.
+- project ref هو odtsddwvillhlzrvsvqt.
+- حالة الوظيفة كانت ACTIVE.
+- النسخة المنشورة كانت version 5.
+- verify_jwt=true.
+- اختبار endpoint بدون Authorization أعاد 401 Missing authorization header، وهو سلوك أمني متوقع.
+
+هـ. الاختبارات التي نجحت قبل التوقف
+- npm run typecheck
+- npm test
+- npm run build
+
+البناء نجح مع تحذيرات Vite ديناميكية غير مانعة.
+
+3. الملفات المرتبطة مباشرة بمسار الرصيد وMeta
+
+هذه هي الملفات الأساسية التي يجب أن يبدأ بها المراجع:
+- src/main/providers/types.ts
+- src/main/providers/transport.ts
+- src/main/agent/loop.ts
+- src/shared/types.ts
+- src/renderer/lib/store.ts
+- src/renderer/components/chat/items.tsx
+- src/main/store/providers.ts
+- supabase/functions/nt-chat/index.ts
+- supabase/functions/_shared/util.ts
+- supabase/deploy-billing.ps1
+- supabase/.env.example
+- supabase/.env
+- supabase/migrations/20261207155741_verified_gumroad_payments.sql
+- src/main/account.ts
+- src/main/accountSync.ts
+- tests/accountSync.test.mjs
+- tests/core/account.test.mjs
+- tests/core/billingSite.test.mjs
+- tests/rendererStore.test.mjs
+- meta-api-controls-2026-12.md
+- research-model-pricing-2026-12.md
+- muse-ember-commercial-calculation-2026-12.md
+
+ملاحظة أمنية: لا يحتوي هذا التقرير على أي مفتاح أو token أو secret. يجب ألا يطبع المراجع قيمة UPSTREAM_API_KEY أو أي سر من supabase/.env.
+
+4. حالة Meta والدفع
+
+لم يتم تسجيل الدخول إلى Meta.
+لم يتم شراء أي رصيد.
+لم يتم إدخال مفتاح Meta.
+لم يتم تغيير UPSTREAM_API_KEY على الخادم.
+لا يجوز اعتبار Meta عاملاً فعلياً حتى يضاف مفتاح Meta صالح وينجح طلب حقيقي إلى Muse Ember 1.1.
+
+الخطوة التجارية المتبقية هي فتح لوحة Meta Model API، قراءة أقل مبلغ شحن ظاهر فعلياً، تجهيز checkout، ثم التوقف قبل زر الدفع النهائي. الدفع يحتاج أن ينفذه صاحب الحساب بنفسه.
+
+5. الاختبارات التجارية المتبقية
+
+بعد تسجيل الدخول والشحن وإضافة المفتاح:
+- إنشاء أو استخدام حساب عميل.
+- تجربة Pilot Lite بجهد medium.
+- تجربة Pilot بجهد high عند توفر الاشتراك.
+- تجربة Pilot Pro بجهد xhigh عند توفر الاشتراك.
+- التحقق من خصم الكريدت من الخادم.
+- التحقق من تطابق الرصيد المعروض مع wallet الخادمي.
+- استهلاك الرصيد حتى النفاد.
+- التأكد من إكمال الطلب الجاري قدر الإمكان.
+- التأكد من عدم بدء دورة LLM جديدة بعد النفاد.
+- التأكد من ظهور بطاقة إعادة الشحن.
+- تنفيذ checkout من داخل التطبيق.
+- تحديث الرصيد بعد الشحن.
+- استئناف الجلسة.
+- التأكد من عدم إعادة تشغيل أداة سبق تنفيذها.
+- اختبار رصيد الترحيب بحساب جديد.
+- محاولة حساب ثان من نفس الجهاز للتأكد من رفض الترحيب الثاني.
+- اختبار تسجيل الخروج والدخول والاستئناف.
+- تنفيذ طلب حقيقي ناجح إلى Meta.
+
+بعد ذلك تعاد:
+- npm run typecheck
+- npm test
+- npm run test:all إذا كانت البيئة الخارجية جاهزة
+- npm run build
+
+6. الملفات المعدلة حسب Git في لحظة إعداد هذا التقرير
+
+القائمة التالية نسخة من git status --porcelain=v1. الرموز تعني: M معدل، D محذوف، R معاد تسميته، و?? ملف جديد غير متتبع. وجود الملف في القائمة لا يعني أن كل تغييره ناتج من مسار Meta؛ بعض الملفات تخص تطويراً أوسع في NT Studio وورش الإنشاء والموقع والفوترة.
+ M .github/workflows/ci.yml
+ M AGENTS.md
+ M README.md
+ M billing/agent-demo.js
+ M billing/app.js
+ M billing/assets/icon.png
+ M billing/config.js
+ M billing/download.html
+ M billing/download.js
+ M billing/effects.js
+ M billing/home.js
+ M billing/index.html
+ M billing/plans.html
+ M billing/privacy.html
+ M billing/robots.txt
+ M billing/sign-in.html
+ M billing/sign-in.js
+ M billing/site-language.js
+ M billing/sitemap.xml
+ M billing/styles.css
+ M billing/terms.html
+ M electron-builder.yml
+ D electron.vite.config.1796700244801.mjs
+ M owner-notebook/06-FINAL-READINESS.md
+ M package-lock.json
+ M package.json
+ M scripts/check-billing-parse.mjs
+ M scripts/make-ico.mjs
+ M scripts/preview-server.mjs
+ M scripts/verify-agent-fixes.mjs
+ M src/main/account.ts
+ M src/main/accountSync.ts
+ M src/main/agent/agentMemory.ts
+ M src/main/agent/agentNotes.ts
+ M src/main/agent/agentPrompt.ts
+ M src/main/agent/chatItems.ts
+ M src/main/agent/context.ts
+ M src/main/agent/loop.ts
+ M src/main/agent/loopGuard.ts
+ M src/main/agent/modelRef.ts
+ M src/main/agent/prompt.ts
+ M src/main/agent/session.ts
+ M src/main/agent/skills.ts
+ M src/main/agent/toolExecutor.ts
+ M src/main/bus.ts
+ M src/main/config.ts
+ M src/main/desktop/appLaunch.ts
+ M src/main/desktop/axSnapshot.ts
+ M src/main/desktop/controller.ts
+ M src/main/desktop/cuaKeys.ts
+ M src/main/desktop/floatingHud.ts
+ M src/main/desktop/hudConversation.ts
+ M src/main/desktop/hudRules.ts
+ M src/main/desktop/win32Worker.ts
+ M src/main/desktop/workerScript.ts
+ M src/main/env/deepaiLink.ts
+ M src/main/env/fingerprint.ts
+ M src/main/env/installedApps.ts
+ M src/main/env/kiloToolLink.ts
+ M src/main/env/localAgents.ts
+ M src/main/index.ts
+ M src/main/integrations/auth.ts
+ M src/main/integrations/genericAuth.ts
+ M src/main/integrations/gumroadServer.ts
+ M src/main/integrations/hub.ts
+ M src/main/integrations/mcp.ts
+ M src/main/integrations/toolIndex.ts
+ M src/main/integrations/tools.ts
+ M src/main/ipc.ts
+ M src/main/logger.ts
+ M src/main/ports.ts
+ M src/main/preview/bounds.ts
+ M src/main/preview/index.ts
+ M src/main/preview/logins.ts
+ M src/main/providers/anthropicParse.ts
+ M src/main/providers/cost.ts
+ M src/main/providers/llm.ts
+ M src/main/providers/modelDev.ts
+ M src/main/providers/opencode/headers.ts
+ M src/main/providers/responses.ts
+ M src/main/providers/responsesParse.ts
+ M src/main/providers/retry.ts
+ M src/main/providers/retryPolicy.ts
+ M src/main/providers/transport.ts
+ M src/main/providers/truncation.ts
+ M src/main/providers/types.ts
+ M src/main/providers/xmlTools.ts
+ M src/main/publish/github.ts
+ M src/main/publish/pages.ts
+ M src/main/store/db.ts
+ M src/main/store/globalMemory.ts
+ M src/main/store/providers.ts
+ M src/main/store/secrets.ts
+ M src/main/tools/browser.ts
+ M src/main/tools/computer.ts
+ M src/main/tools/files.ts
+ M src/main/tools/imageMeta.ts
+ M src/main/tools/memory.ts
+ M src/main/tools/permission.ts
+ M src/main/tools/planMode.ts
+ M src/main/tools/processes.ts
+ M src/main/tools/project.ts
+ M src/main/tools/psScript.ts
+ M src/main/tools/publish.ts
+ M src/main/tools/registry.ts
+ M src/main/tools/shell.ts
+ M src/main/tools/skills.ts
+ M src/main/tools/subagent.ts
+ M src/main/tools/system.ts
+ M src/main/tools/types.ts
+ M src/main/tools/upload.ts
+ M src/main/tools/verify.ts
+ M src/main/tools/web.ts
+ M src/main/tools/workflow.ts
+ M src/main/tools/worktree.ts
+ M src/main/util/externalUrl.ts
+ M src/main/util/index.ts
+ M src/main/util/openExternal.ts
+ M src/main/util/sensitive.ts
+ M src/main/util/webUrl.ts
+ M src/main/workspace/projects.ts
+ M src/preload/index.ts
+ M src/renderer/App.tsx
+ M src/renderer/components/AccountChip.tsx
+ M src/renderer/components/AccountGate.tsx
+ M src/renderer/components/Chat.tsx
+ M src/renderer/components/CommandPalette.tsx
+ M src/renderer/components/ConfirmDialog.tsx
+ M src/renderer/components/DiffView.tsx
+ M src/renderer/components/ExecutionFlow.tsx
+ M src/renderer/components/ModelPicker.tsx
+ M src/renderer/components/PermissionPicker.tsx
+ M src/renderer/components/PlanCard.tsx
+ M src/renderer/components/ProviderForm.tsx
+ M src/renderer/components/Stage.tsx
+ M src/renderer/components/ThinkPill.tsx
+ M src/renderer/components/TopBar.tsx
+ M src/renderer/components/WorkspaceRail.tsx
+ M src/renderer/components/chat/Composer.tsx
+ M src/renderer/components/chat/StartComposer.tsx
+ M src/renderer/components/chat/items.tsx
+ M src/renderer/components/computer/AgentConsole.tsx
+ M src/renderer/components/computer/HudOverlay.tsx
+ M src/renderer/components/integrations/IntegrationApproval.tsx
+ M src/renderer/components/integrations/IntegrationRow.tsx
+ M src/renderer/components/integrations/IntegrationsHub.tsx
+ M src/renderer/components/overlays/ProjectsDrawer.tsx
+ M src/renderer/components/overlays/SettingsModal.tsx
+ M src/renderer/components/overlays/settings/PromptsTab.tsx
+ M src/renderer/components/overlays/settings/ProvidersTab.tsx
+ M src/renderer/components/overlays/settings/SkillsTab.tsx
+ M src/renderer/components/overlays/settings/SubscriptionTab.tsx
+ M src/renderer/components/overlays/settings/SystemTab.tsx
+ M src/renderer/components/stage/CodePane.tsx
+ M src/renderer/components/stage/LogPane.tsx
+ M src/renderer/components/stage/PreviewPane.tsx
+ M src/renderer/components/stage/TerminalPane.tsx
+ M src/renderer/index.html
+ M src/renderer/lib/groups.ts
+ M src/renderer/lib/highlight.ts
+ M src/renderer/lib/i18n.tsx
+ M src/renderer/lib/md.tsx
+ M src/renderer/lib/platforms.tsx
+ M src/renderer/lib/popover.ts
+ M src/renderer/lib/redact.ts
+ M src/renderer/lib/skillBlock.ts
+ M src/renderer/lib/skillTone.ts
+ M src/renderer/lib/store.ts
+ M src/renderer/lib/theme.tsx
+ M src/renderer/lib/toolMeta.tsx
+ M src/renderer/lib/useDictation.ts
+ M src/renderer/styles.css
+ M src/shared/accountService.ts
+ M src/shared/catalogs.ts
+ M src/shared/connectors.ts
+ M src/shared/diff.ts
+ M src/shared/endpoint.ts
+ M src/shared/images.ts
+ M src/shared/integrations.ts
+ M src/shared/ipc.ts
+ M src/shared/modelMeta.ts
+ M src/shared/models.ts
+ M src/shared/robotContact.ts
+ M src/shared/trusted.ts
+ M src/shared/types.ts
+ M supabase/.env.example
+ M supabase/README.md
+ M supabase/config.toml
+ M supabase/deploy-billing.ps1
+ M supabase/functions/billing-wallet/index.ts
+ M supabase/functions/license-activate/index.ts
+ M supabase/functions/nt-chat/index.ts
+ M supabase/tests/billing.test.ts
+ M tests/accountSync.test.mjs
+ M tests/agentAccuracy.test.mjs
+D  tests/computerUse.test.mjs
+RM tests/account.test.mjs -> tests/core/account.test.mjs
+RM tests/bounds.test.mjs -> tests/core/bounds.test.mjs
+RM tests/desktopGuard.test.mjs -> tests/core/desktopGuard.test.mjs
+RM tests/endpoint.test.mjs -> tests/core/endpoint.test.mjs
+RM tests/filesGuard.test.mjs -> tests/core/filesGuard.test.mjs
+RM tests/integrations.test.mjs -> tests/core/integrations.test.mjs
+RM tests/loopGuard.test.mjs -> tests/core/loopGuard.test.mjs
+RM tests/permission.test.mjs -> tests/core/permission.test.mjs
+RM tests/sessionOps.test.mjs -> tests/core/sessionOps.test.mjs
+RM tests/shellSafe.test.mjs -> tests/core/shellSafe.test.mjs
+RM tests/toolValidation.test.mjs -> tests/core/toolValidation.test.mjs
+RM tests/transport.test.mjs -> tests/core/transport.test.mjs
+ M tests/cuaParity.test.mjs
+ M tests/images.test.mjs
+ M tests/rendererStore.test.mjs
+ M tests/undoBackup.test.mjs
+ M tests/zcodeParity.test.mjs
+ M tsconfig.web.json
+?? assets/
+?? billing/account.html
+?? billing/account.js
+?? billing/auth-flow.js
+?? billing/llms.txt
+?? body.txt
+?? handoff-montage/
+?? meta-api-controls-2026-12.md
+?? muse-ember-commercial-calculation-2026-12.md
+?? research-model-pricing-2026-12.md
+?? scripts/build-pages.mjs
+?? scripts/build-stock-index.mjs
+?? scripts/download-game-stock.mjs
+?? scripts/download-polypizza-stock.mjs
+?? src/main/agent/persona.ts
+?? src/main/tools/app.ts
+?? src/main/tools/game.ts
+?? src/main/tools/montage.ts
+?? src/main/tools/site.ts
+?? src/main/tools/toolGroups.ts
+?? src/main/transcribe.ts
+?? src/renderer/assets/start-cards/video-montage.jpg
+?? src/renderer/components/chat/AskForm.tsx
+?? src/renderer/components/stage/AppPane.tsx
+?? src/renderer/components/stage/GamePane.tsx
+?? src/renderer/components/stage/MontagePane.tsx
+?? src/renderer/components/stage/SitePane.tsx
+?? src/renderer/components/stage/WorkbenchPane.tsx
+?? src/renderer/components/stage/WorkshopControls.tsx
+?? src/renderer/components/stage/WorkshopStart.tsx
+?? src/renderer/lib/clipboard.ts
+?? src/renderer/lib/montage3d.ts
+?? src/renderer/lib/montageEngine.ts
+?? src/renderer/lib/workshopDraft.ts
+?? src/shared/appTargets.ts
+?? src/shared/ask.ts
+?? src/shared/browsers.ts
+?? src/shared/gameScene.ts
+?? src/shared/montage.ts
+?? src/shared/montageMusic.ts
+?? tests/accountSyncSkew.test.mjs
+?? tests/batch6PermissionSymlink.test.mjs
+?? tests/configs.test.mjs
+?? tests/core/app.test.mjs
+?? tests/core/billingSite.test.mjs
+?? tests/core/browsers.test.mjs
+?? tests/core/site.test.mjs
+?? tests/dictationContract.test.mjs
+?? tests/game.test.mjs
+?? tests/helpers/electronHooks.mjs
+?? tests/hubDiscovery.test.mjs
+?? tests/montage.test.mjs
+?? tests/montageEngineIsolation.test.mjs
+?? tests/montageFrames.test.mjs
+?? tests/scriptsSafety.test.mjs
+?? tests/toolExecutorLazy.test.mjs
+?? tests/trustedLocal.test.mjs
+?? tests/workerScriptGuard.test.mjs
+?? tests/workshopAgent.test.mjs
+?? tests/workshopDraft.test.mjs
+7. ملاحظات للمراجع
+
+- راجع أولاً الملفات المرتبطة مباشرة في القسم 3.
+- راجع permission.ts وtoolExecutor.ts إذا كان التدقيق يشمل بوابة الصلاحيات، لأن مبدأ المشروع يفرض بوابة واحدة لفحص الخطر والموافقة.
+- افحص أن قيمة Meta السرية لا تظهر في السجل أو الواجهة أو ملفات التوثيق.
+- افحص أن فشل الرصيد لا يتحول إلى نجاح صامت.
+- افحص أن tool_result وtool_use لا ينكسر ترتيبهما عند الرفض أو النفاد.
+- افحص أن الاستئناف لا يكرر الأدوات السابقة.
+- افحص أن اختبار endpoint غير الموثق لا يعتبر دليلاً على نجاح upstream؛ النجاح الحقيقي يتطلب مفتاح Meta وطلباً حقيقياً.
+- لا توجد نتيجة اختبار تجاري حقيقي حتى تاريخ هذا التقرير.
+
+8. الخلاصة التنفيذية
+
+الجزء البرمجي الخاص بمحاسبة الكريدت ومسار النفاد والاستئناف وتجهيز Meta تم تنفيذه وفحوصه المحلية ناجحة. النشر الأمني لـ nt-chat موجود. العائق المتبقي خارجي: تسجيل الدخول إلى Meta، شحن أقل مبلغ فعلي، الحصول على مفتاح Meta، وضعه سراً على الخادم، ثم إجراء اختبار حقيقي كامل كعميل.

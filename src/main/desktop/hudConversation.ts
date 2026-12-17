@@ -47,8 +47,9 @@ export class HudConversation {
     this.turn++
   }
 
-  apply(event: AgentEvent, owner?: string | null): boolean {
-    if ((owner && event.sessionId !== owner) || (!owner && this.running && event.sessionId !== this.sessionId)) return false
+  apply(event: AgentEvent, owner: string | null | undefined, isLive: (sessionId: string) => boolean): boolean {
+    if (owner && event.sessionId !== owner) return false
+    if (!owner && this.running && event.sessionId !== this.sessionId && isLive(this.sessionId)) return false
     switch (event.t) {
       case 'text_reset':
       case 'text_delta':

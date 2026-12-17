@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS = (): Settings => ({
   autoArchiveDays: 0,
   externalBrowser: '',
   externalBrowserPrivate: false,
+  robotVoice: true,
   persona: '',
   studioPrompt: '',
   agentPrompt: '',
@@ -85,6 +86,7 @@ export function normalizeSettings(s: Settings): Settings {
     autoArchiveDays: Math.floor(bounded(src.autoArchiveDays, d.autoArchiveDays ?? 0, 0, 3650)),
     externalBrowser: isBrowserId(src.externalBrowser) ? src.externalBrowser : '',
     externalBrowserPrivate: src.externalBrowserPrivate === true,
+    robotVoice: src.robotVoice !== false,
     persona: text(src.persona, '', 100_000),
     studioPrompt: text(src.studioPrompt, '', 100_000),
     agentPrompt: text(src.agentPrompt, '', 100_000)

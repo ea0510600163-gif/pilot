@@ -145,6 +145,8 @@ function clipInput(v: unknown, max = 1200, depth = 0): unknown {
   return v
 }
 
+const SOFT_SHRINK_RATIO = 0.5
+
 async function runOne(s: Session, use: Extract<Block, { type: 'tool_use' }>, ctx: ToolContext): Promise<ToolResult> {
   const tool = getTool(use.name)
   const connector = integrationToolEntry(use.name)
@@ -681,9 +683,12 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
 
       let system = await systemFor()
       let trimmed = dropStaleImages(s.messages)
-      trimmed = shrinkOld(s.messages) || trimmed
-      let tokens = estimateTokens(system, s.messages, toolsChars)
       let win = active.current.model.contextWindow
+      let tokens = estimateTokens(system, s.messages, toolsChars)
+      if (tokens > win * SOFT_SHRINK_RATIO) {
+        trimmed = shrinkOld(s.messages) || trimmed
+        tokens = estimateTokens(system, s.messages, toolsChars)
+      }
       emit({ t: 'usage', sessionId: s.id, contextTokens: tokens, contextWindow: win, step, cost: s.cost })
       const compactAt = win * (compactAtThreshold(win, settings.compactAtPercent) / 100)
       if (tokens > compactAt) {
@@ -876,7 +881,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
             'قسّم المحتوى إلى دفعات أصغر (write_file مع append=true على أجزاء)، أو ارفع «أقصى tokens للرد» من إعدادات «البيئة والحدود»، ثم اضغط «استئناف».'
         )
       const dropped = dropStaleImages(s.messages)
-      const shrunk = shrinkOld(s.messages)
+      const shrunk = estimateTokens(system, s.messages, toolsChars) > win * SOFT_SHRINK_RATIO && shrinkOld(s.messages)
       if (dropped || shrunk || trimmed) db().msgReplace(s.id, persistableAll(s.messages))
       if (s.project) touchProject(s.project.id)
       if (signal.aborted) throw abortError()

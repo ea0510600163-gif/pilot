@@ -160,6 +160,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     const next = setSettings(patch)
     const isPatchObject = patch !== null && typeof patch === 'object'
     if (isPatchObject && 'language' in patch) floatingHud.setLanguage(next.language)
+    if (isPatchObject && 'robotVoice' in patch) floatingHud.setVoice(next.robotVoice !== false)
     if (isPatchObject && 'permissionMode' in patch) {
       for (const s of allLive()) {
         if (s.permissionModeOverride) {
@@ -526,10 +527,6 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
   hHud('hud:quit', () => app.quit())
   hHud('hud:setInteractive', (_e, interactive: boolean) => floatingHud.setInteractive(interactive))
   hHud('hud:hide', () => floatingHud.hideTemporarily())
-  hHud('hud:answer', (_e, askId: string, value: string) => {
-    if (!floatingHud.isCurrentAsk(askId)) throw new Error('تغيّر السؤال المعروض.')
-    answerQuestion(askId, value)
-  })
   hHud('hud:dragStart', (_e, x: number, y: number) => floatingHud.dragStart(x, y))
   hHud('hud:dragMove', (_e, x: number, y: number) => floatingHud.dragMove(x, y))
   hHud('hud:dragEnd', () => floatingHud.dragEnd())

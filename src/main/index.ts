@@ -256,7 +256,11 @@ app.whenReady().then(() => {
   registerMontageAssetProtocol()
   app.on('session-created', (ses) => configureSessionPermissions(ses))
   configureSessionPermissions(session.defaultSession)
-  try { floatingHud.setLanguage(getSettings().language) } catch (e) { log.warn('تعذّر قراءة لغة الواجهة', String(e)) }
+  try {
+    const settings = getSettings()
+    floatingHud.setLanguage(settings.language)
+    floatingHud.setVoice(settings.robotVoice !== false)
+  } catch (e) { log.warn('تعذّر قراءة لغة الواجهة', String(e)) }
   setActivitySink((event) => floatingHud.onAgentEvent(event))
   if (app.isPackaged) app.setAsDefaultProtocolClient('nt-studio')
   else app.setAsDefaultProtocolClient('nt-studio', process.execPath, [app.getAppPath()])

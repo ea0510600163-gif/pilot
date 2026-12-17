@@ -1,4 +1,4 @@
-import { FolderOpen, Gauge, Globe, Info, Languages, Monitor, Moon, Palette, ShieldCheck, Sun } from 'lucide-react'
+import { FolderOpen, Gauge, Globe, Info, Languages, Monitor, Moon, Palette, ShieldCheck, Sun, Volume2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import {
   DEFAULT_COMMAND_TIMEOUT_SEC,
@@ -226,6 +226,26 @@ export default function SystemTab() {
             </button>
           ))}
         </div>
+      </SectionCard>
+
+      <SectionCard
+        icon={Volume2}
+        title={lang === 'ar' ? 'صوت الروبوت' : 'Robot voice'}
+        desc={lang === 'ar' ? 'جمل صوتية قصيرة بلغة الواجهة عند بدء المهمة وانتهائها وعند السؤال أو الخطأ. عند الإيقاف تُستخدم نغمة التنبيه فقط.' : 'Short spoken lines in the interface language when a task starts, finishes, asks or fails. When off, only the notification chime plays.'}
+        action={settings.robotVoice === false ? (
+          <button type="button" className="chip" onClick={() => void setSettings({ robotVoice: true }).catch((e) => notify(errText(e), 'error'))}>
+            {lang === 'ar' ? 'استعادة الافتراضي' : 'Restore default'}
+          </button>
+        ) : undefined}
+      >
+        <label className="flex items-center gap-2 t-sm">
+          <input
+            type="checkbox"
+            checked={settings.robotVoice !== false}
+            onChange={(e) => void setSettings({ robotVoice: e.target.checked }).catch((err) => notify(errText(err), 'error'))}
+          />
+          <span>{lang === 'ar' ? 'تشغيل صوت الروبوت' : 'Enable robot voice'}</span>
+        </label>
       </SectionCard>
 
       <SectionCard

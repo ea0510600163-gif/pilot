@@ -88,6 +88,7 @@ export interface Settings {
   autoArchiveDays?: number
   externalBrowser?: string
   externalBrowserPrivate?: boolean
+  robotVoice?: boolean
   persona?: string
   studioPrompt?: string
   agentPrompt?: string
@@ -553,6 +554,13 @@ export interface HudMotion {
   touchVerified?: boolean
 }
 
+export type RobotVoiceEvent = 'start' | 'done' | 'ask' | 'error' | 'paused' | 'takeover'
+
+export interface RobotVoiceCue {
+  event: RobotVoiceEvent
+  lang: Lang
+}
+
 export interface HudPayload extends HudMotion {
   status: ComputerAgentStatus
   thought: string
@@ -561,6 +569,7 @@ export interface HudPayload extends HudMotion {
   turn: number
   stuck: boolean
   lang: Lang
+  voice: boolean
   expanded: boolean
   tool: string
   action: {

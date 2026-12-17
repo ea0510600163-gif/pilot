@@ -1,0 +1,2 @@
+<a href="https://github.com/login/oauth/authorize?client_id=Ov23lioyJLAuQemGFn1C&amp;redirect_to=https%3A%2F%2Fea0510600163-gif.github.io%2Fother%2F&amp;redirect_uri=https%3A%2F%2Fodtsddwvillhlzrvsvqt.supabase.co%2Fauth%2Fv1%2Fcallback&amp;response_type=code&amp;scope=user%3Aemail&amp;state=ae974e82-96a5-45a8-9f98-7154b484b0cc">Found</a>.
+

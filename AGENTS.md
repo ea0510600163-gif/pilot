@@ -123,7 +123,7 @@ src/renderer/
   lib/groups.ts            تجميع المحادثة في أدوار ومجموعات
   lib/toolMeta.tsx         اسم وأيقونة وتصنيف كل أداة
   lib/i18n.tsx lang.ts theme.tsx  اللغة والسمة
-  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
+  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses وrobotVoice (جمل الروبوت الصوتية من assets/voice بلغة الواجهة بلا تداخل أو تكرار مزعج) وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
   components/
     AccountGate.tsx AccountChip.tsx  بوابة تسجيل الدخول وشريحة الحساب
     Chat.tsx               هيكل المحادثة

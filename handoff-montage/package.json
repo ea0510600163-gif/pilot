@@ -1,0 +1,67 @@
+{
+  "name": "nt-studio",
+  "productName": "Pilot",
+  "version": "1.0.4",
+  "description": "بيئة عمل مكتبية عامة لنموذج ذكاء اصطناعي: ملفات وتنفيذ ومتصفح وتحكم كامل بالكمبيوتر",
+  "main": "./out/main/index.js",
+  "author": "NT",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "node --import ./tests/register-hooks.mjs --test \"tests/*.test.mjs\"",
+    "verify:agent-fixes": "node scripts/verify-agent-fixes.mjs",
+    "check:billing": "node --experimental-vm-modules scripts/check-billing-parse.mjs",
+    "test:opencode": "node --import ./tests/register-hooks.mjs --test tests/opencode.test.mjs",
+    "dist": "electron-vite build && electron-builder --win",
+    "postinstall": "electron-builder install-app-deps || exit 0"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^13.0.3"
+  },
+  "overrides": {
+    "undici": "7.30.1",
+    "node-gyp": {
+      "undici": "6.29.1"
+    },
+    "ajv": {
+      "fast-uri": "3.1.9"
+    }
+  },
+  "devDependencies": {
+    "@fontsource/ibm-plex-sans-arabic": "^5.2.0",
+    "@fontsource/jetbrains-mono": "^5.2.0",
+    "@fontsource/noto-kufi-arabic": "^5.2.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "electron": "44.9.3",
+    "electron-builder": "^26.0.0",
+    "electron-vite": "^5.0.0",
+    "highlight.js": "^11.11.0",
+    "lucide-react": "^0.540.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.0",
+    "vite": "^7.1.0",
+    "zustand": "^5.0.0"
+  },
+  "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
+    "electron-updater": "^6.8.11",
+    "three": "^0.187.0"
+  }
+}

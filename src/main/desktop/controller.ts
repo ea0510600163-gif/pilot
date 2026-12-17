@@ -335,6 +335,7 @@ class DesktopController {
     this.engaged = true
     this.armKillSwitch(true)
     this.broadcast()
+    floatingHud.announce('start')
   }
 
   private armKillSwitch(on: boolean) {
@@ -413,6 +414,7 @@ class DesktopController {
 
   private finishRun(reason: RunEndReason, errorMessage?: string) {
     const clear = reason === 'stopped'
+    const wasEngaged = this.engaged
     this.ownerSessionId = null
     this.engaged = false
     this.armKillSwitch(false)
@@ -444,6 +446,7 @@ class DesktopController {
     if (clear) this.state = clearedComputerState(this.state)
     else this.state = { ...this.state, status: nextStatus, thought: nextThought, errorMessage }
     this.broadcast()
+    if (wasEngaged && (reason === 'done' || reason === 'error')) floatingHud.announce(reason)
   }
 
   private startTicker() {
@@ -816,6 +819,7 @@ class DesktopController {
           this.parkedUserPhys = null
           this.state = { ...this.state, status: 'paused', thought: 'متوقف مؤقتاً — بانتظار استئنافك.' }
           this.broadcast()
+          floatingHud.announce('paused')
         }
         break
 
@@ -832,6 +836,7 @@ class DesktopController {
             thought: '✋ الجهاز بين يديك الآن — تحكّم بالماوس والكيبورد بحرية، ثم اضغط «أعد الإيجنت».'
           }
           this.broadcast()
+          floatingHud.announce('takeover')
           if (wasDown) {
             try {
               await win32Worker.call('mouseButton', { button: 'left', down: false, x: -1, y: -1 }, 8000)

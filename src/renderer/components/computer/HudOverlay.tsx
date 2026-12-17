@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
-import { Bot, ChevronDown, ChevronUp, EyeOff, Hand, Maximize2, Pause, Play, Power, Send, Settings, Square } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { Bot, EyeOff, Hand, Maximize2, Pause, Play, Power, Settings, Square } from 'lucide-react'
 import type { HudMotion, HudPayload } from '@shared/types'
 import { robotContact } from '@shared/robotContact'
 import { statusMeta } from '@/lib/computerUi'
@@ -8,7 +8,6 @@ import { ROBOT_DIRECTIONAL, ROBOT_POSE_IMAGES, robotPose } from '@/lib/robotPose
 import { toolMeta } from '@/lib/toolMeta'
 
 const hud = window.nt.hud
-const LIMIT = 96
 
 function chime(question: boolean) {
   try {
@@ -31,66 +30,6 @@ function chime(question: boolean) {
   } catch {
     return
   }
-}
-
-function Speech({ text, askId, lang }: { text: string; askId: string; lang: HudPayload['lang'] }) {
-  const [revealed, setRevealed] = useState(0)
-  const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [sending, setSending] = useState(false)
-  const [error, setError] = useState('')
-  const [refused, setRefused] = useState(false)
-  const t = (ar: string, en: string) => L(lang, ar, en)
-  const cursor = useRef(0)
-  const previous = useRef('')
-  const target = open ? text.length : Math.min(LIMIT, text.length)
-  useEffect(() => {
-    if (!text.startsWith(previous.current)) cursor.current = 0
-    previous.current = text
-    const advance = () => {
-      cursor.current = Math.min(target, cursor.current + Math.max(3, Math.ceil((target - cursor.current) / 8)))
-      if (cursor.current > 0 && cursor.current < text.length && cursor.current < target) {
-        const code = text.charCodeAt(cursor.current - 1)
-        if (code >= 0xd800 && code <= 0xdbff) cursor.current--
-      }
-      setRevealed(cursor.current)
-    }
-    advance()
-    if (cursor.current >= target) return
-    const timer = window.setInterval(() => {
-      advance()
-      if (cursor.current >= target) window.clearInterval(timer)
-    }, 30)
-    return () => window.clearInterval(timer)
-  }, [text, target])
-
-  const answer = async (event: FormEvent) => {
-    event.preventDefault()
-    if (sending || refused || !draft.trim()) return
-    setSending(true)
-    setError('')
-    try {
-      await hud.answer(askId, draft.trim())
-    } catch {
-      setRefused(true)
-      setError(t('تغيّر السؤال المعروض؛ لم يُرسَل جوابك. انتظر سؤالاً جديداً ثم أعد الكتابة.', 'The displayed question changed; your answer was not sent. Wait for a new question, then type again.'))
-      setSending(false)
-    }
-  }
-  return <>
-    <div className="pet-message">
-      <p dir="auto" data-open={open}>{text.slice(0, revealed)}{!open && revealed === LIMIT && text.length > LIMIT ? '…' : ''}</p>
-      {text.length > LIMIT && <button className="pet-expand" aria-expanded={open}
-        aria-label={open ? t('طي الرد', 'Collapse reply') : t('عرض الرد كاملاً', 'Read full reply')}
-        onClick={() => setOpen(!open)}>{open ? <ChevronUp /> : <ChevronDown />}</button>}
-    </div>
-    {askId && <form className="pet-reply" onSubmit={answer}>
-      <input dir="auto" autoFocus disabled={refused} value={draft} onChange={e => setDraft(e.target.value)}
-        aria-label={t('إجابتك', 'Your answer')} placeholder={t('اكتب إجابتك…', 'Type your answer…')} />
-      <button className="pet-send" disabled={sending || refused || !draft.trim()} aria-label={t('إرسال', 'Send')}><Send /></button>
-    </form>}
-    {error && <p role="alert">{error}</p>}
-  </>
 }
 
 function applyMotion(motion: HudMotion) {
@@ -193,9 +132,9 @@ export default function HudOverlay() {
   const signal = payload?.askId || (payload?.status === 'done' ? 'done-' + payload.turn : '')
   useEffect(() => {
     if (lastSignal.current === null) { lastSignal.current = signal; return }
-    if (signal && lastSignal.current !== signal) chime(!!payload?.askId)
+    if (signal && lastSignal.current !== signal && !payload?.voice) chime(!!payload?.askId)
     lastSignal.current = signal
-  }, [signal, payload?.askId])
+  }, [signal, payload?.askId, payload?.voice])
   useEffect(() => {
     if (!armed) return
     const timer = window.setTimeout(() => setArmed(null), 3000)
@@ -208,7 +147,7 @@ export default function HudOverlay() {
   }, [touch])
 
   if (!payload) return null
-  const { lang, status, action, expanded, askId } = payload
+  const { lang, status, action, expanded } = payload
   const t = (ar: string, en: string) => L(lang, ar, en)
   const meta = payload.tool ? toolMeta(payload.tool, {}, lang) : null
   const desktopTool = ['computer', 'progress'].includes(payload.tool) || !payload.tool
@@ -217,7 +156,6 @@ export default function HudOverlay() {
   })
   const statusLabel = statusMeta(status, lang).label
   const contact = robotContact(pose)
-  const text = payload.message || (meta && !desktopTool ? meta.label : payload.activity || payload.thought || statusLabel)
   const paused = status === 'paused'
   const takeover = status === 'takeover'
   const controls = [
@@ -257,18 +195,6 @@ export default function HudOverlay() {
           void hud.quit()
         }}><Power /></button>
       </nav>}
-      {(askId || payload.message || status !== 'idle') && <aside hidden={expanded} className="pet-glass pet-speech" aria-label={statusLabel}>
-        <div className="pet-tech" aria-hidden="true">
-          <span className="pet-live" data-on={status === 'acting' || status === 'thinking' || status === 'waiting' || undefined} />
-          <span dir="ltr">{status.toUpperCase()}{payload.tool ? ` · ${payload.tool}` : ''}</span>
-          {payload.windowTitle && <span className="pet-tech-win" dir="auto">«{payload.windowTitle.slice(0, 36)}»</span>}
-        </div>
-        <Speech key={askId || payload.turn} text={text} askId={askId} lang={lang} />
-        {action?.usesSystemCursor && <span className="pet-syscursor">{t('يستخدم مؤشر النظام', 'Using system cursor')}</span>}
-        {action && !action.usesSystemCursor && (action.method === 'uia-invoke' || action.method === 'uia-set-value') && (
-          <span className="pet-syscursor">{t('تنفيذ مباشر دون مؤشر النظام', 'Direct — no system cursor')}</span>
-        )}
-      </aside>}
     </div>
     <div className="pet-body">
       <button className="pet-gear" aria-expanded={expanded} title={t('أدوات الروبوت', 'Robot controls')}

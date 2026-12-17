@@ -1,0 +1,188 @@
+[
+  {
+    "name": "montage_probe",
+    "description": "Inspect a media file (video/audio/image) with ffprobe or ffmpeg: duration, resolution, fps, codecs, audio sample rate/channels, and file size. Read-only; use before cutting or composing to know the real source specs. Fails explicitly when the file is corrupt or FFmpeg is unavailable.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Media file path, absolute or relative to the project"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "montage_frame",
+    "description": "Extract one still frame from a video at a given second with ffmpeg, save it inside the project (.agent/frames by default), and return it as an image when the model supports vision. Use to verify scenes, transitions, and text placement frame by frame.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Video file path, absolute or relative to the project"
+        },
+        "at": {
+          "type": "number",
+          "description": "Timestamp in seconds to capture"
+        },
+        "out": {
+          "type": "string",
+          "description": "Optional output image path (default .agent/frames/<name>-<at>s.jpg); extensions .jpg/.jpeg/.png/.webp"
+        }
+      },
+      "required": [
+        "path",
+        "at"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "montage_timeline",
+    "description": "Read or write the shared montage timeline at .agent/montage.json — the same file the Stage Montage pane renders and edits. Shape: {title,theme,width,height,fps,scenes:[{id,kind:text|clip|image|color|draw|character|model3d,text,src,code,duration,fontSize,color,background,fit,trimStart,theme,character:{path:[{at,value}],mood:[{at,value}],slump:[{at,value}],scale,groundY,shirt,pants,hair},model3d:{stock (bundled CC0 stock id) XOR src (project .glb path) XOR figure:\"cartoon\",animation (clip name, case-insensitive substring),skin,shirt,pants,hair,position:[x,y,z],rotation:[x,y,z],scale,spinY,bob,ground,camera:{distance,height,azimuth,orbit}},transitionIn,transitionDuration}],audio:{src,volume,fadeIn,fadeOut,generated:{bpm,root,mode,seed,style}},render:{out,codec}}. Write validates every present field and stores one canonical normalized form (defaults filled once: 1920x1080@30, theme sunrise, duration 3, fontSize 72, fade 0.5). draw scenes carry JS code drawing the frame from local time t (see the video-montage-pro skill); character scenes are declarative animated characters over themed scenery; model3d scenes render a real 3D model (built-in animated cartoon figure, one of the 710 bundled CC0 stock models by id via game_assets action=list, or a project .glb) with a deterministic camera (auto-fit distance, azimuth/orbit turntable, spin and bob) so the same t always yields the same frame; generated audio is synthesized music so no audio file is needed.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ],
+          "description": "read returns the timeline JSON; write saves content"
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Full timeline JSON text (required for write)"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "montage_loudness",
+    "description": "Measure integrated loudness (LUFS), true peak (dBTP), loudness range and volumedetect levels of a media file with ffmpeg loudnorm analysis. Read-only. Reports the measured values against a target (default -14 LUFS for YouTube/Shorts/Reels/TikTok) so loudness claims rest on numbers, not on the normalize pass printout.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Media file path, absolute or relative to the project"
+        },
+        "targetLufs": {
+          "type": "number",
+          "description": "Target integrated loudness in LUFS (default -14)"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "montage_normalize",
+    "description": "Two-pass loudnorm normalization of a media file to a target LUFS (default -14, true-peak ceiling default -1.5 dBTP): measures first, applies the measured values in a second pass (video stream copied untouched when present, audio re-encoded AAC 192k/48kHz with +faststart for MP4/MOV), then re-measures the written output and reports before/after numbers plus whether ffmpeg fell back from linear to dynamic. Writes a new file inside the project (out); never overwrites src.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Source media file path, absolute or relative to the project"
+        },
+        "out": {
+          "type": "string",
+          "description": "Output media path inside the project (required; must differ from path)"
+        },
+        "targetLufs": {
+          "type": "number",
+          "description": "Target integrated loudness in LUFS (default -14)"
+        },
+        "truePeakDb": {
+          "type": "number",
+          "description": "True-peak ceiling in dBTP (default -1.5)"
+        }
+      },
+      "required": [
+        "path",
+        "out"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "game_assets",
+    "description": "Manage 3D content. action=list shows the built-in CC0 stock catalog (id, name, category, animated clips) bundled with the app — no download at runtime; optionally filter by category. action=search finds stock models by natural words (e.g. \"dinosaur walking\", \"wooden chair\", \"red car\") over the per-model description/tags index and returns ranked matches with ids and descriptions — use it to find a suitable model instead of browsing all 710. action=preview renders one stock model by id to a PNG still on a turntable and returns it as an image so vision models can inspect it visually before choosing. action=import copies one stock model by id into public/models/ of the project and returns its project-relative path to load in code. action=scan inventories real project files (models/textures/audio/scripts with sizes, bounded at 4000 files).",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "search",
+            "preview",
+            "import",
+            "scan"
+          ],
+          "description": "list/browse stock, search stock by description words, preview one stock model as an image, import one stock model into the project, or scan project files"
+        },
+        "id": {
+          "type": "string",
+          "description": "Stock model id (required for import and preview)"
+        },
+        "query": {
+          "type": "string",
+          "description": "Search words for action=search (required; e.g. \"dinosaur\", \"animated walk\", \"wooden chair\")"
+        },
+        "category": {
+          "type": "string",
+          "description": "Optional stock category filter for list"
+        },
+        "path": {
+          "type": "string",
+          "description": "Optional subfolder inside the project for scan"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "game_scene",
+    "description": "Read or write the shared game scene at .agent/game.json — the same file the Stage Workbench Game viewport renders live. Shape: {title, entry, objects:[{id, model (project-relative .glb path like public/models/x.glb), name, position:[x,y,z], rotation:[x,y,z] radians, scale}]}. Write validates every object (unique ids, in-project model paths, finite transforms) and stores one canonical normalized form: defaults filled once (position/rotation [0,0,0], scale 1). Import models first with game_assets action=import.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ],
+          "description": "read returns the scene JSON; write saves content"
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Full scene JSON text (required for write)"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

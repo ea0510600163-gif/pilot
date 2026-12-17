@@ -24,8 +24,10 @@ const ALLOWED_FIELDS = [
 ] as const
 
 const REASONING_EFFORTS = new Set(['medium', 'high', 'xhigh'])
-const MAX_MESSAGES = 200
-const MAX_PROMPT_CHARS = 400_000
+const MAX_MESSAGES = 2_000
+const MAX_BODY_CHARS = 24_000_000
+const CONTEXT_WINDOW_TOKENS = 1_000_000
+const IMAGE_TOKENS = 1_600
 const FREE_REQUESTS_PER_MINUTE = 10
 const PAID_REQUESTS_PER_MINUTE = 60
 const FREE_REQUESTS_PER_DAY = 150
@@ -106,7 +108,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   // --- request --------------------------------------------------------------
   const rawBody = await req.text().catch(() => '')
-  if (rawBody.length > 512_000) return json({ error: 'context_too_large' }, 413)
+  if (rawBody.length > MAX_BODY_CHARS) return json({ error: 'context_too_large' }, 413)
   let body: Record<string, unknown> | null = null
   try {
     body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : null
@@ -137,9 +139,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
   payload.stream = body.stream !== false
   if (payload.stream) payload.stream_options = { include_usage: true }
 
-  const promptText = JSON.stringify(payload)
-  if (promptText.length > MAX_PROMPT_CHARS) return json({ error: 'context_too_large' }, 413)
-  const estInput = Math.ceil(estimateTokens(promptText) * 1.25) + PROMPT_OVERHEAD_TOKENS
+  let images = 0
+  const promptText = JSON.stringify(payload, (_key, value) => {
+    if (typeof value === 'string' && value.startsWith('data:image/')) {
+      images++
+      return ''
+    }
+    return value
+  })
+  const estInput = Math.ceil(estimateTokens(promptText) * 1.25) + images * IMAGE_TOKENS + PROMPT_OVERHEAD_TOKENS
+  if (estInput + maxTokens > CONTEXT_WINDOW_TOKENS) return json({ error: 'context_too_large' }, 413)
   if (!lifetime) {
     const affordable = affordableOutputTokens(Number(profile.credits) - Number(profile.reserved), estInput, rates)
     if (affordable >= MIN_AFFORDABLE_OUTPUT_TOKENS) maxTokens = Math.min(maxTokens, affordable)

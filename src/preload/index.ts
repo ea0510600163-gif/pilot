@@ -109,7 +109,6 @@ const api: NtApi = {
     quit: () => inv('hud:quit'),
     setInteractive: (interactive) => inv('hud:setInteractive', interactive),
     hide: () => inv('hud:hide'),
-    answer: (askId, value) => inv('hud:answer', askId, value),
     dragStart: (x, y) => inv('hud:dragStart', x, y),
     dragMove: (x, y) => inv('hud:dragMove', x, y),
     dragEnd: () => inv('hud:dragEnd')

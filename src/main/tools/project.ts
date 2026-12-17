@@ -334,7 +334,7 @@ export const projectTools: Tool[] = [
 
 Use it whenever a decision changes the work and only the user can make it — scope, target, approach, naming, data, permissions. Ask several questions in one call when they belong to the same decision round; ask a second round only after reading the first answers.
 
-Each question is one sentence, concrete, and answerable. Give 2–4 options when the choices are known, with the recommended one first and a one-line description of what each choice means; leave options empty when the answer is genuinely open text. Mark multi:true only when several options can be true at once. The user may also answer with a note alone, so never force a choice that does not fit.
+Each question is one sentence, concrete, and answerable. Every question carries 2–6 options, the recommended one first, each with a one-line description of what choosing it means; for an open-ended question the options are the most likely concrete answers, since the note box always accepts free text. Mark multi:true only when several options can be true at once.
 
 Do not ask what a file, a search or a sensible default already answers. Wait for the reply; the tool returns the user's answers as text.`,
     schema: schema(
@@ -351,6 +351,7 @@ Do not ask what a file, a search or a sensible default already answers. Wait for
               question: { type: 'string', description: 'The question itself, one sentence' },
               options: {
                 type: 'array',
+                minItems: 2,
                 maxItems: 6,
                 items: {
                   type: 'object',
@@ -361,11 +362,11 @@ Do not ask what a file, a search or a sensible default already answers. Wait for
                   required: ['label'],
                   additionalProperties: false
                 },
-                description: 'Selectable answers, recommended first; omit for an open question'
+                description: 'Selectable answers, recommended first'
               },
               multi: { type: 'boolean', description: 'True when more than one option may be selected' }
             },
-            required: ['question'],
+            required: ['question', 'options'],
             additionalProperties: false
           },
           description: 'The questions, in the order the user should answer them'

@@ -43,6 +43,7 @@ export const EVENT_CHANNELS = [
   'computer:state',
   'computer:hud',
   'computer:hudMotion',
+  'computer:voice',
   'ui:focus',
   'fs:changed',
   'term:data',
@@ -208,7 +209,6 @@ export interface NtApi {
     quit(): Promise<void>
     setInteractive(interactive: boolean): Promise<void>
     hide(): Promise<void>
-    answer(askId: string, value: string): Promise<void>
     dragStart(x: number, y: number): Promise<void>
     dragMove(x: number, y: number): Promise<void>
     dragEnd(): Promise<void>

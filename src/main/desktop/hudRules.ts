@@ -66,7 +66,7 @@ export function resolveContact(tip: HudPoint, from: HudPoint, pose: string, work
   const flippedOffset = hudTipOffset(pose, true)
   const normalCenter = { x: tip.x - normal.x, y: tip.y - normal.y }
   const flippedCenter = { x: tip.x - flippedOffset.x, y: tip.y - flippedOffset.y }
-  let flipped = tip.x < from.x
+  let flipped = (tip.x - from.x) * normal.x < 0
   if (work && work.width > 0) {
     const half = Math.min(work.width, PET_WIDTH) / 2
     const lo = work.x + half

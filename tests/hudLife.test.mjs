@@ -32,10 +32,10 @@ test('فتح الترس أو تمديد الرد يحفظ مكان الجسم ع
 })
 
 test('رأس القلم واليد عند نقطة النقر مع انعكاس الاتجاه اليساري', () => {
-  assert.deepEqual(hudTipOffset('pen', false), { x: 41, y: 48 })
-  assert.deepEqual(hudTipOffset('pen', true), { x: -41, y: 48 })
-  assert.deepEqual(hudTipOffset('pointer', false), { x: 42, y: -2 })
-  assert.deepEqual(hudTipOffset('pointer', true), { x: -42, y: -2 })
+  assert.deepEqual(hudTipOffset('pen', false), { x: -13, y: 7 })
+  assert.deepEqual(hudTipOffset('pen', true), { x: 13, y: 7 })
+  assert.deepEqual(hudTipOffset('pointer', false), { x: -42, y: -29 })
+  assert.deepEqual(hudTipOffset('pointer', true), { x: 42, y: -29 })
   assert.deepEqual(hudTipOffset('hero', false), { x: 24, y: 22 })
   assert.equal(hudTrackingPose('left_click_drag', ''), 'pen')
   assert.equal(hudTrackingPose('left_click', 'pen'), 'pen')
@@ -65,16 +65,16 @@ test('تصنيف مؤشر النظام يشمل الفعل الفيزيائي ب
 test('جهة التلامس تُحفظ للمقطع وتتجه للداخل عند الحواف', () => {
   const work = { x: 0, y: 0, width: 1366, height: 738 }
   const rightward = resolveContact({ x: 900, y: 300 }, { x: 400, y: 300 }, 'pointer', work)
-  assert.equal(rightward.flipped, false)
-  assert.deepEqual(rightward.center, { x: 858, y: 302 })
+  assert.equal(rightward.flipped, true)
+  assert.deepEqual(rightward.center, { x: 858, y: 329 })
   const leftward = resolveContact({ x: 500, y: 300 }, { x: 900, y: 300 }, 'pointer', work)
-  assert.equal(leftward.flipped, true)
-  assert.deepEqual(leftward.center, { x: 542, y: 302 })
+  assert.equal(leftward.flipped, false)
+  assert.deepEqual(leftward.center, { x: 542, y: 329 })
   const nearLeft = resolveContact({ x: 20, y: 300 }, { x: 10, y: 320 }, 'pointer', work)
-  assert.equal(nearLeft.flipped, true)
+  assert.equal(nearLeft.flipped, false)
   assert.equal(nearLeft.center.x, 62)
   const nearRight = resolveContact({ x: 1346, y: 300 }, { x: 1360, y: 320 }, 'pointer', work)
-  assert.equal(nearRight.flipped, false)
+  assert.equal(nearRight.flipped, true)
   assert.equal(nearRight.center.x, 1304)
   for (const pose of ['pointer', 'pen']) {
     const tip = { x: 640, y: 360 }
@@ -125,7 +125,7 @@ test('دخول الروبوت يمر بمنتصف الشاشة ويعود إلى
 
 test('يبقى السؤال موجهاً للجلسة المالكة حتى الرد ويحفظ النص الكامل عند الانتهاء', () => {
   const chat = new HudConversation()
-  const add = e => chat.apply({ sessionId: 'a', ...e }, 'a')
+  const add = e => chat.apply({ sessionId: 'a', ...e }, 'a', () => true)
   add({ t: 'text_reset' })
   add({ t: 'text_delta', text: 'أفتح ' })
   add({ t: 'text_delta', text: 'الرسام' })
@@ -169,7 +169,7 @@ test('جهة اليد المنعكسة تصل للعرض وCleanup التلام�
 
 test('clear() يمسح النص والسؤال والحالة عند حذف الشات', () => {
   const chat = new HudConversation()
-  const add = e => chat.apply({ sessionId: 'a', ...e }, 'a')
+  const add = e => chat.apply({ sessionId: 'a', ...e }, 'a', () => true)
   add({ t: 'text_reset' })
   add({ t: 'text_delta', text: 'نص قديم باقٍ' })
   add({ t: 'ask', askId: 'q1', question: 'سؤال؟' })
@@ -183,4 +183,45 @@ test('clear() يمسح النص والسؤال والحالة عند حذف ال
   assert.equal(chat.status, 'idle')
   assert.equal(chat.isRunning, false)
   assert.ok(chat.turn > turn)
+})
+
+test('لا تبقى رسالة جلسة منتهية عالقة إذا ضاع حدث نهايتها', () => {
+  const chat = new HudConversation()
+  chat.apply({ sessionId: 'old', t: 'text_reset' }, null, () => true)
+  chat.apply({ sessionId: 'old', t: 'text_delta', text: 'فتحت المفكرة' }, null, () => true)
+  assert.equal(chat.apply({ sessionId: 'new', t: 'text_reset' }, null, () => true), false)
+  assert.equal(chat.apply({ sessionId: 'new', t: 'text_reset' }, null, () => false), true)
+  chat.apply({ sessionId: 'new', t: 'text_delta', text: 'أفتح Excel' }, null, () => false)
+  assert.equal(chat.sessionId, 'new')
+  assert.equal(chat.message, 'أفتح Excel')
+})
+
+test('نافذة الروبوت لا تعيد توجيه الماوس إلا والمؤشر فوقها ولا أثناء التنفيذ', () => {
+  const hud = readFileSync(new URL('../src/main/desktop/floatingHud.ts', import.meta.url), 'utf8')
+  assert.equal((hud.match(/forward: true/g) || []).length, 1)
+  assert.match(hud, /const forward = ignore && this\.cursorNear && this\.animKind !== 'track' && this\.chat\.status !== 'acting'/)
+  assert.match(hud, /getCursorScreenPoint/)
+})
+
+test('صوت الروبوت يُعلن من العملية الرئيسية لا من نافذة الروبوت المخفية', () => {
+  const controller = readFileSync(new URL('../src/main/desktop/controller.ts', import.meta.url), 'utf8')
+  for (const event of ['start', 'paused', 'takeover']) assert.match(controller, new RegExp(`floatingHud\\.announce\\('${event}'\\)`))
+  assert.match(controller, /this\.engaged = true\r?\n    this\.armKillSwitch\(true\)\r?\n    this\.broadcast\(\)\r?\n    floatingHud\.announce\('start'\)/)
+  assert.match(controller, /if \(wasEngaged && \(reason === 'done' \|\| reason === 'error'\)\) floatingHud\.announce\(reason\)/)
+  const hud = readFileSync(new URL('../src/main/desktop/floatingHud.ts', import.meta.url), 'utf8')
+  assert.match(hud, /if \(this\.voice\) send\('computer:voice'/)
+  const app = readFileSync(new URL('../src/renderer/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /'computer:voice', \(cue\) => speak\(cue\.event, cue\.lang\)/)
+  const ipc = readFileSync(new URL('../src/shared/ipc.ts', import.meta.url), 'utf8')
+  assert.match(ipc, /'computer:voice'/)
+})
+
+test('لا تُقلَّص مخرجات الأدوات القديمة إلا تحت ضغط سياق حقيقي', () => {
+  const loop = readFileSync(new URL('../src/main/agent/loop.ts', import.meta.url), 'utf8')
+  assert.match(loop, /const SOFT_SHRINK_RATIO = 0\.5/)
+  assert.match(loop, /if \(tokens > win \* SOFT_SHRINK_RATIO\) \{\r?\n\s+trimmed = shrinkOld\(s\.messages\) \|\| trimmed/)
+  assert.match(loop, /const shrunk = estimateTokens\(system, s\.messages, toolsChars\) > win \* SOFT_SHRINK_RATIO && shrinkOld\(s\.messages\)/)
+  const proxy = readFileSync(new URL('../supabase/functions/nt-chat/index.ts', import.meta.url), 'utf8')
+  assert.match(proxy, /const CONTEXT_WINDOW_TOKENS = 1_000_000/)
+  assert.doesNotMatch(proxy, /512_000/)
 })

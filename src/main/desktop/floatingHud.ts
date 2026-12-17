@@ -1,7 +1,9 @@
 import { BrowserWindow, screen, systemPreferences } from 'electron'
 import { release } from 'node:os'
 import { join } from 'path'
-import type { AgentEvent, ComputerControlAction, ComputerState, HudMotion, HudPayload, Lang } from '@shared/types'
+import type { AgentEvent, ComputerControlAction, ComputerState, HudMotion, HudPayload, Lang, RobotVoiceEvent } from '@shared/types'
+import { getSession } from '../agent/session'
+import { send } from '../bus'
 import { log } from '../logger'
 import { HudConversation } from './hudConversation'
 import { clamp, entryPoint, hudLayout, hudShouldShow, hudTipOffset, hudTrackingPose, resolveContact, HUD_LINGER_MS, PET_HEIGHT, PET_WIDTH, type HudPoint } from './hudRules'
@@ -9,6 +11,7 @@ import { clamp, entryPoint, hudLayout, hudShouldShow, hudTipOffset, hudTrackingP
 const WINDOWS_CAPTURE_EXCLUSION_BUILD = 19041
 const ENTRY_MS = 1450
 const TICK_MS = 16
+const CURSOR_POLL_MS = 120
 
 class FloatingHudManager {
   private win: BrowserWindow | null = null
@@ -24,6 +27,8 @@ class FloatingHudManager {
   private focusSeq = 0
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
+  private cursorTimer: ReturnType<typeof setInterval> | null = null
+  private cursorNear = false
   private entryAt = 0
   private animKind: 'track' | 'entry' | null = null
   private animFrom: HudPoint = { x: 0, y: 0 }
@@ -38,7 +43,6 @@ class FloatingHudManager {
   private trackGen = 0
   private hover = false
   private expanded = false
-  private readable = false
   private drag: HudPoint | null = null
   private home: HudPoint | null = null
   private position: HudPoint | null = null
@@ -51,6 +55,7 @@ class FloatingHudManager {
   private state: ComputerState | null = null
   private chat = new HudConversation()
   private lang: Lang = 'ar'
+  private voice = true
   private handler?: (action: ComputerControlAction) => void
   private previous = ''
 
@@ -76,19 +81,23 @@ class FloatingHudManager {
   private liveWin(): BrowserWindow | null {
     return this.win && !this.win.isDestroyed() ? this.win : null
   }
-  isCurrentAsk(id: string) { return !!id && this.chat.ask?.[0] === id }
 
   setLanguage(lang: Lang) {
     this.lang = lang
     this.push()
   }
 
+  setVoice(on: boolean) {
+    this.voice = on
+    this.push()
+  }
+
+  announce(event: RobotVoiceEvent) {
+    if (this.voice) send('computer:voice', { event, lang: this.lang })
+  }
+
   clearConversation() {
     this.chat.clear()
-    if (this.readable) {
-      this.readable = false
-      this.liveWin()?.setFocusable(false)
-    }
     this.applyHitTest()
     this.push()
   }
@@ -100,22 +109,16 @@ class FloatingHudManager {
   selectSession(id: string) {
     if (!id || this.state?.ownerSessionId || this.chat.ask || this.chat.isRunning) return
     this.chat.select(id)
-    if (this.readable) {
-      this.readable = false
-      this.liveWin()?.setFocusable(false)
-    }
     this.applyHitTest()
     this.push()
   }
 
   onAgentEvent(event: AgentEvent) {
-    if (!this.chat.apply(event, this.state?.ownerSessionId)) return
-    const readable = !!this.chat.ask
-    if (this.readable !== readable) {
-      this.readable = readable
-      this.liveWin()?.setFocusable(readable)
-      this.applyHitTest()
-    }
+    const status = this.chat.status
+    const asked = this.chat.ask?.[0]
+    if (!this.chat.apply(event, this.state?.ownerSessionId, (id) => getSession(id)?.running === true)) return
+    if (event.t === 'ask' && this.state?.ownerSessionId && this.chat.ask?.[0] !== asked) this.announce('ask')
+    if (status !== this.chat.status && this.cursorNear) this.applyHitTest()
     this.push()
   }
 
@@ -134,7 +137,7 @@ class FloatingHudManager {
     const win = new BrowserWindow({
       ...hudLayout(this.work, this.position, 0).bounds,
       frame: false, transparent: true, resizable: false, minimizable: false, maximizable: false,
-      fullscreenable: false, skipTaskbar: true, focusable: this.readable, show: false, hasShadow: false,
+      fullscreenable: false, skipTaskbar: true, focusable: false, show: false, hasShadow: false,
       backgroundColor: '#00000000',
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true,
@@ -143,7 +146,7 @@ class FloatingHudManager {
     })
     this.win = win
     this.harden(win)
-    win.setIgnoreMouseEvents(true, { forward: true })
+    win.setIgnoreMouseEvents(true)
     const fit = () => {
       this.work = screen.getPrimaryDisplay().workArea
       this.place(this.position ?? this.destination())
@@ -165,6 +168,7 @@ class FloatingHudManager {
       this.panelHeight = 0
       this.expanded = false
       this.hasEntered = false
+      this.watchCursor(false)
       this.previous = ''
       this.stopMotion()
     })
@@ -235,8 +239,6 @@ class FloatingHudManager {
   update(state: ComputerState, controlling: boolean) {
     if (state.ownerSessionId && state.ownerSessionId !== this.chat.sessionId) {
       this.chat.select(state.ownerSessionId)
-      this.readable = false
-      this.liveWin()?.setFocusable(false)
       this.applyHitTest()
     }
     if (controlling && !this.controlling) this.focus = null
@@ -278,7 +280,8 @@ class FloatingHudManager {
       this.drag = null
       this.expanded = false
       this.hover = false
-      win.setIgnoreMouseEvents(true, { forward: true })
+      this.watchCursor(false)
+      win.setIgnoreMouseEvents(true)
       this.previous = ''
       return
     }
@@ -286,6 +289,7 @@ class FloatingHudManager {
       this.beginEntry()
       win.showInactive()
     }
+    this.watchCursor(true)
     this.push()
   }
 
@@ -321,7 +325,7 @@ class FloatingHudManager {
   trackToPhysical(physX: number, physY: number, physW: number, physH: number, durMs: number, pose: string, kind: string, touchId?: string, touchVerified?: boolean) {
     if (!this.work || ![physX, physY, physW, physH].every(Number.isFinite) || physW <= 0 || physH <= 0) return
     this.spotlight(physX, physY, physW, physH)
-    if (this.expanded || this.readable || this.drag) {
+    if (this.expanded || this.drag) {
       if (touchId) this.emitTouch(touchId, touchVerified)
       return
     }
@@ -360,7 +364,7 @@ class FloatingHudManager {
     if (!this.work || points.length < 1 || physW <= 0 || physH <= 0) return
     if (!points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)) || !dursMs.every((d) => Number.isFinite(d))) return
     this.spotlight(points[points.length - 1].x, points[points.length - 1].y, physW, physH)
-    if (this.expanded || this.readable || this.drag) {
+    if (this.expanded || this.drag) {
       if (touchId) this.emitTouch(touchId, touchVerified)
       return
     }
@@ -440,7 +444,7 @@ class FloatingHudManager {
   }
 
   private tick() {
-    if (!this.work || this.drag || this.expanded || this.readable) {
+    if (!this.work || this.drag || this.expanded) {
       this.stopMotion()
       return
     }
@@ -567,7 +571,32 @@ class FloatingHudManager {
 
   private applyHitTest() {
     if (!this.win || this.win.isDestroyed()) return
-    this.win.setIgnoreMouseEvents(!this.drag && !this.expanded && !this.readable && (this.animKind === 'track' || !this.hover), { forward: true })
+    const ignore = !this.drag && !this.expanded && (this.animKind === 'track' || !this.hover)
+    const forward = ignore && this.cursorNear && this.animKind !== 'track' && this.chat.status !== 'acting'
+    this.win.setIgnoreMouseEvents(ignore, forward ? { forward: true } : undefined)
+  }
+
+  private watchCursor(on: boolean) {
+    if (on && !this.cursorTimer) {
+      this.cursorTimer = setInterval(() => this.checkCursor(), CURSOR_POLL_MS)
+      this.checkCursor()
+      return
+    }
+    if (on || !this.cursorTimer) return
+    clearInterval(this.cursorTimer)
+    this.cursorTimer = null
+    this.cursorNear = false
+  }
+
+  private checkCursor() {
+    const frame = this.frame
+    if (!frame) return
+    const p = screen.getCursorScreenPoint()
+    const near = p.x >= frame.x && p.x < frame.x + frame.width && p.y >= frame.y && p.y < frame.y + frame.height
+    if (near === this.cursorNear) return
+    this.cursorNear = near
+    if (!near) this.hover = false
+    this.applyHitTest()
   }
 
   dragStart(x: number, y: number) {
@@ -617,7 +646,7 @@ class FloatingHudManager {
       thought: ownerSessionId || protectedStatus ? thought : '',
       activity: this.chat.activity, tool: this.chat.tool,
       message: ask?.[1] ?? this.chat.message, turn: this.chat.turn, askId: ask?.[0] ?? '',
-      stuck: !!stuck, lang: this.lang, expanded: this.expanded, desktopActive: !!ownerSessionId,
+      stuck: !!stuck, lang: this.lang, voice: this.voice, expanded: this.expanded, desktopActive: !!ownerSessionId,
       windowTitle: this.state.activeWindowTitle ?? '',
       action: showAction
         ? {
@@ -650,6 +679,7 @@ class FloatingHudManager {
     this.hiddenTimer = null
     this.lingerTimer = null
     this.stopMotion()
+    this.watchCursor(false)
     const win = this.win
     const edge = this.edge
     this.win = null
