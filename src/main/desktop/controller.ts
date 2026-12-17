@@ -2142,6 +2142,7 @@ class DesktopController {
         throw new Error('تغيّر التحكم أثناء انتظار الاستئناف (أوقف المستخدم التنفيذ أو استلمه) — لم يُنفَّذ هذا الإجراء بإحداثيات قديمة. خذ screenshot جديدة ثم أعد التخطيط.')
       }
       if (signal?.aborted) throw abortError()
+      if (!nested && this.engaged) floatingHud.announce('working')
       this.actionDepth++
       try {
         return await this.runComputerAction(input, signal, capture)

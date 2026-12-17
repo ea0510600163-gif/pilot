@@ -2,7 +2,7 @@ import type { Lang, RobotVoiceEvent as VoiceEvent } from '@shared/types'
 
 const FILES = import.meta.glob('../assets/voice/*/*.mp3', { eager: true, query: '?url', import: 'default' }) as Record<string, string>
 const URGENT: ReadonlySet<VoiceEvent> = new Set(['ask', 'error'])
-const COOLDOWN_MS: Record<VoiceEvent, number> = { start: 60_000, done: 20_000, ask: 8_000, error: 20_000, paused: 15_000, takeover: 15_000 }
+const COOLDOWN_MS: Record<VoiceEvent, number> = { start: 60_000, working: 14_000, done: 20_000, ask: 8_000, error: 20_000, paused: 15_000, takeover: 15_000 }
 const GAP_MS = 2500
 const VOLUME = 0.7
 

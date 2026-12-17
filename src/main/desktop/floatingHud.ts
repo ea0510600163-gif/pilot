@@ -129,6 +129,11 @@ class FloatingHudManager {
 
   private hasEntered = false
 
+  warm() {
+    this.ensureWindow()
+    this.ensureEdge()
+  }
+
   private ensureWindow() {
     if (this.win && !this.win.isDestroyed()) return
     this.win = null
@@ -150,7 +155,6 @@ class FloatingHudManager {
     const fit = () => {
       this.work = screen.getPrimaryDisplay().workArea
       this.place(this.position ?? this.destination())
-      this.liveEdge()?.setBounds(screen.getPrimaryDisplay().bounds)
     }
     screen.on('display-metrics-changed', fit)
     screen.on('display-removed', fit)
@@ -222,7 +226,16 @@ class FloatingHudManager {
     this.edgeReady = false
     this.harden(win)
     win.setIgnoreMouseEvents(true)
+    const fit = () => {
+      if (!win.isDestroyed()) win.setBounds(screen.getPrimaryDisplay().bounds)
+    }
+    screen.on('display-metrics-changed', fit)
+    screen.on('display-removed', fit)
+    screen.on('display-added', fit)
     win.on('closed', () => {
+      screen.off('display-metrics-changed', fit)
+      screen.off('display-removed', fit)
+      screen.off('display-added', fit)
       if (this.edge !== win) return
       this.edge = null
       this.edgeReady = false
@@ -267,7 +280,9 @@ class FloatingHudManager {
     if (edge && this.edgeReady) {
       const show = this.visible && !this.hiddenTimer
       if (show && !edge.isVisible()) {
+        edge.setBounds(screen.getPrimaryDisplay().bounds)
         edge.showInactive()
+        edge.moveTop()
         this.liveWin()?.moveTop()
       }
       else if (!show && edge.isVisible()) edge.hide()

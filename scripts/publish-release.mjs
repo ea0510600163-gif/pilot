@@ -79,8 +79,13 @@ if (blockmap) await upload(release, `${exeName}.blockmap`, blockmap, 'applicatio
 await upload(release, 'latest.yml', Buffer.from(latestYml(exe)), 'text/yaml')
 
 const download = `https://github.com/${owner}/${repo}/releases/download/v${version}/${exeName}`
-const head = await fetch(download, { method: 'HEAD', redirect: 'follow' })
-if (!head.ok) fail(`رابط التحميل لا يعمل بعد (${head.status}): ${download}`)
+let head = await fetch(download, { method: 'HEAD', redirect: 'follow' })
+for (let attempt = 1; !head.ok && attempt <= 12; attempt++) {
+  console.warn(`… رابط التحميل لم يُتح بعد (${head.status})، انتظار 10 ثوانٍ (${attempt}/12)`)
+  await new Promise((r) => setTimeout(r, 10_000))
+  head = await fetch(download, { method: 'HEAD', redirect: 'follow' })
+}
+if (!head.ok) fail(`رابط التحميل لا يعمل بعد دقيقتين (${head.status}): ${download}`)
 console.log(`✓ رابط التحميل يعمل: ${download}`)
 
 const migration = versionMigration()

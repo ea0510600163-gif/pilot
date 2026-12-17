@@ -554,7 +554,7 @@ export interface HudMotion {
   touchVerified?: boolean
 }
 
-export type RobotVoiceEvent = 'start' | 'done' | 'ask' | 'error' | 'paused' | 'takeover'
+export type RobotVoiceEvent = 'start' | 'working' | 'done' | 'ask' | 'error' | 'paused' | 'takeover'
 
 export interface RobotVoiceCue {
   event: RobotVoiceEvent
