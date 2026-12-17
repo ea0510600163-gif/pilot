@@ -258,8 +258,10 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
   emit({ t: 'thinking_reset', sessionId: s.id })
   const attemptWith = (t: ResolvedTarget, maxAttempts?: number) => {
     const maxTokens = outputBudget(t.model, getSettings().maxOutputTokens)
+    let committed = false
     return withRetry(
       async (attempt) => {
+        committed = false
         const idleMs = idleMsForAttempt(attempt)
         if (attempt > 1) {
           emit({ t: 'text_reset', sessionId: s.id })
@@ -288,11 +290,13 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
               {
                 onText: (d) => {
                   if (!ttfbMs) ttfbMs = Date.now() - tSend
+                  if (d) committed = true
                   emit({ t: 'text_delta', sessionId: s.id, text: d })
                 },
                 onThinking: (d) => {
                   if (!ttfbMs) ttfbMs = Date.now() - tSend
                   if (thinkChars >= LIMITS.thinkingChars || !d) return
+                  committed = true
                   if (!thinkStarted) {
                     thinkStarted = true
                     emit({ t: 'thinking_start', sessionId: s.id, id: thinkId })
@@ -301,6 +305,7 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
                   emit({ t: 'thinking_delta', sessionId: s.id, id: thinkId, text: d })
                 },
                 onToolStart: (id, name) => {
+                  committed = true
                   emit({ t: 'tool_pending', sessionId: s.id, callId: id, name })
                   if (name === 'computer') desktopController.engage(s.id)
                 }
@@ -319,6 +324,7 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
       {
         signal,
         maxAttempts,
+        committed: () => committed,
         onRetry: ({ attempt }) => {
           emit({ t: 'text_reset', sessionId: s.id })
           emit({ t: 'thinking_reset', sessionId: s.id })

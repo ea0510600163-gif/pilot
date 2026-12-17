@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Bot, EyeOff, Hand, Maximize2, Pause, Play, Power, Settings, Square } from 'lucide-react'
-import type { HudMotion, HudPayload } from '@shared/types'
+import type { HudMotion, HudPayload, RobotPoseName } from '@shared/types'
 import { robotContact } from '@shared/robotContact'
 import { statusMeta } from '@/lib/computerUi'
 import { L } from '@/lib/lang'
@@ -52,6 +52,8 @@ export default function HudOverlay() {
   const dragPending = useRef<{ x: number; y: number } | null>(null)
   const motionLive = useRef(false)
   const lastSignal = useRef<string | null>(null)
+  const [shownPose, setShownPose] = useState<RobotPoseName>('hero')
+  const [fadingPose, setFadingPose] = useState<RobotPoseName | null>(null)
   useEffect(() => {
     let live = true
     let received = false
@@ -146,14 +148,28 @@ export default function HudOverlay() {
     return () => window.clearTimeout(timer)
   }, [touch])
 
+  const metaNow = payload?.tool ? toolMeta(payload.tool, {}, payload.lang) : null
+  const pose: RobotPoseName = !payload
+    ? 'hero'
+    : payload.enter
+      ? 'hero'
+      : robotPose({
+          status: payload.status,
+          actionKind: ['computer', 'progress'].includes(payload.tool ?? '') || !payload.tool ? payload.action?.kind : payload.tool,
+          actionPose: ['computer', 'progress'].includes(payload.tool ?? '') || !payload.tool ? payload.action?.pose : undefined,
+          toolCat: metaNow?.cat
+        })
+  useEffect(() => {
+    if (pose === shownPose) return
+    setFadingPose(shownPose)
+    setShownPose(pose)
+    const timer = window.setTimeout(() => setFadingPose(null), 200)
+    return () => window.clearTimeout(timer)
+  }, [pose, shownPose])
+
   if (!payload) return null
   const { lang, status, action, expanded } = payload
   const t = (ar: string, en: string) => L(lang, ar, en)
-  const meta = payload.tool ? toolMeta(payload.tool, {}, lang) : null
-  const desktopTool = ['computer', 'progress'].includes(payload.tool) || !payload.tool
-  const pose = payload.enter ? 'hero' : robotPose({
-    status, actionKind: desktopTool ? action?.kind : payload.tool, actionPose: desktopTool ? action?.pose : undefined, toolCat: meta?.cat
-  })
   const statusLabel = statusMeta(status, lang).label
   const contact = robotContact(pose)
   const paused = status === 'paused'
@@ -232,7 +248,8 @@ export default function HudOverlay() {
         {pose === 'camera' && <span key={`flash|${action?.kind}|${action?.pose}`} className="pet-flash" />}
         <span className="pet-underglow" />
         <span className="pet-sprite-wrap"><span className="pet-tilt">
-          <img key={pose} className="pet-sprite" data-directional={ROBOT_DIRECTIONAL.has(pose)} draggable={false} alt="" src={ROBOT_POSE_IMAGES[pose]} />
+          {fadingPose && <img className="pet-sprite pet-sprite-old" data-directional={ROBOT_DIRECTIONAL.has(fadingPose)} draggable={false} alt="" src={ROBOT_POSE_IMAGES[fadingPose]} />}
+          <img className="pet-sprite" data-directional={ROBOT_DIRECTIONAL.has(shownPose)} draggable={false} alt="" src={ROBOT_POSE_IMAGES[shownPose]} />
         </span></span>
       </button>
     </div>

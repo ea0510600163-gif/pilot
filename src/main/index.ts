@@ -20,6 +20,7 @@ import { stopGameServers } from './game/server'
 import { ensureRoot } from './workspace/projects'
 import { openExternalUrl } from './util/openExternal'
 import { registerMontageAssetProtocol } from './tools/montage'
+import { startCronScheduler } from './tools/cron'
 
 const testUserData = process.env.NT_STUDIO_TEST_USER_DATA?.trim()
 if (testUserData) app.setPath('userData', resolve(testUserData))
@@ -151,6 +152,7 @@ function initializeRuntime() {
   try { syncOpencodeCatalog() } catch (e) { log.warn('تعذّر تحديث كتالوج OpenCode Go', String(e)) }
   try { warmSecrets() } catch (e) { log.warn('تعذّر تهيئة المفاتيح', String(e)) }
   try { initIntegrations() } catch (e) { log.warn('تعذّر استعادة التكاملات', String(e)) }
+  try { startCronScheduler() } catch (e) { log.warn('تعذّر تشغيل مجدول المهام', String(e)) }
   void refreshProviderCatalogs()
     .then((changed) => { if (changed) send('providers:changed', null) })
     .catch((e) => log.warn('تعذّر تحديث كتالوجات المزوّدين', String(e)))
@@ -181,7 +183,8 @@ function createWindow() {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      backgroundThrottling: false
     }
   })
   setWindow(win)

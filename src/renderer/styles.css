@@ -2104,12 +2104,20 @@ html:has(.hud-body), .hud-body {
 .pet-toggle:active { cursor: grabbing; }
 .pet-toggle > span { pointer-events: none; }
 .pet-sprite-wrap, .pet-tilt { display: grid; place-items: center; }
-.pet-tilt { transform: rotate(var(--pet-lean, 0deg)); transition: transform var(--dur-1) var(--ease-out); }
+.pet-sprite-wrap { position: relative; }
+@property --pet-lean {
+  syntax: '<angle>';
+  inherits: true;
+  initial-value: 0deg;
+}
+.pet-tilt { transform: rotate(var(--pet-lean, 0deg)); transition: transform var(--dur-1) var(--ease-out), --pet-lean 120ms linear; }
 .pet-sprite {
+  grid-area: 1 / 1;
   height: 106px;
   width: 110px;
   object-fit: contain;
   transform: translateX(calc(var(--pet-look-x, 0) * 1px));
+  transition: transform .12s linear, scale .18s ease;
   filter: drop-shadow(0 0 1px color-mix(in srgb, var(--pet-trim) 52%, transparent));
 }
 .pet-sprite[data-directional='true'] { scale: var(--pet-face, 1) 1; }
@@ -2119,6 +2127,11 @@ html:has(.hud-body), .hud-body {
 @keyframes pet-equip {
   from { opacity: .78; translate: 0 var(--sp-1); }
   to { opacity: 1; translate: 0 0; }
+}
+.desktop-pet .pet-sprite-wrap .pet-tilt .pet-sprite-old { animation: pet-fade-out .18s ease-out both; }
+@keyframes pet-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 .pet-underglow {
   position: absolute;

@@ -20,6 +20,7 @@ export const TOOL_GROUPS: Record<string, Group> = {
   agents: { tools: ['spawn_agent', 'send_message', 'task_output', 'task_stop'], purpose: 'sub-agents with their own context windows, in the foreground or background' },
   sessions: { tools: ['list_sessions', 'read_session', 'send_to_session', 'wait_sessions'], purpose: 'reading and messaging other chat sessions' },
   workflows: { tools: ['create_workflow', 'amend_workflow', 'fill_workflow_hole', 'get_workflow_run', 'list_workflow_runs', 'resume_workflow_run', 'stop_workflow', 'resolve_workflow_question', 'save_workflow', 'list_saved_workflows', 'eval_workflow_snippet'], purpose: 'dynamic workflow scripts running in the background' },
+  cron: { tools: ['cron_create', 'cron_list', 'cron_run_now', 'cron_delete'], purpose: 'scheduled tasks: cron_create stores a prompt that runs in a fresh studio session on a schedule (every N minutes, daily at HH:MM, or once at an ISO time) while the app is open; cron_list shows jobs and next runs; cron_run_now runs one immediately; cron_delete removes it' },
   worktrees: { tools: ['worktree_create', 'worktree_list', 'worktree_remove'], purpose: 'isolated Git worktrees of the bound project' },
   plan: { tools: ['enter_plan_mode', 'exit_plan_mode'], purpose: 'read-only plan mode and plan approval' },
   skills: { tools: ['skill_list', 'skill_save', 'skill_delete'], purpose: 'listing, creating, editing and deleting skill files (skill_read is always present)' }

@@ -480,14 +480,14 @@ export const useStore = create<State>((set, get) => ({
       try {
         l = await window.nt.sessions.load(slotId)
       } catch {
-        get().notify(en() ? 'Could not load the previous chat — opening the latest instead' : 'تعذّر تحميل المحادثة السابقة — ستُفتح الأحدث بدلاً منها', 'error')
+        get().notify(en() ? 'Could not load the previous chat — opening a new chat instead' : 'تعذّر تحميل المحادثة السابقة — ستُفتح محادثة جديدة بدلاً منها', 'error')
         l = null
       }
     }
     if (tok !== navSeq) return
     if (!l) {
       try {
-        l = await window.nt.sessions.openLatest(m)
+        l = await window.nt.sessions.create(m)
       } catch (e) {
         get().notify(en() ? `Failed to switch mode: ${e instanceof Error ? e.message : String(e)}` : `تعذّر تبديل الوضع: ${e instanceof Error ? e.message : String(e)}`, 'error')
         return

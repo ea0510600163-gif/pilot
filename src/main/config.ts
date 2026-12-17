@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS = (): Settings => ({
   externalBrowser: '',
   externalBrowserPrivate: false,
   robotVoice: true,
+  cronEnabled: true,
   persona: '',
   studioPrompt: '',
   agentPrompt: '',
@@ -87,6 +88,7 @@ export function normalizeSettings(s: Settings): Settings {
     externalBrowser: isBrowserId(src.externalBrowser) ? src.externalBrowser : '',
     externalBrowserPrivate: src.externalBrowserPrivate === true,
     robotVoice: src.robotVoice !== false,
+    cronEnabled: src.cronEnabled !== false,
     persona: text(src.persona, '', 100_000),
     studioPrompt: text(src.studioPrompt, '', 100_000),
     agentPrompt: text(src.agentPrompt, '', 100_000)

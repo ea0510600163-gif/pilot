@@ -88,3 +88,64 @@ test('applyLoaded يعيد ضبط الحالة ويحفظ مقعد الوضع ا
   assert.equal(st.needsResume, true)
   assert.deepEqual(st.items, [])
 })
+
+test('الإقلاع يفتح محادثة جديدة في الوضعين ولا يعيد فتح الأحدث', async () => {
+  const oldSessions = [
+    { id: 'old-studio', projectId: null, title: 'قديمة', updatedAt: 2, running: false, mode: 'studio' },
+    { id: 'old-agent', projectId: null, title: 'قديمة', updatedAt: 1, running: false, mode: 'agent' }
+  ]
+  const created = []
+  const loaded = []
+  let openedLatest = false
+  const loadedFor = (id, mode) => ({
+    session: { id, projectId: null, title: 'جديدة', updatedAt: Date.now(), running: false, mode },
+    project: null,
+    items: [],
+    plan: [],
+    needsResume: false
+  })
+  const nt = window.nt
+  nt.providers = { list: async () => ({ providers: [], canManageProviders: false }) }
+  nt.settings = { get: async () => null, defaults: async () => ({ studioPrompt: '', agentPrompt: '', workspaceRoot: '' }) }
+  nt.skills = { list: async () => [] }
+  nt.integrations = { list: async () => [] }
+  nt.preview = { state: async () => ({ url: '', title: '', loading: false, device: 'desktop', open: false, errors: 0, boundsEpoch: 0 }) }
+  nt.sessions.list = async () => oldSessions
+  nt.sessions.create = async (mode) => { created.push(mode); return loadedFor(`fresh-${mode}`, mode) }
+  nt.sessions.load = async (id) => { loaded.push(id); return loadedFor(id, id === 'fresh-agent' ? 'agent' : 'studio') }
+  nt.sessions.openLatest = async () => { openedLatest = true; throw new Error('should not open latest') }
+
+  useStore.setState({
+    ready: false,
+    mode: 'studio',
+    studioSessionId: null,
+    agentSessionId: null,
+    sessionId: null,
+    sessions: [],
+    items: [{ kind: 'notice', id: 'old', level: 'info', text: 'قديم' }],
+    running: false
+  })
+
+  await useStore.getState().bootstrap()
+  let st = useStore.getState()
+  assert.equal(st.sessionId, 'fresh-studio')
+  assert.equal(st.mode, 'studio')
+  assert.deepEqual(st.items, [])
+  assert.deepEqual(created, ['studio'])
+
+  await st.setMode('agent')
+  st = useStore.getState()
+  assert.equal(st.sessionId, 'fresh-agent')
+  assert.equal(st.mode, 'agent')
+  assert.deepEqual(st.items, [])
+  assert.deepEqual(created, ['studio', 'agent'])
+  assert.equal(openedLatest, false)
+
+  await st.setMode('studio')
+  await useStore.getState().setMode('agent')
+  st = useStore.getState()
+  assert.equal(st.sessionId, 'fresh-agent')
+  assert.deepEqual(loaded, ['fresh-studio', 'fresh-agent'])
+  assert.deepEqual(created, ['studio', 'agent'])
+  assert.equal(openedLatest, false)
+})

@@ -15,7 +15,7 @@ import { toChatItems } from './agent/chatItems'
 import { lastUserRequest } from './agent/context'
 import { AGENT_CORE } from './agent/agentPrompt'
 import { CORE } from './agent/prompt'
-import { Session, allLive, archiveSessionsForProject, beginRewind, createSession, deleteAllSessions, deleteSessionPermanent, deleteSessionsForProject, endRewind, forkSession, getSession, latestSessionForProject, latestSessionIdForProject, listSessions, openOrCreate, renameSession, rewindSession, searchSessions, setSessionArchived, setSessionPinned, sweepSessions } from './agent/session'
+import { Session, allLive, archiveSessionsForProject, beginRewind, createSession, deleteAllSessions, deleteSessionPermanent, deleteSessionsForProject, endRewind, forkSession, getSession, latestSessionForProject, latestSessionIdForProject, listSessions, renameSession, rewindSession, searchSessions, setSessionArchived, setSessionPinned, sweepSessions } from './agent/session'
 import { deleteSkill, importSkillFile, listSkills, saveSkill } from './agent/skills'
 import { addCustomMcp, cancelIntegration, connectIntegration, disconnectIntegration, importMcpServers, listCustomMcps, listIntegrations, refreshIntegration, removeCustomMcp, scanMcpImports, submitIntegrationClient, submitIntegrationToken } from './integrations/hub'
 import { callLlm, fetchModelList } from './providers/llm'
@@ -304,12 +304,6 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
   })
   h('sessions:createForProject', (_e, projectId: string): LoadedSession => {
     const value = loaded(attachProject(createSession(), projectId))
-    floatingHud.selectSession(value.session.id)
-    return value
-  })
-  h('sessions:openLatest', (_e, mode?: SessionMode) => {
-    sweepSessions(getSettings().autoArchiveDays ?? 0)
-    const value = loaded(openOrCreate(mode ?? 'studio'))
     floatingHud.selectSession(value.session.id)
     return value
   })

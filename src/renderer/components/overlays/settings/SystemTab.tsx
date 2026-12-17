@@ -152,6 +152,9 @@ export default function SystemTab() {
         <SetRow label={lang === 'ar' ? 'صوت الروبوت' : 'Robot voice'} desc={lang === 'ar' ? 'جمل قصيرة عند بدء المهمة وانتهائها. عند الإيقاف تُسمع نغمة التنبيه فقط.' : 'Short lines when a task starts or ends. When off, only the chime plays.'}>
           <Switch on={settings.robotVoice !== false} label={lang === 'ar' ? 'صوت الروبوت' : 'Robot voice'} onChange={(v) => void setSettings({ robotVoice: v }).catch(fail)} />
         </SetRow>
+        <SetRow label={lang === 'ar' ? 'المهام المجدولة' : 'Scheduled tasks'} desc={lang === 'ar' ? 'تشغيل المهام المجدولة (cron) في مواعيدها أثناء فتح التطبيق. الإيقاف يمنع كل تشغيل مجدول دون حذف المهام.' : 'Run scheduled (cron) tasks at their times while the app is open. Off blocks every scheduled run without deleting jobs.'}>
+          <Switch on={settings.cronEnabled !== false} label={lang === 'ar' ? 'المهام المجدولة' : 'Scheduled tasks'} onChange={(v) => void setSettings({ cronEnabled: v }).catch(fail)} />
+        </SetRow>
         <SetRow label={lang === 'ar' ? 'متصفح الربط' : 'Link browser'} desc={lang === 'ar' ? 'تُفتح فيه روابط ربط الموصلات وتسجيل الدخول.' : 'Opens connector and sign-in links.'}>
           <select className="field set-select" value={settings.externalBrowser ?? ''} onChange={(e) => saveBrowser({ externalBrowser: e.target.value })} aria-label={lang === 'ar' ? 'متصفح الربط' : 'Link browser'}>
             <option value="">{lang === 'ar' ? 'افتراضي النظام' : 'System default'}</option>

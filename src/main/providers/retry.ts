@@ -11,7 +11,7 @@ interface RetryInfo {
 
 export async function withRetry<T>(
   fn: (attempt: number) => Promise<T>,
-  opts: { signal: AbortSignal; onRetry: (i: RetryInfo) => void; maxAttempts?: number }
+  opts: { signal: AbortSignal; onRetry: (i: RetryInfo) => void; maxAttempts?: number; committed?: () => boolean }
 ): Promise<T> {
   const max = opts.maxAttempts ?? LIMITS.retryAttempts
   for (let attempt = 1; ; attempt++) {
@@ -20,6 +20,7 @@ export async function withRetry<T>(
       return await fn(attempt)
     } catch (e) {
       if (opts.signal.aborted) throw abortError()
+      if (opts.committed?.()) throw e
       if (!(e instanceof LlmError) || !e.retryable || attempt >= max || attempt >= PERSISTENT_FAIL_CAP) throw e
       if (isHopelessWait(e.retryAfterMs)) throw e
       const delayMs = retryDelayMs(attempt, e.retryAfterMs)

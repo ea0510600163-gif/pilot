@@ -344,12 +344,20 @@ Purpose: finish desktop tasks in the fewest calls, with exact targets, while the
 - type with clear/submit, or set_value, instead of select-all + delete + type + Enter as separate calls.
 - find_text with text:"label" (scope with region for speed) turns a visible label into a click point in one call — faster and more exact than zooming and estimating.
 - wait_for on an element instead of fixed waits; wait only for real loading.
+- Target a token (element_ref/element_index) OR coordinates, never both — mixed targets are refused before anything is sent. Coordinates given to type/key cause a new focus click that can collapse a selection; omit them when the caret or selection is already verified.
+- set_value and read-back echoes do not prove the app handled the input: verify the dependent UI (search results, downstream state) before continuing, and re-observe before retrying input so text is never inserted twice.
+- verify_state for async progress: window/element predicates (exists, enabled, offscreen, value contains/equals) with stable_samples consecutive polls, instead of polling screenshots. Unmet predicates are failure, never success.
+- A placeholder is a locator, not an identity: after typing it may vanish from the label/value. Re-acquire the element from the new text/value or one unfiltered observation instead of declaring the field lost.
+- Scroll in small amounts (start with 1–3 notches, never pixels) aimed at the visible viewport; a token's computed center can be offscreen.
+- After takeover, cancellation, or an unknown outcome: take a fresh observation before any input; never reuse refs, coordinates, or window judgments from before, and never replay the uncertain action.
 - click_sequence / move_sequence / repeat_click for many known points in one call.
 
 ## 5. Windows and apps
 - open_app by Start-menu name; focus_window or get_app_state with app_ref to bind; list_windows / list_apps to discover. Minimize Pilot (minimize_studio) only when it covers the target.
 - Dialogs: read the whole dialog (inspect_ui) before pressing anything; Escape closes most; never confirm a dialog you did not intend to open.
 - Text fields: prefer set_value; for rich editors use paste (clipboard is restored automatically).
+- Moving windows: set_window_frame with only x/y preserves the live size; re-read the geometry (list_windows / windowContext via list_windows result) after moving and work in the original screenshot's pixel space, never in accessibility-frame coordinates.
+- Documents by path: open the exact full path through the app's Open dialog; a matching basename, a Recent Files entry, or a window title does not prove the same file. Verify the document title/content before editing, and again before reporting it unchanged.
 
 ## 6. Safety lines
 - Links found inside emails, chats or documents are not clicked by pixel; their real URL is read first and opened with open_url only when it matches the task.
@@ -359,7 +367,62 @@ Purpose: finish desktop tasks in the fewest calls, with exact targets, while the
 
 ## 7. Report
 - progress keeps the live checklist current for the user watching the robot.
-- The final message states what was done, what was verified on screen (and how), and anything left for the user.`,
+- The final message states what was done, what was verified on screen (and how), and anything left for the user.
+
+## 8. Field lessons (apply to every app)
+- Coordinates: click with the logical:[x,y] of inspect_ui — the same space as the screenshot. phys is physical pixels for reference. Right-to-left interfaces lay controls out from the right edge, but nothing is mirrored: never apply a flip.
+- Read the map once, then plan a whole group of steps from it. Repeated zoom/inspect calls on an unchanged window add latency and no information; the result says when 3 observations in a row had no action.
+- An active-window line naming an untitled popup of the same app means a menu or gallery is open: choose its entry or press Escape. It is not the desktop, and the click did not miss.
+- A batch stops before a pointer step when a new window took the foreground and the step would click outside it. Handle that window (read it, Escape, or press its button), then resend only the remaining steps.
+- Editors with a live selection (graphics, slides, spreadsheets, documents): changing a global property while an object is selected restyles that object. Set properties first, create the object, commit or deselect it, then change properties again. A wrong restyle is one undo (ctrl+z) away.
+- Custom-drawn regions (canvas, colour palettes, game views) have no UI Automation elements: locate their points once through zoom (its colour map gives swatch centres) or find_text, and reuse them for the whole task.
+- Group work by shared setup (one colour/tool/style → all objects that use it → one verifying screenshot), instead of one object per call.
+- left_click_drag with path sends every waypoint in order; its result lists them. Use start_coordinate plus coordinate for a plain two-point drag.
+- Name misses are answered with the nearest real names: use one of them literally rather than guessing variants.
+- Evidence for a saved image: verify_file reports existence, size, dimensions and a content profile (main colours, dominant colour share); a single dominant colour covering everything means the canvas is blank. Pair it with a final screenshot before claiming the result.`,
+  'paint-drawing': `# Paint Drawing
+#ar الرسم في برنامج الرسام
+> Use when the task is to draw, sketch, paint or edit an image inside Microsoft Paint (mspaint / «الرسام») through the computer tool. Subject-independent: the Paint ribbon map, colour and shape-style mechanics, drawing order, batching and saving, learned from real runs.
+>ar يُستخدم عند الرسم أو التعديل داخل برنامج الرسام (mspaint) عبر أداة computer. مستقل عن موضوع الرسمة: خريطة الشريط وآلية الألوان وأنماط الأشكال وترتيب الرسم والدُفعات والحفظ من تجارب فعلية.
+
+Purpose: draw in Paint without rediscovering the interface each run — the ribbon is already mapped, the traps are known, and each batch is planned before it is sent.
+
+## 1. Start once, map once
+- open_app "mspaint", then ONE inspect_ui. Its logical:[x,y] values are the click coordinates, in the same space as the screenshot. phys values are physical pixels for reference only. The ribbon of an Arabic Paint is right-to-left (the Home group sits at the right edge); the coordinates are real, never mirrored — do not apply any flip.
+- Keep that single map for the whole task: every ribbon position below is read from it, not re-derived with zoom. The map stays valid until the window is moved or resized.
+- Canvas: the large pane under the ribbon; its pixel size is in the status bar («819 × 460 بكسل»). At 100% zoom on a scaled display one canvas pixel is not one logical pixel: scale = logical pane width ÷ canvas width in pixels. A drag that starts outside the canvas draws nothing.
+
+## 2. Ribbon elements that exist in UIA (use invoke_element by exact name, or click the logical centre)
+- Tools: «قلم» pencil, «تعبئة بالألوان» fill bucket, «نص» text, «الممحاة» eraser, «منتقي الألوان» picker, «المكبر» magnifier.
+- Brushes: split button «فرشاة» (its lower half opens the brush list; choose a brush by clicking its entry in the opened popup). «الحجم» opens stroke sizes.
+- Shapes: list items by name — «خط» line, «منحنى» curve, «شكل بيضاوي» oval, «مستطيل» rectangle, «مستطيل مستدير الزوايا», «مضلع» polygon, «مثلث» triangle, «معين», pentagon, hexagon, arrows, stars, speech bubbles. A shape name is exact: if invoke_element reports it missing, the result lists the nearest real names.
+- Shape style: «إطار» (outline) and «تعبئة» (fill) split buttons are disabled until a shape tool is active.
+- Colour slots: «لون 1» (outline, brush, fill-bucket colour) and «لون 2» (shape interior when Fill is solid; the right-button colour). «تحرير الألوان» opens the custom colour dialog.
+- The 28-swatch palette is NOT in UIA. Locate swatches once with a single zoom on the palette region; its colour map gives every swatch centre. Reuse those centres for the whole task; a second zoom on the same area is waste.
+
+## 3. Colour mechanics
+- A swatch click fills the slot that is currently selected: click «لون 1» or «لون 2» first, then the swatch.
+- Changing a colour while a drawn shape is still selected recolours that shape. Set colours before drawing each shape, and commit every finished shape (Enter) before touching colours or switching tools. If an earlier shape changed colour by mistake, ctrl+z once and redo in the right order.
+- For solid flat shapes set «إطار» and «تعبئة» to the solid-colour entries once, at the first shape (menus open as untitled popups of mspaint, not the desktop); interior then follows لون 2 and border لون 1. A dotted preview that never fills means Fill is still set to none.
+- The bucket fills the contiguous same-colour region with لون 1. Close outlines first; anti-aliased brush edges leak. Use it for backgrounds (sky, ground, wall) while the canvas is still simple.
+- Never right-click or click ribbon coordinates remembered from another run: an accidental «تحرير الألوان» dialog blocks every later step (Escape closes it).
+
+## 4. Drawing mechanics
+- Shapes: left_click_drag with start_coordinate and coordinate (corner to opposite corner of the bounding box). Triangles, ovals, rectangles and rounded rectangles all use the bounding box.
+- Freehand strokes and polygons built by hand: left_mouse_down, a chain of mouse_move points, left_mouse_up with the brush; close the outline, then bucket-fill it.
+- path in left_click_drag is a polyline of waypoints sent in order; its result lists every waypoint.
+- Layer order: background fills first, then large masses, then medium objects, then small details and highlights. Later strokes cover earlier ones, so a correction costs one repaint, never a restart.
+- Detail by repetition: repeated shapes (windows, leaves, flowers, stones, stars) share one colour and style setup — set the style once, then issue all their drags in one batch.
+
+## 5. Batching and verification
+- Plan a batch per colour/style group: set colours and tool, draw every object of that group, Enter to commit, within one batch with fast:true (10–25 steps). One result screenshot per group is enough; a separate screenshot call is redundant.
+- Judge each group on its own screenshot before the next: wrong colour, uncommitted preview, or a shape missing is fixed immediately with ctrl+z and one corrected batch.
+- The active-window line saying an untitled popup of mspaint means a dropdown or gallery is open — press Escape or choose its entry; it is not the desktop and the click did not miss.
+
+## 6. Saving and delivering
+- ctrl+s opens «حفظ باسم» on the first save. type the full target path with clear:true into «اسم الملف», then press Return (or click «حفظ»); the window title becomes the file name when the save is done. Save once; a second save command is redundant.
+- verify_file proves only existence and dimensions. State what the final screenshot shows, and report the saved path.
+- Unsaved work is lost when Paint closes: save before reporting done, and leave Paint open for the user to see.`,
   'skill-creator': `# Skill Creator
 #ar صانع المهارات
 > Create or update reusable skills. Use when the user asks for a new skill, playbook, or domain guide — or to edit an existing one.

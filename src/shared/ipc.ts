@@ -149,7 +149,6 @@ export interface NtApi {
   sessions: {
     create(mode?: SessionMode): Promise<LoadedSession>
     createForProject(projectId: string): Promise<LoadedSession>
-    openLatest(mode?: SessionMode): Promise<LoadedSession>
     load(sessionId: string): Promise<LoadedSession>
     list(): Promise<SessionInfo[]>
     deleteAll(): Promise<number>

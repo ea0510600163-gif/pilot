@@ -64,3 +64,42 @@ export function imageDimensions(buf: Buffer): Dim | null {
 }
 
 export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'])
+
+export interface BitmapProfile {
+  mainColors: number
+  dominantShare: number
+  dominantHex: string
+  nonDominantShare: number
+}
+
+export function profileBitmap(bgra: Buffer, w: number, h: number): BitmapProfile | null {
+  if (w <= 0 || h <= 0 || bgra.length < w * h * 4) return null
+  const stride = Math.max(1, Math.floor(Math.sqrt((w * h) / 40000)))
+  const counts = new Map<number, number>()
+  let total = 0
+  for (let y = 0; y < h; y += stride) {
+    for (let x = 0; x < w; x += stride) {
+      const o = (y * w + x) * 4
+      const key = ((bgra[o + 2] >> 4) << 8) | ((bgra[o + 1] >> 4) << 4) | (bgra[o] >> 4)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+      total++
+    }
+  }
+  let topKey = 0
+  let topCount = 0
+  let mainColors = 0
+  for (const [key, c] of counts) {
+    if (c > topCount) {
+      topCount = c
+      topKey = key
+    }
+    if (c / total >= 0.005) mainColors++
+  }
+  const hex = (n: number) => ((n << 4) | n).toString(16).padStart(2, '0')
+  return {
+    mainColors,
+    dominantShare: topCount / total,
+    dominantHex: `#${hex((topKey >> 8) & 15)}${hex((topKey >> 4) & 15)}${hex(topKey & 15)}`,
+    nonDominantShare: 1 - topCount / total
+  }
+}

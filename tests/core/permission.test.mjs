@@ -520,3 +520,20 @@ test('بلا نافذة حيّة يُرفض الطلب ولا يبقى معلق�
 test('ردّ على معرّف غير معروف لا يرمي', () => {
   assert.doesNotThrow(() => answerApproval('apv_missing', true))
 })
+
+test('مهام الجدولة: الحذف خطر ويُسأل عنه، والقائمة قراءة، والإنشاء يُسأل في ask', async () => {
+  assert.equal(isRisky('cron_delete', { id: 'cron_1' }).risky, true)
+  assert.equal(await gateTool({ permissionMode: 'ask', sessionId: 'sess', toolName: 'cron_list', args: {} }), null)
+  globalThis.__sent = []
+  const del = gateTool({ permissionMode: 'guarded', sessionId: 'sess', toolName: 'cron_delete', args: { id: 'cron_1' } })
+  await tick()
+  assert.equal(globalThis.__sent.length, 1, 'حذف مهمة مجدولة يُسأل عنه حتى في guarded')
+  answerApproval(globalThis.__sent[0].payload.requestId, false)
+  assert.equal(await del, DENIED)
+  globalThis.__sent = []
+  const create = gateTool({ permissionMode: 'ask', sessionId: 'sess', toolName: 'cron_create', args: { name: 'x', prompt: 'y', schedule_kind: 'every', minutes: 5 } })
+  await tick()
+  assert.equal(globalThis.__sent.length, 1, 'إنشاء مهمة مجدولة تُشغّل لاحقاً بلا حضور يُسأل عنه في ask')
+  answerApproval(globalThis.__sent[0].payload.requestId, false)
+  assert.equal(await create, DENIED)
+})

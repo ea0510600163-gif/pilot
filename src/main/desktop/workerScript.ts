@@ -185,6 +185,8 @@ public class NtDesktopWin32 {
     public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1504,6 +1506,16 @@ public class NtDesktopWin32 {
         return "{\\"ok\\":true}";
     }
 
+    public static string SetWindowFrameJson(long hwnd, int x, int y, int width, int height) {
+        IntPtr h = new IntPtr(hwnd);
+        RECT existing;
+        if (!GetWindowRect(h, out existing)) return "{\\"ok\\":false,\\"error\\":\\"window_gone\\"}";
+        if (IsIconic(h)) ShowWindow(h, 9);
+        bool placed = SetWindowPos(h, IntPtr.Zero, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        string ctxJson = WindowContextJson(hwnd);
+        return "{\\"ok\\":" + (placed ? "true" : "false") + ",\\"context\\":" + ctxJson + "}";
+    }
+
     public static string FocusWindowByHwndJson(long hwnd, bool maximize) {
         IntPtr h = new IntPtr(hwnd);
         if (IsIconic(h)) ShowWindow(h, 9);
@@ -2404,6 +2416,10 @@ Write-Output '{"ready":true}'
             "restoreForeground" {
                 $rr2 = [NtDesktopWin32]::RestoreForegroundJson([long]$req.hwnd)
                 Write-Output ("{""id"":$id,""ok"":true,""result"":$rr2}")
+            }
+            "setWindowFrame" {
+                $sf = [NtDesktopWin32]::SetWindowFrameJson([long]$req.hwnd, [int]$req.x, [int]$req.y, [int]$req.width, [int]$req.height)
+                Write-Output ("{""id"":$id,""ok"":true,""result"":$sf}")
             }
             "focusWindowHwnd" {
                 $fw2 = [NtDesktopWin32]::FocusWindowByHwndJson([long]$req.hwnd, [bool]$req.maximize)

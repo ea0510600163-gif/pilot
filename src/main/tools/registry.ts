@@ -4,6 +4,7 @@ import { integrationTools } from '../integrations/tools'
 import { toolIndexVersion } from '../integrations/toolIndex'
 import { browserTools } from './browser'
 import { computerTools } from './computer'
+import { cronTools } from './cron'
 import { fileTools } from './files'
 import { memoryTools } from './memory'
 import { appTools } from './app'
@@ -43,6 +44,7 @@ export const ALL_TOOLS: Tool[] = [
   ...subagentTools,
   ...planModeTools,
   ...workflowTools,
+  ...cronTools,
   ...montageTools,
   ...gameTools,
   ...imageTools,

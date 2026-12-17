@@ -89,6 +89,7 @@ export interface Settings {
   externalBrowser?: string
   externalBrowserPrivate?: boolean
   robotVoice?: boolean
+  cronEnabled?: boolean
   persona?: string
   studioPrompt?: string
   agentPrompt?: string
@@ -554,7 +555,7 @@ export interface HudMotion {
   touchVerified?: boolean
 }
 
-export type RobotVoiceEvent = 'start' | 'working' | 'done' | 'ask' | 'error' | 'paused' | 'takeover'
+export type RobotVoiceEvent = 'start' | 'working' | 'looking' | 'done' | 'ask' | 'error' | 'paused' | 'takeover'
 
 export interface RobotVoiceCue {
   event: RobotVoiceEvent

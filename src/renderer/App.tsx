@@ -2,7 +2,7 @@ import AccountGate from './components/AccountGate'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { RotateCcw, TriangleAlert, X } from 'lucide-react'
 import type { ApprovalRequest, Lang, RobotVoiceCue } from '@shared/types'
-import { speak } from '@/lib/robotVoice'
+import { speak, warmVoice } from '@/lib/robotVoice'
 import Chat from './components/Chat'
 import CommandPalette from './components/CommandPalette'
 import { ConfirmDialogHost, confirmApproval } from './components/ConfirmDialog'
@@ -110,6 +110,7 @@ function AppContent() {
 
   useEffect(() => useStore.getState().bind(), [])
   useEffect(() => window.nt.on<RobotVoiceCue>('computer:voice', (cue) => speak(cue.event, cue.lang)), [])
+  useEffect(() => { warmVoice(lang) }, [lang])
   useEffect(() => { void useStore.getState().bootstrap().catch(() => {}) }, [])
 
   useEffect(

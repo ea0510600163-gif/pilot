@@ -217,16 +217,6 @@ export function getSession(id: string): Session | undefined {
   return s
 }
 
-export function openOrCreate(mode: SessionMode = 'studio'): Session {
-  const all = listSessions()
-  const m = all.find(x => (x.mode ?? 'studio') === mode && !x.archived && (mode !== 'studio' || x.projectId || !isDefaultSessionTitle(x.title)))
-  if (m) {
-    const s = getSession(m.id)
-    if (s) return s
-  }
-  return createSession(mode)
-}
-
 export function pruneEmptySessions(keepRecent = 0): number {
   const metas = db().all<SessionMeta>('sessions').sort((a, b) => b.updatedAt - a.updatedAt)
   let removed = 0

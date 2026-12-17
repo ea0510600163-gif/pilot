@@ -1,8 +1,9 @@
 import { closeSync, createReadStream, existsSync, openSync, readSync, statSync, readdirSync } from 'fs'
+import { nativeImage } from 'electron'
 import { createHash } from 'crypto'
 import { basename, dirname, extname } from 'path'
 import { resolvePath } from '../util/index'
-import { IMAGE_EXT, imageDimensions } from './imageMeta'
+import { IMAGE_EXT, imageDimensions, profileBitmap } from './imageMeta'
 import { Tool, fail, ok, schema } from './types'
 
 export const verifyTools: Tool[] = [
@@ -96,6 +97,17 @@ export const verifyTools: Tool[] = [
               )
             }
             if (ew != null || eh != null) lines.push('✅ الأبعاد مطابقة للمطلوب.')
+            const img = nativeImage.createFromPath(abs)
+            if (!img.isEmpty()) {
+              const size = img.getSize()
+              const prof = profileBitmap(img.toBitmap(), size.width, size.height)
+              if (prof) {
+                lines.push(
+                  `المحتوى: ${prof.mainColors} لوناً رئيسياً (مكمّماً)، أكثر لون ${prof.dominantHex} يغطي ${(prof.dominantShare * 100).toFixed(0)}% و${(prof.nonDominantShare * 100).toFixed(0)}% من المساحة بلون مختلف عنه.`
+                )
+                if (prof.mainColors <= 1) lines.push('⚠ الصورة تبدو فارغة: لون واحد يغطي كل المساحة تقريباً.')
+              }
+            }
           } else if (ew != null || eh != null) {
             return fail(lines.join('\n') + `\n❌ تعذّر التحقق من الأبعاد المطلوبة (${ew ?? '—'}×${eh ?? '—'}): لم تُقرأ أبعاد الصورة من الترويسة (ملف تالف أو صيغة غير مدعومة).`)
           } else {

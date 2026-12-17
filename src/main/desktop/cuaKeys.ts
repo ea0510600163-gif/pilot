@@ -380,3 +380,26 @@ export interface AppRef {
   pid?: number
   window_id?: number
 }
+
+export class RequestReplayGuard {
+  private seenIds = new Set<string>()
+  private order: string[] = []
+  private readonly cap: number
+  constructor(cap = 4096) {
+    this.cap = cap
+  }
+  seen(id: string): boolean {
+    return this.seenIds.has(id)
+  }
+  checkAndMark(id?: string | null): boolean {
+    if (!id) return false
+    if (this.seenIds.has(id)) return true
+    this.seenIds.add(id)
+    this.order.push(id)
+    while (this.order.length > this.cap) {
+      const oldest = this.order.shift()
+      if (oldest !== undefined) this.seenIds.delete(oldest)
+    }
+    return false
+  }
+}

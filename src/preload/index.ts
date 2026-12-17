@@ -49,7 +49,6 @@ const api: NtApi = {
   sessions: {
     create: (mode) => inv('sessions:create', mode),
     createForProject: (id) => inv('sessions:createForProject', id),
-    openLatest: (mode) => inv('sessions:openLatest', mode),
     load: (id) => inv('sessions:load', id),
     list: () => inv('sessions:list'),
     deleteAll: () => inv('sessions:deleteAll'),

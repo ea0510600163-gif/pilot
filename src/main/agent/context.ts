@@ -282,5 +282,17 @@ export async function buildCompacted(msgs: Msg[], summarize: (prompt: string, te
     if (paths.filter((p) => s.includes(p)).length < 1) return null
   }
   const text = `${COMPACTION_HEADER}\nالطلب الأصلي: ${firstText.slice(0, 3000)}\n\n${summary}\n\n(الحالة الحالية محفوظة؛ التفاصيل الكاملة في .agent/PROJECT.md وTODO.md.)`
-  return [{ role: 'user', origin: 'compaction', content: [{ type: 'text', text }] }, ...parts.recent]
+  const recent = parts.recent.map((m) => {
+    if (!m.content.some((b) => b.type === 'thinking' && b.signature)) return m
+    return {
+      ...m,
+      content: m.content.map((b) => {
+        if (b.type !== 'thinking' || !b.signature) return b
+        const copy = { ...b }
+        delete copy.signature
+        return copy
+      })
+    }
+  })
+  return [{ role: 'user', origin: 'compaction', content: [{ type: 'text', text }] }, ...recent]
 }

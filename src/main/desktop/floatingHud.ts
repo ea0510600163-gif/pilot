@@ -12,6 +12,7 @@ const WINDOWS_CAPTURE_EXCLUSION_BUILD = 19041
 const ENTRY_MS = 1450
 const TICK_MS = 16
 const CURSOR_POLL_MS = 120
+const MID_TASK_VOICE_AFTER_MS = { working: 50_000, looking: 25_000 } as const
 
 class FloatingHudManager {
   private win: BrowserWindow | null = null
@@ -38,6 +39,9 @@ class FloatingHudManager {
   private animPath: HudPoint[] | null = null
   private animPathCum: number[] = []
   private animPathTotal = 0
+  private vel: HudPoint = { x: 0, y: 0 }
+  private animOmega = 0
+  private lastTickAt = 0
   private originPhysX = 0
   private originPhysY = 0
   private trackGen = 0
@@ -56,6 +60,7 @@ class FloatingHudManager {
   private chat = new HudConversation()
   private lang: Lang = 'ar'
   private voice = true
+  private voiceRunStartedAt = 0
   private handler?: (action: ComputerControlAction) => void
   private previous = ''
 
@@ -93,7 +98,11 @@ class FloatingHudManager {
   }
 
   announce(event: RobotVoiceEvent) {
-    if (this.voice) send('computer:voice', { event, lang: this.lang })
+    if (!this.voice) return
+    const now = Date.now()
+    if (event === 'start') this.voiceRunStartedAt = now
+    else if ((event === 'working' || event === 'looking') && now - this.voiceRunStartedAt < MID_TASK_VOICE_AFTER_MS[event]) return
+    send('computer:voice', { event, lang: this.lang })
   }
 
   clearConversation() {
@@ -277,19 +286,17 @@ class FloatingHudManager {
 
   private syncVisibility() {
     const edge = this.liveEdge()
+    const win = this.liveWin()
+    const show = this.visible && !this.hiddenTimer
     if (edge && this.edgeReady) {
-      const show = this.visible && !this.hiddenTimer
       if (show && !edge.isVisible()) {
         edge.setBounds(screen.getPrimaryDisplay().bounds)
         edge.showInactive()
-        edge.moveTop()
-        this.liveWin()?.moveTop()
       }
       else if (!show && edge.isVisible()) edge.hide()
     }
-    const win = this.liveWin()
     if (!win || !this.ready) return
-    if (!this.visible || this.hiddenTimer) {
+    if (!show) {
       if (win.isVisible()) win.hide()
       this.stopMotion()
       this.drag = null
@@ -304,6 +311,8 @@ class FloatingHudManager {
       this.beginEntry()
       win.showInactive()
     }
+    edge?.moveTop()
+    win.moveTop()
     this.watchCursor(true)
     this.push()
   }
@@ -318,6 +327,7 @@ class FloatingHudManager {
       return
     }
     this.hasEntered = true
+    this.vel = { x: 0, y: 0 }
     this.entryAt = systemPreferences.getAnimationSettings().prefersReducedMotion ? 0 : performance.now()
     this.tick()
     if (this.entryAt) this.startMotion()
@@ -358,9 +368,11 @@ class FloatingHudManager {
     this.pendingTouch = touchId ? { gen: this.trackGen, id: touchId, verified: touchVerified } : null
     this.animTo = resolved.center
     this.animStart = performance.now()
+    this.lastTickAt = this.animStart
     this.animDur = systemPreferences.getAnimationSettings().prefersReducedMotion
       ? 1
       : Math.max(80, Math.min(1500, durMs || 200))
+    this.animOmega = 9 / Math.max(1, this.animDur)
     this.applyHitTest()
     this.startMotion()
     this.tick()
@@ -387,6 +399,7 @@ class FloatingHudManager {
     this.trackGen++
     this.entryAt = 0
     this.animKind = 'track'
+    this.vel = { x: 0, y: 0 }
     const reduced = systemPreferences.getAnimationSettings().prefersReducedMotion
     const last = points[points.length - 1]
     const resolved = this.resolveTip(last.x, last.y, physW, physH, pose, kind, from)
@@ -427,6 +440,7 @@ class FloatingHudManager {
 
   cancelTracking() {
     this.trackGen++
+    this.vel = { x: 0, y: 0 }
     this.animKind = null
     this.animPath = null
     this.animPathCum = []
@@ -481,12 +495,24 @@ class FloatingHudManager {
         const frac = clamp((dist - this.animPathCum[k]) / segSpan, 0, 1)
         point = a && b ? { x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac } : this.animPath[this.animPath.length - 1]
       } else {
-        const t = clamp(elapsed / this.animDur, 0, 1)
-        const e = t * t * t * (t * (t * 6 - 15) + 10)
-        point = {
-          x: this.animFrom.x + (this.animTo.x - this.animFrom.x) * e,
-          y: this.animFrom.y + (this.animTo.y - this.animFrom.y) * e
+        const now = performance.now()
+        const dt = clamp(now - this.lastTickAt, 0, 50)
+        this.lastTickAt = now
+        const from = previous ?? this.animFrom
+        const w = this.animOmega > 0 ? this.animOmega : 9 / Math.max(1, this.animDur)
+        let px = from.x
+        let py = from.y
+        const steps = Math.max(1, Math.ceil(dt / 8))
+        const h = dt / steps
+        for (let s = 0; s < steps; s++) {
+          const ax = w * w * (this.animTo.x - px) - 2 * w * this.vel.x
+          const ay = w * w * (this.animTo.y - py) - 2 * w * this.vel.y
+          this.vel = { x: this.vel.x + ax * h, y: this.vel.y + ay * h }
+          px += this.vel.x * h
+          py += this.vel.y * h
         }
+        point = { x: px, y: py }
+        if (done) point = { ...this.animTo }
       }
       this.place(point, previous, true)
       if (gen !== this.trackGen) return
@@ -541,8 +567,8 @@ class FloatingHudManager {
     const dx = previous ? point.x - previous.x : 0
     const dy = previous ? point.y - previous.y : 0
     const next: HudMotion = {
-      centerX, panelBelow, lean: Math.round(clamp(dx * 0.6, -16, 16)),
-      speed: Math.min(1, Math.round(Math.hypot(dx, dy)) / 16),
+      centerX, panelBelow, lean: Math.round(clamp(dx * 0.6, -16, 16) * 10) / 10,
+      speed: Math.round(Math.min(1, Math.hypot(dx, dy) / 16) * 100) / 100,
       look: {
         x: Math.abs(dx) > 1 ? Math.sign(dx) : this.motion.look.x,
         y: Math.abs(dy) > 1 ? Math.sign(dy) : this.motion.look.y

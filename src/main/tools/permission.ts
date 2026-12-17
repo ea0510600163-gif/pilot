@@ -20,7 +20,7 @@ export const PLAN_EXIT_DENIED = 'ExitPlanMode can only be used while plan mode i
 
 const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'make_dir', 'move_path', 'create_project', 'montage_frame', 'montage_timeline', 'montage_normalize', 'game_assets', 'game_scene', 'game_create', 'game_library', 'site_tokens', 'app_config', 'generate_image', 'stock_photos'])
 
-const READ_TOOLS = new Set(['read_file', 'list_dir', 'glob', 'grep', 'git_status', 'git_diff', 'todo_read', 'todo_write', 'session_context', 'verify_file', 'system_info', 'web_search', 'web_fetch', 'web_open', 'ask_user', 'preview_open', 'preview_reload', 'preview_close', 'progress', 'montage_probe', 'montage_loudness', 'site_audit', 'app_targets', 'game_inspect', 'game_play', 'list_projects', 'open_project', 'memory_read', 'list_sessions', 'read_session', 'wait_sessions', 'skill_read', 'skill_list', 'load_tools', 'worktree_list', 'list_processes', 'read_process_output', 'task_output', 'free_port', 'get_workflow_run', 'list_workflow_runs', 'list_saved_workflows', 'image_quote', 'image_collection'])
+const READ_TOOLS = new Set(['read_file', 'list_dir', 'glob', 'grep', 'git_status', 'git_diff', 'todo_read', 'todo_write', 'session_context', 'verify_file', 'system_info', 'web_search', 'web_fetch', 'web_open', 'ask_user', 'preview_open', 'preview_reload', 'preview_close', 'progress', 'montage_probe', 'montage_loudness', 'site_audit', 'app_targets', 'game_inspect', 'game_play', 'list_projects', 'open_project', 'memory_read', 'list_sessions', 'read_session', 'wait_sessions', 'skill_read', 'skill_list', 'load_tools', 'worktree_list', 'list_processes', 'read_process_output', 'task_output', 'free_port', 'get_workflow_run', 'list_workflow_runs', 'list_saved_workflows', 'image_quote', 'image_collection', 'cron_list'])
 
 const AGENT_JSON_TOOLS: Record<string, string> = {
   montage_timeline: 'montage.json',
@@ -39,6 +39,7 @@ const COMPUTER_READ_ACTIONS = new Set([
   'find_text',
   'wait',
   'wait_for',
+  'verify_state',
   'cursor_position',
   'list_apps',
   'get_app_state',
@@ -259,6 +260,8 @@ function assess(toolName: string, args: unknown, cwd?: string): RiskVerdict {
     const target = join(cwd, '.agent', AGENT_JSON_TOOLS[toolName])
     if (existsSync(target)) return { risky: true, reason: `استبدال ملف الحالة الموجود بالكامل: ${target}`, destructive: false, critical: false }
   }
+  if (toolName === 'cron_delete')
+    return { risky: true, reason: `حذف مهمة مجدولة نهائياً فلن تُشغَّل بعد اليوم: ${String(a.id ?? '')}`, destructive: false, critical: false }
   if (toolName === 'delete_path')
     return { risky: true, reason: `حذف نهائي لا يمكن التراجع عنه: ${resolved(a, 'path', cwd)}`, destructive: true, critical: true }
   if (toolName === 'worktree_remove')
@@ -395,7 +398,7 @@ const pending = new Map<string, (v: ApprovalAnswer) => void>()
 
 const sessionGrants = new Map<string, Set<string>>()
 
-const ALWAYS_ASK_TOOLS = new Set(['publish_site', 'browser_upload', 'delete_path', 'worktree_remove', 'skill_delete'])
+const ALWAYS_ASK_TOOLS = new Set(['publish_site', 'browser_upload', 'delete_path', 'worktree_remove', 'skill_delete', 'cron_delete'])
 
 function grantKey(toolName: string, args: unknown, cwd?: string): string {
   const a = (args ?? {}) as Record<string, unknown>

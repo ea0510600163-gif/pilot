@@ -78,6 +78,7 @@ import {
   normalizeModifiers,
   normalizeReturnState,
   normalizeStrategy,
+  RequestReplayGuard,
   resolveTextRange,
   textRangeSplitsUtf16SurrogatePair,
   validateKeyChord,
@@ -87,6 +88,8 @@ import {
   type CuaStrategy
 } from './cuaKeys'
 import { findInstalledAppExact, isUninstallerRecord } from './appLaunch'
+import { activeWindowLabel, closestUiNames } from './uiNames'
+import { validateVerifyPredicates, waitForVerifyStable, type VerifyPredicate, type VerifySnapshot } from './verifyState'
 
 const DEFAULT_LOGICAL: Size = { w: 1280, h: 720 }
 
@@ -177,6 +180,10 @@ export interface ComputerStepInput {
   disable_diffing?: boolean
   capabilities?: string[]
   reason?: string
+  expect?: VerifyPredicate[]
+  stable_samples?: number
+  width?: number
+  height?: number
 }
 
 interface FrameRecord {
@@ -255,6 +262,8 @@ const KILL_SWITCH = 'Control+Alt+Escape'
 type OcrBox = { text: string; x1: number; y1: number; x2: number; y2: number; exact?: boolean }
 type OcrHit = { text: string; exact: boolean; cx: number; cy: number; x1: number; y1: number; x2: number; y2: number }
 
+const OBSERVATION_ACTIONS: ReadonlySet<string> = new Set(['screenshot', 'inspect_ui', 'zoom', 'get_app_state'])
+
 class DesktopController {
   state: ComputerState = {
     status: 'idle',
@@ -315,6 +324,7 @@ class DesktopController {
   private lastBroadcastAt = 0
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null
   private uiInspectError: string | null = null
+  private replayGuard = new RequestReplayGuard()
 
   constructor() {
     floatingHud.setCommandHandler((action) => {
@@ -1314,6 +1324,28 @@ class DesktopController {
     }
   }
 
+  private async foregroundBlocksStep(next: ComputerStepInput, title: string): Promise<Win32WindowInfo | null> {
+    const kind = String(next.action || '').trim().toLowerCase()
+    if (!['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'drag', 'left_mouse_down'].includes(kind)) return null
+    const point =
+      Array.isArray(next.coordinate) && next.coordinate.length >= 2
+        ? next.coordinate
+        : next.x != null && next.y != null
+          ? [next.x, next.y]
+          : Array.isArray(next.start_coordinate) && next.start_coordinate.length >= 2
+            ? next.start_coordinate
+            : Array.isArray(next.path) && next.path.length > 0
+              ? next.path[0]
+              : null
+    if (!point || !Number.isFinite(Number(point[0])) || !Number.isFinite(Number(point[1]))) return null
+    const wins = await this.listWindows().catch(() => [] as Win32WindowInfo[])
+    const fg = wins.find((w) => w.title === title && !w.minimized) ?? this.foregroundHwndFromWindows(wins)
+    if (!fg) return null
+    const phys = this.toPhysical(Number(point[0]), Number(point[1]))
+    const inside = phys.physX >= fg.x && phys.physX <= fg.x + fg.width && phys.physY >= fg.y && phys.physY <= fg.y + fg.height
+    return inside ? null : fg
+  }
+
   private foregroundHwndFromWindows(wins: Win32WindowInfo[]): Win32WindowInfo | undefined {
     return wins.find((w) => w.focused) ?? wins[0]
   }
@@ -2132,9 +2164,15 @@ class DesktopController {
   async executeComputerAction(
     input: ComputerStepInput,
     signal?: AbortSignal,
-    capture = true
+    capture = true,
+    opts?: { requestId?: string }
   ): Promise<{ summary: string; shot: DesktopShot }> {
     const nested = this.actionDepth > 0
+    if (!nested && opts?.requestId && this.replayGuard.checkAndMark(opts.requestId)) {
+      throw new Error(
+        `طلب سطح مكتب مكرر مرفوض: أُرسل هذا النداء من قبل (requestId=${opts.requestId}) ولن يُعاد إرسال أثره. خذ screenshot جديدة وراقب الحالة قبل أي خطوة تالية. action_sent=false ${cuaErrorLine('STALE_STATE', false)}`
+      )
+    }
     const epochAtEntry = this.inputEpoch
     const run = async (): Promise<{ summary: string; shot: DesktopShot }> => {
       await this.waitWhilePaused(signal)
@@ -2142,7 +2180,7 @@ class DesktopController {
         throw new Error('تغيّر التحكم أثناء انتظار الاستئناف (أوقف المستخدم التنفيذ أو استلمه) — لم يُنفَّذ هذا الإجراء بإحداثيات قديمة. خذ screenshot جديدة ثم أعد التخطيط.')
       }
       if (signal?.aborted) throw abortError()
-      if (!nested && this.engaged) floatingHud.announce('working')
+      if (!nested && this.engaged) floatingHud.announce(OBSERVATION_ACTIONS.has(String(input.action ?? '').trim().toLowerCase()) ? 'looking' : 'working')
       this.actionDepth++
       try {
         return await this.runComputerAction(input, signal, capture)
@@ -2204,6 +2242,7 @@ class DesktopController {
       const steps = rawSteps.slice(0, 25)
       const truncatedNote = rawSteps.length > steps.length ? ` (قُصّت الدفعة إلى ${steps.length} خطوة من ${rawSteps.length} — قسّم الباقي على دفعة تالية)` : ''
       const batchEpoch = this.inputEpoch
+      let knownTitle = this.state.activeWindowTitle
       for (const [index, sub] of steps.entries()) {
         if (signal?.aborted) throw abortError()
         if (batchEpoch !== this.inputEpoch || this.state.status === 'paused' || this.state.status === 'takeover') {
@@ -2255,6 +2294,21 @@ class DesktopController {
               if (lastRes.summary.includes('actionSent=')) {
                 throw new Error(lastRes.summary)
               }
+              const nowTitle = lastRes.shot.activeTitle
+              const nextSub = iter === repeats - 1 ? steps[index + 1] : undefined
+              if (nextSub && nowTitle && nowTitle !== knownTitle) {
+                const blocking = await this.foregroundBlocksStep(nextSub, nowTitle)
+                if (blocking) {
+                  stepSummaries.push(lastRes.summary.split(' | ')[0] || sub.action)
+                  return {
+                    summary:
+                      `توقفت الدفعة بعد ${index + 1} من ${steps.length} خطوة${truncatedNote}: ظهرت نافذة جديدة في المقدمة «${blocking.title}» (${blocking.process}) والخطوة التالية تنقر خارج حدودها، فكانت ستُصيب نافذة محجوبة. لم تُنفَّذ الخطوات المتبقية. ` +
+                      `اقرأ اللقطة: تعامل مع النافذة الجديدة (إغلاق بـ Escape أو الضغط على زرها) ثم أعد إرسال المتبقي (${stepSummaries.join(' ← ')}).`,
+                    shot: lastRes.shot
+                  }
+                }
+              }
+              if (nowTitle && subKind !== 'screenshot') knownTitle = nowTitle
             } catch (e) {
               if (signal?.aborted) throw abortError()
               throw new Error(
@@ -2280,7 +2334,7 @@ class DesktopController {
       }
       if (lastRes) {
         return {
-          summary: `نُفّذت سلسلة أوامر (${stepSummaries.length} من ${steps.length} خطوة)${truncatedNote}: ${stepSummaries.join(' ← ')} | مؤشر النظام: (${lastRes.shot.cursorX}, ${lastRes.shot.cursorY}) | يد الروبوت: (${lastRes.shot.handX}, ${lastRes.shot.handY}) | النافذة النشطة: «${lastRes.shot.activeTitle || 'سطح المكتب'}»`,
+          summary: `نُفّذت سلسلة أوامر (${stepSummaries.length} من ${steps.length} خطوة)${truncatedNote}: ${stepSummaries.join(' ← ')} | مؤشر النظام: (${lastRes.shot.cursorX}, ${lastRes.shot.cursorY}) | يد الروبوت: (${lastRes.shot.handX}, ${lastRes.shot.handY}) | النافذة النشطة: «${activeWindowLabel(lastRes.shot.activeTitle, this.state.activeWindowProcess)}»`,
           shot: lastRes.shot
         }
       }
@@ -2343,6 +2397,76 @@ class DesktopController {
         : '(لا تطبيقات ذات نوافذ مرئية حالياً)'
       return {
         summary: `list_apps (${apps.length} تطبيق حي):\n${formatted}${wins.length >= 40 ? '\n(window enumeration stops at the first 40 visible titled windows; a running app missing here may simply be beyond that cap)' : ''}`,
+        shot
+      }
+    }
+
+    if (kind === 'set_window_frame') {
+      let hwnd = 0
+      let pid = 0
+      let title = ''
+      if (input.app_ref || typeof input.window_id === 'number') {
+        const resolved = await this.resolveWindowForAppRef(input.app_ref ?? { window_id: input.window_id }, false)
+        if ('error' in resolved) {
+          const shot = await this.capturedShot(false, capture)
+          return { summary: resolved.error, shot }
+        }
+        if ('fallback' in resolved && resolved.fallback) {
+          const shot = await this.capturedShot(false, capture)
+          return { summary: `Window ${String(input.window_id)} could not be resolved; the requested window is gone or owned by another process. Call list_windows to pick a fresh window_id. ${cuaErrorLine('STALE_STATE', false)}`, shot }
+        }
+        hwnd = resolved.hwnd
+        pid = resolved.pid
+        title = resolved.title
+      } else if (input.window && String(input.window).trim()) {
+        const q = String(input.window).trim()
+        const wins = await this.listWindows().catch(() => [] as Win32WindowInfo[])
+        const found = wins.find((w) => windowMatchesQuery(w.title, w.process, q))
+        if (!found) {
+          const shot = await this.capturedShot(false, capture)
+          return { summary: `set_window_frame: no live window matches ${JSON.stringify(q)}. Call list_windows and retry with a window_id it reports. ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}`, shot }
+        }
+        hwnd = found.hwnd
+        pid = found.pid
+        title = found.title
+      } else {
+        const wins = await this.listWindows().catch(() => [] as Win32WindowInfo[])
+        const fg = this.foregroundHwndFromWindows(wins)
+        if (!fg) {
+          const shot = await this.capturedShot(false, capture)
+          return { summary: `set_window_frame: no live window to move. Call list_windows first. ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}`, shot }
+        }
+        hwnd = fg.hwnd
+        pid = fg.pid
+        title = fg.title
+      }
+      const ctxBefore = await this.windowContext(hwnd)
+      if (!ctxBefore) {
+        const shot = await this.capturedShot(false, capture)
+        return { summary: `set_window_frame: window ${hwnd} no longer exists, so nothing was moved. Call list_windows for a fresh window_id. ${cuaErrorLine('STALE_STATE', false)}`, shot }
+      }
+      const reqX = input.x != null ? Number(input.x) : input.coordinate?.[0] != null ? Number(input.coordinate[0]) : ctxBefore.x
+      const reqY = input.y != null ? Number(input.y) : input.coordinate?.[1] != null ? Number(input.coordinate[1]) : ctxBefore.y
+      const reqW = input.width != null ? Number(input.width) : ctxBefore.width
+      const reqH = input.height != null ? Number(input.height) : ctxBefore.height
+      if (![reqX, reqY, reqW, reqH].every((n) => Number.isFinite(n)) || reqW < 1 || reqH < 1) {
+        const shot = await this.capturedShot(false, capture)
+        return { summary: `set_window_frame: invalid frame x=${reqX} y=${reqY} width=${reqW} height=${reqH}; nothing was moved. action_sent=false ${cuaErrorLine('INVALID_APP', false)}`, shot }
+      }
+      const frameRes = await win32Worker.call<{ result?: { ok?: boolean; error?: string } | string }>(
+        'setWindowFrame',
+        { hwnd, x: Math.round(reqX), y: Math.round(reqY), width: Math.round(reqW), height: Math.round(reqH) },
+        15000
+      )
+      const parsedFrame = frameRes?.result ? this.parseWorkerResult<{ ok?: boolean; error?: string }>(frameRes.result) : null
+      const ctxAfter = await this.windowContext(hwnd)
+      const shot = await this.shotAfterAction(capture)
+      if (!ctxAfter || parsedFrame?.ok !== true) {
+        return { summary: `set_window_frame: ضبط إطار «${title}» لم يُؤكَّد (${parsedFrame?.error ?? 'no readback'}). أعد الفحص بـ list_windows قبل أي تكرار. ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}`, shot }
+      }
+      const mismatch = Math.abs(ctxAfter.x - Math.round(reqX)) > 2 || Math.abs(ctxAfter.y - Math.round(reqY)) > 2 || Math.abs(ctxAfter.width - Math.round(reqW)) > 2 || Math.abs(ctxAfter.height - Math.round(reqH)) > 2
+      return {
+        summary: `set_window_frame: «${title}» pid=${pid} window_id=${hwnd} قبل=[${ctxBefore.x},${ctxBefore.y} ${ctxBefore.width}×${ctxBefore.height}] بعد=[${ctxAfter.x},${ctxAfter.y} ${ctxAfter.width}×${ctxAfter.height}]${mismatch ? ' — القراءة اللاحقة تختلف عن المطلوب بأكثر من 2px؛ راجع اللقطة قبل أي تكرار' : ' — مطابقة بالقراءة اللاحقة'}.`,
         shot
       }
     }
@@ -2769,6 +2893,46 @@ class DesktopController {
       }
     }
 
+    if (kind === 'verify_state') {
+      const verdict = validateVerifyPredicates(input.expect)
+      if (!verdict.ok) {
+        const shot = await this.capturedShot(false, capture)
+        return { summary: `verify_state: ${verdict.error}. action_sent=false ${cuaErrorLine('INVALID_APP', false)}`, shot }
+      }
+      const timeoutMs = Math.min(120_000, Math.max(250, Math.floor(Number(input.timeout_ms ?? 8000)) || 8000))
+      const stableSamples = Math.min(10, Math.max(1, Math.floor(Number(input.stable_samples ?? 1)) || 1))
+      const elementNames = [...new Set(verdict.predicates.flatMap((p) => ('element' in p ? [p.element.name] : [])))]
+      const probe = async (): Promise<VerifySnapshot> => {
+        const elements = new Map<string, VerifySnapshot['elements'] extends Map<string, infer V> ? V : never>()
+        for (const name of elementNames) {
+          try {
+            const st = await this.elementState(name, undefined, 2000)
+            elements.set(name, {
+              found: st.found === true && st.stale !== true,
+              enabled: st.element?.enabled,
+              offscreen: st.element?.offscreen,
+              value: st.element?.value ?? null
+            })
+          } catch {
+            elements.set(name, { found: false })
+          }
+        }
+        return { windowTitle: await this.foregroundTitle(), elements }
+      }
+      const res = await waitForVerifyStable(probe, verdict.predicates, { timeoutMs, stableSamples, pollMs: 200, signal })
+      const shot = await this.capturedShot(false, capture)
+      if (!res.met) {
+        return {
+          summary: `verify_state: لم تتحقق المسندات خلال ${timeoutMs}ms (${res.polls} فحوص، ثبات مطلوب ${stableSamples}). الفاشل: ${res.failures.join('؛ ')}. action_sent=false ${cuaErrorLine('VERIFY_MISMATCH', false)}`,
+          shot
+        }
+      }
+      return {
+        summary: `verify_state: تحققت كل المسندات (${verdict.predicates.length}) بعد ${res.elapsedMs}ms في ${res.polls} فحوص بثبات ${stableSamples}. لم يُرسل أي أثر.`,
+        shot
+      }
+    }
+
     if (kind === 'inspect_ui' || kind === 'ui_map') {
       const thinkingTrace: ComputerActionTrace = {
         id: uid('act_'), execId, kind,
@@ -2839,7 +3003,7 @@ class DesktopController {
               const shotNew = await this.capturedShot(false, capture)
               return {
                 summary:
-                  `🎯 get_app_state «${shotNew.activeTitle || wtitle}» window_id=${hwnd} pid=${pid} (بإحداثيات الشاشة ${shotNew.width}×${shotNew.height}، والعناصر تحمل phys الحقيقي). ` +
+                  `🎯 get_app_state «${shotNew.activeTitle || wtitle}» window_id=${hwnd} pid=${pid} (بإحداثيات الشاشة ${shotNew.width}×${shotNew.height}). للنقر استعمل logical:[x,y] فقط — هي نفس فضاء اللقطة؛ phys بكسلات فيزيائية للمرجع ولا تُستعمل في النقر، ولا يوجد أي انعكاس: واجهات RTL ترتّب الأدوات من اليمين لكن الإحداثيات حقيقية. ` +
                   `element_index يخاطب أحدث ملاحظة لهذه النافذة؛ مرجع العنصر (مثل e${this.uiScanEpoch}-3) صالح لهذا الفحص وهذه النافذة فقط. ⏱ فحص=${findMs}ms\n${observedNew.text}`,
                 shot: shotNew
               }
@@ -2915,7 +3079,7 @@ class DesktopController {
       this.lastInspect = { title: winTitle, sigs: curSigs }
       return {
         summary:
-          `🎯 الخريطة الهندسية للعناصر التفاعلية في «${shot.activeTitle || 'سطح المكتب'}» (${withRefs.length} عنصر — بإحداثيات الشاشة ${shot.width}×${shot.height}). ` +
+          `🎯 الخريطة الهندسية للعناصر التفاعلية في «${activeWindowLabel(shot.activeTitle, this.state.activeWindowProcess)}» (${withRefs.length} عنصر — بإحداثيات الشاشة ${shot.width}×${shot.height}). ` +
           `مرجع العنصر (مثل e${this.uiScanEpoch}-3) صالح لهذا الفحص وهذه النافذة فقط. ⏱ فحص=${findMs}ms\n${formatted}` +
           diffNote +
           (dupNote.length ? `\n⚠ أسماء مكررة (ميّزها بالمرجع أو الإحداثيات): ${dupNote.map((n) => `«${n}»`).join('، ')}` : '') +
@@ -2936,6 +3100,15 @@ class DesktopController {
     }
 
     const hasXY = rawX != null && rawY != null && !isNaN(Number(rawX)) && !isNaN(Number(rawY))
+
+    if (hasXY && (input.element_ref || typeof input.element_index === 'number')) {
+      const shot = await this.capturedShot(false, capture)
+      const selector = input.element_ref ? `element_ref=${String(input.element_ref)}` : `element_index=${input.element_index}`
+      return {
+        summary: `refusing mixed input target: ${selector} and coordinates were both supplied, and no input was sent. Omit the coordinates to act on the element, or omit ${selector} to act at the coordinates. action_sent=false ${cuaErrorLine('INVALID_APP', false)}`,
+        shot
+      }
+    }
 
     let windowNote = ''
     if (input.window && String(input.window).trim()) {
@@ -3334,9 +3507,15 @@ class DesktopController {
         case 'stale':
           statusText = `العنصر «${query}» تغيّر موضعه أو زال منذ أخذ المرجع [( ${res.element?.cx ?? ''}, ${res.element?.cy ?? ''} ) ببكسلات فيزيائية]، لذلك لم يُنفَّذ شيء على أي بديل. نفّذ inspect_ui من جديد.`
           break
-        case 'notfound':
-          statusText = `لا يوجد عنصر واجهة باسم «${query}» في النافذة النشطة «${this.state.activeWindowTitle || 'سطح المكتب'}». نفّذ inspect_ui لرؤية العناصر الحالية الحقيقية ثم أعد المحاولة.`
+        case 'notfound': {
+          const pool = await this.inspectUiElements(150).catch(() => [] as Win32UiElement[])
+          const near = closestUiNames(query, pool.map((e) => e.name), 6)
+          statusText =
+            `لا يوجد عنصر واجهة باسم «${query}» في النافذة النشطة «${activeWindowLabel(this.state.activeWindowTitle, this.state.activeWindowProcess)}».` +
+            (near.length ? ` أقرب الأسماء الموجودة فعلاً: ${near.map((n) => `«${n}»`).join('، ')} — استعمل الاسم حرفياً.` : ' لا اسم قريب في النافذة النشطة؛ قد تكون قائمة منبثقة مفتوحة أو نافذة أخرى في المقدمة.') +
+            ' نفّذ inspect_ui لرؤية العناصر الحالية الحقيقية ثم أعد المحاولة.'
           break
+        }
         case 'timeout':
           statusText = `انتهت مهلة عامل UIA أثناء تنفيذ العملية على «${query}» — تعذّر التأكد هل وقع الأثر أم لا. لا تكرر العملية فوراً؛ خذ screenshot جديدة للتحقق من الحالة أولاً.`
           break
@@ -4073,7 +4252,7 @@ class DesktopController {
         const shot = await this.screenshot(true)
         recordTrace('لقطة شاشة', null, 'camera', { method: 'none', usesSystemCursor: false })
         return {
-          summary: `لقطة شاشة (${shot.width}×${shot.height}) | مؤشر النظام: (${shot.cursorX}, ${shot.cursorY}) (الصليب الأحمر/السماوي) | يد الروبوت: (${shot.handX}, ${shot.handY}) (المربع الوردي) | النافذة النشطة: «${shot.activeTitle || 'سطح المكتب'}»${shot.blank ? ' [screenshot_blank] the captured raster was blank; inspect_ui still works on this window.' : ''}`,
+          summary: `لقطة شاشة (${shot.width}×${shot.height}) | مؤشر النظام: (${shot.cursorX}, ${shot.cursorY}) (الصليب الأحمر/السماوي) | يد الروبوت: (${shot.handX}, ${shot.handY}) (المربع الوردي) | النافذة النشطة: «${activeWindowLabel(shot.activeTitle, this.state.activeWindowProcess)}»${shot.blank ? ' [screenshot_blank] the captured raster was blank; inspect_ui still works on this window.' : ''}`,
           shot
         }
       }
@@ -4656,7 +4835,9 @@ class DesktopController {
         floatingHud.emitTouch(execId)
         recordTrace(`سحب إلى (${target.clampedX}, ${target.clampedY})`)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 1 }
-        summary = startTarget
+        summary = pathPhys && pathPhys.length >= 2 && Array.isArray(input.path)
+          ? `سُحب المسار الكامل عبر ${Math.min(input.path.length, 12)} نقطة: ${input.path.slice(0, 12).map((p) => `(${Math.round(Number(p?.[0]))}, ${Math.round(Number(p?.[1]))})`).join(' ← ')} — أُعيد مؤشر نظام المستخدم إلى مكانه بعد الإفلات`
+          : startTarget
           ? `سُحب من (${startTarget.clampedX}, ${startTarget.clampedY}) إلى (${target.clampedX}, ${target.clampedY}) — أُعيد مؤشر نظام المستخدم إلى مكانه بعد الإفلات`
           : `سُحب من (${dragStartLogical?.x ?? target.clampedX}, ${dragStartLogical?.y ?? target.clampedY}) إلى (${target.clampedX}, ${target.clampedY}) — أُعيد مؤشر نظام المستخدم إلى مكانه بعد الإفلات`
         break
@@ -4748,7 +4929,11 @@ class DesktopController {
 
       case 'scroll': {
         const dir = input.direction ?? 'down'
-        const amt = Math.max(1, Math.min(60, Number(input.amount) || 3))
+        const amtVerdict = validateScrollAmount(input.amount)
+        if (!amtVerdict.ok) {
+          throw new Error(`scroll amount invalid: ${amtVerdict.error} nothing was sent. action_sent=false ${cuaErrorLine('INVALID_APP', false)}`)
+        }
+        const amt = Math.max(1, amtVerdict.amount)
         const px = target ? target.physX : -1
         const py = target ? target.physY : -1
         const scrRes = await win32Worker.call<{ placed?: boolean; interfered?: boolean }>('scroll', { direction: dir, amount: amt, x: px, y: py, moveMs: 0 })
@@ -4828,7 +5013,7 @@ class DesktopController {
     const blankNote = shot.blank ? '\n[screenshot_blank] the captured raster was blank; the accessibility tree still works — act on element indices.' : ''
     const finalSummary = await this.appendReturnState(
       `${summary}${interferedNote}${hitNote}${changeNote} | لقطة: (${shot.width}×${shot.height}) | مؤشر النظام: (${shot.cursorX}, ${shot.cursorY}) | يد الروبوت: (${shot.handX}, ${shot.handY}) | ` +
-        `النافذة النشطة: «${shot.activeTitle || 'سطح المكتب'}»${this.state.activeWindowProcess ? ` (${this.state.activeWindowProcess})` : ''} | ⏱ إيجاد=${findMs}ms تنفيذ=${execMs}ms انتظار=${settleMs}ms لقطة=${shotMs}ms إجمالي=${totalMs}ms${hint}${effectEvidence}${blankNote}`,
+        `النافذة النشطة: «${activeWindowLabel(shot.activeTitle, this.state.activeWindowProcess)}»${this.state.activeWindowProcess && shot.activeTitle ? ` (${this.state.activeWindowProcess})` : ''} | ⏱ إيجاد=${findMs}ms تنفيذ=${execMs}ms انتظار=${settleMs}ms لقطة=${shotMs}ms إجمالي=${totalMs}ms${hint}${effectEvidence}${blankNote}`,
       input
     )
     return {
