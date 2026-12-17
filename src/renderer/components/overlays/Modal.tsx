@@ -1,5 +1,6 @@
 import { X } from 'lucide-react'
 import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useLang } from '@/lib/i18n'
 import { useOverlayHold } from '@/lib/overlay'
 import { isConfirmOpen, trapDialogFocus } from '@/components/ConfirmDialog'
@@ -26,6 +27,8 @@ export default function Modal({ title, onClose, children, size = 'sm', bare }: {
     el?.focus({ preventScroll: true })
     const k = (e: KeyboardEvent) => {
       if (isConfirmOpen()) return
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+      if (dialogs[dialogs.length - 1] !== el) return
       if (e.key === 'Escape') {
         e.preventDefault()
         closeRef.current()
@@ -40,7 +43,7 @@ export default function Modal({ title, onClose, children, size = 'sm', bare }: {
     }
   }, [])
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/55 p-6 backdrop-blur-md" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={panel}
@@ -65,6 +68,7 @@ export default function Modal({ title, onClose, children, size = 'sm', bare }: {
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

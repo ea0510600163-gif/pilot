@@ -1,5 +1,6 @@
-import { ChevronDown, LoaderCircle, Plug, RefreshCw, Search, Unplug } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ChevronDown, Download, LoaderCircle, Plug, Plus, RefreshCw, Search, Unplug } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import Modal from '@/components/overlays/Modal'
 import type { CustomMcpInfo, IntegrationState, IntegrationStatus, McpImportSource } from '@shared/types'
 import { CATEGORIES, PLATFORMS, PLATFORM_IDS } from '@shared/integrations'
 import { useStore } from '@/lib/store'
@@ -7,7 +8,6 @@ import { L, useLang } from '@/lib/i18n'
 import { PlatformIcon, platformAccent } from '@/lib/platforms'
 import { confirmAction } from '@/components/ConfirmDialog'
 import { maskSecrets } from '@/lib/redact'
-import Modal from '@/components/overlays/Modal'
 
 const STATUS: Record<IntegrationStatus, { ar: string; en: string }> = {
   connected: { ar: 'متصل', en: 'Connected' },
@@ -288,7 +288,7 @@ function ConnectorRow({ state }: { state: IntegrationState }) {
   )
 }
 
-function CustomMcpsSection() {
+function CustomMcps({ adding, onCloseAdd }: { adding: boolean; onCloseAdd: () => void }) {
   const { lang } = useLang()
   const notify = useStore((s) => s.notify)
   const [list, setList] = useState<CustomMcpInfo[]>([])
@@ -306,6 +306,7 @@ function CustomMcpsSection() {
   const [importTarget, setImportTarget] = useState<'global' | 'project'>('global')
   const [importBusy, setImportBusy] = useState(false)
   const [importNote, setImportNote] = useState('')
+  const [pane, setPane] = useState<'manual' | 'import'>('manual')
 
   const load = (showError = false) => {
     void window.nt.integrations.listCustom().then(setList).catch(() => {
@@ -381,6 +382,7 @@ function CustomMcpsSection() {
       setEnvText('')
       setHeadersText('')
       notify(L(lang, 'أُضيف الموصل المخصص وبدأ الربط.', 'Custom connector added; connecting.'), 'info')
+      onCloseAdd()
     } catch (e) {
       notify(`${L(lang, 'تعذّرت إضافة الموصل', 'Could not add connector')}: ${e instanceof Error ? e.message : String(e)}`, 'error')
     } finally {
@@ -454,135 +456,141 @@ function CustomMcpsSection() {
     })
   }
 
+  const field = (label: string, hint: string | null, control: ReactNode) => (
+    <label className="mcp-field">
+      <span className="mcp-field-label">{label}</span>
+      {control}
+      {hint && <span className="mcp-field-hint">{hint}</span>}
+    </label>
+  )
+
   return (
-    <section className="int-group">
-      <h3 className="int-group-title">
-        {L(lang, 'خادمات MCP مخصصة', 'Custom MCP servers')}
-        <span className="num">{list.length}</span>
-      </h3>
-      <div className="int-rows">
-        {list.map((m) => (
-          <article key={m.slug} className="int-item" data-status={m.status}>
-            <div className="int-summary" style={{ cursor: 'default' }}>
-              <span className="int-icon"><Plug size={17} /></span>
-              <span className="int-name">{m.name}</span>
-              <span className="int-status" data-status={m.status}>{STATUS[m.status][lang]}</span>
-              <span className="num t-2xs text-faint">{m.tools.length} {L(lang, 'أداة', 'tools')}</span>
-              <button type="button" className="btn btn-ghost" disabled={removing !== null} onClick={() => void remove(m.slug, m.name)}>
-                <Unplug size={13} /> {L(lang, 'حذف', 'Remove')}
-              </button>
-            </div>
-            <p className="int-desc" dir="auto">{m.transport === 'http' ? m.url : `${m.command ?? ''}`}{m.detail ? ` — ${maskSecrets(m.detail)}` : ''}</p>
-          </article>
-        ))}
-      </div>
-      <div className="int-body" style={{ marginTop: 8 }}>
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex flex-col gap-1">
-            <span className="t-2xs text-faint">{L(lang, 'الاسم', 'Name')}</span>
-            <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="My MCP server" />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="t-2xs text-faint">{L(lang, 'النقل', 'Transport')}</span>
-            <select className="field" value={transport} onChange={(e) => setTransport(e.target.value === 'stdio' ? 'stdio' : 'http')}>
-              <option value="http">HTTP</option>
-              <option value="stdio">stdio</option>
-            </select>
-          </label>
-          {transport === 'http' ? (
-            <>
-              <label className="flex min-w-52 flex-1 flex-col gap-1">
-                <span className="t-2xs text-faint">{L(lang, 'رابط الخادم', 'Server URL')}</span>
-                <input className="field mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" dir="ltr" />
-              </label>
-              <label className="flex min-w-44 flex-1 flex-col gap-1">
-                <span className="t-2xs text-faint">{L(lang, 'الترويسات KEY=value لكل سطر (اختياري)', 'Headers KEY=value per line (optional)')}</span>
-                <textarea className="field mono" rows={2} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder="Authorization=Bearer …" dir="ltr" />
-              </label>
-            </>
-          ) : (
-            <>
-              <label className="flex min-w-44 flex-1 flex-col gap-1">
-                <span className="t-2xs text-faint">{L(lang, 'الأمر', 'Command')}</span>
-                <input className="field mono" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" dir="ltr" />
-              </label>
-              <label className="flex min-w-36 flex-1 flex-col gap-1">
-                <span className="t-2xs text-faint">{L(lang, 'الحجج (مسافة بينها، وعلامات التنصيص تحفظ المسافات)', 'Args (space-separated, quotes preserve spaces)')}</span>
-                <input className="field mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="-y @modelcontextprotocol/server-filesystem /path/to/dir" dir="ltr" />
-              </label>
-              <label className="flex min-w-36 flex-1 flex-col gap-1">
-                <span className="t-2xs text-faint">{L(lang, 'البيئة KEY=value لكل سطر', 'Env KEY=value per line')}</span>
-                <textarea className="field mono" rows={2} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="API_KEY=…" dir="ltr" />
-              </label>
-            </>
-          )}
-          <button type="button" className="btn btn-brass" disabled={busy || !canAdd} onClick={() => void add()}>
-            {busy ? <LoaderCircle size={13} className="spin" /> : <Plug size={13} />}
-            {L(lang, 'إضافة وربط', 'Add & connect')}
-          </button>
-        </div>
-        <p className="int-desc">{L(lang, 'أدوات الخادم تظهر للوكيل ببادئة مخصصة وتخضع لبوابة الموافقة نفسها.', 'Server tools reach the agent with a custom prefix under the same approval gate.')}</p>
-      </div>
-      <div className="int-body" style={{ marginTop: 8 }}>
-        <div className="flex flex-wrap items-end gap-2">
-          <button type="button" className="btn btn-ghost" disabled={importBusy} onClick={() => void scanImports()}>
-            {importBusy ? <LoaderCircle size={13} className="spin" /> : <Search size={13} />}
-            {L(lang, 'فحص إعدادات MCP في تطبيقات أخرى', 'Scan MCP settings in other apps')}
-          </button>
-          {sources && (
-            <>
-              <label className="flex flex-col gap-1">
-                <span className="t-2xs text-faint">{L(lang, 'نطاق الاستيراد', 'Import target')}</span>
-                <select className="field" value={importTarget} onChange={(e) => setImportTarget(e.target.value === 'project' ? 'project' : 'global')}>
-                  <option value="global">{L(lang, 'عام (هذا الجهاز)', 'Global (this machine)')}</option>
-                  <option value="project">{L(lang, 'مشروع (مساحة العمل)', 'Project (workspace)')}</option>
-                </select>
-              </label>
-              <button type="button" className="btn btn-brass" disabled={importBusy || !selected.size} onClick={() => void runImport()}>
-                {L(lang, `استيراد ${selected.size} خادم`, `Import ${selected.size} server(s)`)}
-              </button>
-            </>
-          )}
-        </div>
-        {sources && sources.length > 0 && (
-          <div className="grid gap-2" style={{ marginTop: 8 }}>
-            {sources.map((src) => (
-              <div key={src.id}>
-                <p className="int-desc"><strong>{src.label}</strong> · {src.scope} · <span dir="ltr">{src.path}</span></p>
-                <div className="flex flex-wrap gap-2">
-                  {src.servers.map((sv) => {
-                    const key = `${src.id}\n${sv.name}`
-                    const disabled = !!sv.skipReason
-                    const envShown = sv.envKeys.slice(0, 3)
-                    const envExtra = sv.envKeys.length - envShown.length
-                    const headerShown = sv.headerKeys.slice(0, 3)
-                    const headerExtra = sv.headerKeys.length - headerShown.length
-                    return (
-                      <label key={key} className="int-chip" style={{ opacity: disabled ? 0.5 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}>
-                        <input type="checkbox" checked={selected.has(key)} disabled={disabled} onChange={() => togglePick(key)} />
-                        <span dir="ltr">{sv.name}</span>
-                        <span className="t-2xs text-faint">{sv.transport}{sv.skipReason ? ` · ${sv.skipReason}` : ''}</span>
-                        {sv.envKeys.length > 0 && <span dir="ltr" className="t-2xs text-faint" title={maskSecrets(sv.envKeys.join(', '))}>{`${L(lang, 'البيئة', 'Env')}: ${maskSecrets(envShown.join(', '))}${envExtra > 0 ? ` +${envExtra}` : ''}`}</span>}
-                        {sv.headerKeys.length > 0 && <span dir="ltr" className="t-2xs text-faint" title={maskSecrets(sv.headerKeys.join(', '))}>{`${L(lang, 'الترويسات', 'Headers')}: ${maskSecrets(headerShown.join(', '))}${headerExtra > 0 ? ` +${headerExtra}` : ''}`}</span>}
-                      </label>
-                    )
-                  })}
+    <>
+      {list.length > 0 && (
+        <section className="int-group">
+          <h3 className="int-group-title">
+            {L(lang, 'موصلات مخصصة', 'Custom connectors')}
+            <span className="num">{list.length}</span>
+          </h3>
+          <div className="int-rows">
+            {list.map((m) => (
+              <article key={m.slug} className="int-item" data-status={m.status}>
+                <div className="int-summary" style={{ cursor: 'default' }}>
+                  <span className="int-icon"><Plug size={15} /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="int-name block">{m.name}</span>
+                    <span className="mcp-sub" dir="ltr">{m.transport === 'http' ? m.url : `${m.command ?? ''}`}{m.detail ? ` — ${maskSecrets(m.detail)}` : ''}</span>
+                  </span>
+                  <span className="int-status" data-status={m.status}>{STATUS[m.status][lang]}</span>
+                  <span className="num t-2xs text-faint">{m.tools.length} {L(lang, 'أداة', 'tools')}</span>
+                  <button type="button" className="icon-btn" disabled={removing !== null} aria-label={L(lang, `حذف ${m.name}`, `Remove ${m.name}`)} title={L(lang, 'حذف', 'Remove')} onClick={() => void remove(m.slug, m.name)}>
+                    <Unplug size={14} />
+                  </button>
                 </div>
-              </div>
+              </article>
             ))}
           </div>
-        )}
-        {importNote && <p className="int-desc" style={{ marginTop: 6 }}>{maskSecrets(importNote)}</p>}
-      </div>
-    </section>
+        </section>
+      )}
+      {adding && (
+        <Modal title={L(lang, 'موصل مخصص', 'Custom connector')} onClose={onCloseAdd}>
+          <div className="mcp-dialog">
+            <div className="seg mcp-tabs" role="tablist" aria-label={L(lang, 'طريقة الإضافة', 'How to add')}>
+              <button type="button" role="tab" aria-selected={pane === 'manual'} className="seg-item" onClick={() => setPane('manual')}>
+                <Plus size={14} /> {L(lang, 'إضافة يدوية', 'Add manually')}
+              </button>
+              <button type="button" role="tab" aria-selected={pane === 'import'} className="seg-item" onClick={() => { setPane('import'); if (!sources && !importBusy) void scanImports() }}>
+                <Download size={14} /> {L(lang, 'استيراد من تطبيق آخر', 'Import from another app')}
+              </button>
+            </div>
+
+            {pane === 'manual' ? (
+              <form className="mcp-form" onSubmit={(e) => { e.preventDefault(); void add() }}>
+                {field(L(lang, 'الاسم', 'Name'), null, <input autoFocus className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="My MCP server" />)}
+                <div className="mcp-field">
+                  <span className="mcp-field-label">{L(lang, 'نوع الاتصال', 'Connection type')}</span>
+                  <div className="seg set-seg-sm" role="radiogroup" aria-label={L(lang, 'نوع الاتصال', 'Connection type')}>
+                    {([['http', L(lang, 'رابط عن بُعد (HTTP)', 'Remote URL (HTTP)')], ['stdio', L(lang, 'أمر محلي (stdio)', 'Local command (stdio)')]] as const).map(([t, label]) => (
+                      <button key={t} type="button" role="radio" aria-checked={transport === t} aria-selected={transport === t} className="seg-item" onClick={() => setTransport(t)}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+                {transport === 'http' ? (
+                  <>
+                    {field(L(lang, 'رابط الخادم', 'Server URL'), null, <input className="field mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" dir="ltr" />)}
+                    {field(L(lang, 'الترويسات (اختياري)', 'Headers (optional)'), L(lang, 'KEY=value في كل سطر.', 'KEY=value per line.'), <textarea className="field mono" rows={3} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder="Authorization=Bearer …" dir="ltr" />)}
+                  </>
+                ) : (
+                  <>
+                    {field(L(lang, 'الأمر', 'Command'), null, <input className="field mono" value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" dir="ltr" />)}
+                    {field(L(lang, 'الحجج', 'Arguments'), L(lang, 'مفصولة بمسافة، وعلامات التنصيص تحفظ المسافات.', 'Space-separated; quotes preserve spaces.'), <input className="field mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="-y @modelcontextprotocol/server-filesystem /path/to/dir" dir="ltr" />)}
+                    {field(L(lang, 'متغيرات البيئة (اختياري)', 'Environment (optional)'), L(lang, 'KEY=value في كل سطر.', 'KEY=value per line.'), <textarea className="field mono" rows={3} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder="API_KEY=…" dir="ltr" />)}
+                  </>
+                )}
+                <p className="mcp-field-hint">{L(lang, 'أدوات الخادم تصل للوكيل ببادئة باسمه وتمر عبر بوابة الموافقة نفسها.', 'Server tools reach the agent with its name as a prefix, under the same approval gate.')}</p>
+                <div className="mcp-actions">
+                  <button type="button" className="btn btn-ghost" onClick={onCloseAdd}>{L(lang, 'إلغاء', 'Cancel')}</button>
+                  <button type="submit" className="btn btn-brass" disabled={busy || !canAdd}>
+                    {busy ? <LoaderCircle size={14} className="spin" /> : <Plug size={14} />}
+                    {L(lang, 'إضافة وربط', 'Add & connect')}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="mcp-form">
+                <div className="mcp-import-head">
+                  <p className="mcp-field-hint">{L(lang, 'يبحث في إعدادات MCP لدى تطبيقات أخرى على هذا الجهاز (محررات ومساعدات) لتستورد خوادمها بنقرة.', 'Finds MCP settings in other apps on this machine (editors and assistants) so you can import their servers in one click.')}</p>
+                  <button type="button" className="btn btn-ghost" disabled={importBusy} onClick={() => void scanImports()}>
+                    {importBusy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
+                    {L(lang, 'إعادة الفحص', 'Rescan')}
+                  </button>
+                </div>
+                {sources === null && importBusy && <p className="int-empty">{L(lang, 'جارٍ الفحص…', 'Scanning…')}</p>}
+                {sources && sources.map((src) => (
+                  <div key={src.id} className="mcp-source">
+                    <p className="mcp-source-head"><strong>{src.label}</strong><span className="mcp-sub" dir="ltr">{src.scope} · {src.path}</span></p>
+                    {src.servers.map((sv) => {
+                      const key = `${src.id}\n${sv.name}`
+                      const disabled = !!sv.skipReason
+                      const keys = [...sv.envKeys, ...sv.headerKeys]
+                      return (
+                        <label key={key} className="mcp-pick" data-disabled={disabled || undefined}>
+                          <input type="checkbox" checked={selected.has(key)} disabled={disabled} onChange={() => togglePick(key)} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block font-medium" dir="ltr">{sv.name}</span>
+                            <span className="mcp-sub" dir="ltr">{sv.transport}{sv.skipReason ? ` · ${sv.skipReason}` : ''}{keys.length ? ` · ${maskSecrets(keys.slice(0, 3).join(', '))}${keys.length > 3 ? ` +${keys.length - 3}` : ''}` : ''}</span>
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                ))}
+                {importNote && <p className="mcp-field-hint">{maskSecrets(importNote)}</p>}
+                {sources && sources.length > 0 && (
+                  <div className="mcp-actions">
+                    <select className="field set-select" value={importTarget} onChange={(e) => setImportTarget(e.target.value === 'project' ? 'project' : 'global')} aria-label={L(lang, 'نطاق الاستيراد', 'Import target')}>
+                      <option value="global">{L(lang, 'عام لهذا الجهاز', 'Global (this machine)')}</option>
+                      <option value="project">{L(lang, 'للمشروع الحالي', 'Current project')}</option>
+                    </select>
+                    <button type="button" className="btn btn-brass" disabled={importBusy || !selected.size} onClick={() => void runImport()}>
+                      <Download size={14} /> {L(lang, `استيراد ${selected.size}`, `Import ${selected.size}`)}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+    </>
   )
 }
 
 export default function IntegrationsHub() {
   const { lang } = useLang()
   const integrations = useStore((s) => s.integrations)
-  const setOverlay = useStore((s) => s.setOverlay)
   const [query, setQuery] = useState('')
+  const [adding, setAdding] = useState(false)
   const byId = new Map(integrations.map((s) => [s.id, s]))
   const states = PLATFORM_IDS.map((id) => byId.get(id)).filter((s): s is IntegrationState => !!s)
   const q = query.trim().toLowerCase()
@@ -598,8 +606,7 @@ export default function IntegrationsHub() {
   })).filter((g) => g.states.length > 0)
 
   return (
-    <Modal title={L(lang, 'الموصلات', 'Connectors')} onClose={() => setOverlay(null)} size="lg">
-      <div className="int-hub">
+    <div className="int-hub">
         <p className="int-intro">
           {L(
             lang,
@@ -607,16 +614,19 @@ export default function IntegrationsHub() {
             'Connect your accounts once and the AI uses them directly: commerce, ads, email, design and CRM become native tools inside the app, under permissions you control.'
           )}
         </p>
-        <label className="int-search">
-          <Search size={15} aria-hidden />
-          <input
-            className="field"
-            type="search"
-            value={query}
-            placeholder={L(lang, 'ابحث عن موصل…', 'Search connectors…')}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
+        <div className="set-toolbar">
+          <div className="history-search">
+            <Search size={14} aria-hidden />
+            <input type="search" value={query} placeholder={L(lang, 'ابحث عن موصل…', 'Search connectors…')} aria-label={L(lang, 'بحث في الموصلات', 'Search connectors')} onChange={(e) => setQuery(e.target.value)} />
+          </div>
+          <button
+            type="button"
+            className="btn btn-brass"
+            onClick={() => setAdding(true)}
+          >
+            <Plus size={15} /> {L(lang, 'موصل مخصص', 'Custom connector')}
+          </button>
+        </div>
         {groups.length === 0 && <p className="int-empty">{L(lang, 'لا يوجد موصل مطابق للبحث.', 'No connector matches the search.')}</p>}
         <div className="int-groups">
           {groups.map((group) => (
@@ -631,7 +641,7 @@ export default function IntegrationsHub() {
             </section>
           ))}
         </div>
-        <CustomMcpsSection />
+        <CustomMcps adding={adding} onCloseAdd={() => setAdding(false)} />
         <p className="int-foot">
           {L(
             lang,
@@ -639,7 +649,6 @@ export default function IntegrationsHub() {
             'Operations that change your account go through an approval card in default mode, and run automatically in full-access mode within the granted permissions.'
           )}
         </p>
-      </div>
-    </Modal>
+    </div>
   )
 }

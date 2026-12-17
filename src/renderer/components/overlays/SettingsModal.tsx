@@ -1,4 +1,4 @@
-import { Bot, Boxes, CreditCard, SlidersHorizontal, Sparkles, X, type LucideIcon } from 'lucide-react'
+import { Bot, Boxes, CreditCard, Plug, SlidersHorizontal, Sparkles, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Lang } from '@shared/types'
 import { useStore, type SettingsTab } from '@/lib/store'
@@ -11,12 +11,14 @@ import PromptsTab from './settings/PromptsTab'
 import SkillsTab from './settings/SkillsTab'
 import SubscriptionTab from './settings/SubscriptionTab'
 import SystemTab from './settings/SystemTab'
+import IntegrationsHub from '@/components/integrations/IntegrationsHub'
 
 const SETTINGS_TABS: { id: SettingsTab; icon: LucideIcon; label: Record<Lang, string> }[] = [
   { id: 'system', icon: SlidersHorizontal, label: { ar: 'عام', en: 'General' } },
   { id: 'subscription', icon: CreditCard, label: { ar: 'الحساب والاشتراك', en: 'Account & billing' } },
   { id: 'providers', icon: Boxes, label: { ar: 'النماذج', en: 'Models' } },
   { id: 'skills', icon: Sparkles, label: { ar: 'المهارات', en: 'Skills' } },
+  { id: 'integrations', icon: Plug, label: { ar: 'التكاملات', en: 'Integrations' } },
   { id: 'prompts', icon: Bot, label: { ar: 'التعليمات', en: 'Instructions' } }
 ]
 
@@ -107,6 +109,7 @@ export default function SettingsModal() {
             {settingsTab === 'providers' && <ProvidersTab onEdit={setEditing} />}
             {settingsTab === 'prompts' && <PromptsTab onDirty={setPromptsDirty} />}
             {settingsTab === 'skills' && <SkillsTab />}
+            {settingsTab === 'integrations' && <IntegrationsHub />}
             {settingsTab === 'subscription' && <SubscriptionTab />}
             {settingsTab === 'system' && <SystemTab />}
           </div>

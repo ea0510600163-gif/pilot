@@ -1,4 +1,4 @@
-import { Bot, Clapperboard, Code2, Eye, ScrollText, TerminalSquare } from 'lucide-react'
+import { Bot, Clapperboard, Code2, Eye, PanelLeftClose, PanelRightClose, ScrollText, TerminalSquare } from 'lucide-react'
 import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { Tab } from '@/lib/store'
 import { useStore } from '@/lib/store'
@@ -11,7 +11,7 @@ import WorkbenchPane from '@/components/stage/WorkbenchPane'
 
 const ORDER: Tab[] = ['preview', 'workbench', 'code', 'terminal', 'log']
 
-export default function Stage({ active = true }: { active?: boolean }) {
+export default function Stage({ active = true, onClose }: { active?: boolean; onClose?: () => void }) {
   const { lang } = useLang()
   const project = useStore((s) => s.project)
   const preview = useStore((s) => s.preview)
@@ -41,7 +41,10 @@ export default function Stage({ active = true }: { active?: boolean }) {
   return (
     <section className="stage-workspace">
       <header className="stage-heading @container">
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
+          {onClose && <button type="button" className="icon-btn stage-close" aria-label={lang === 'ar' ? 'إغلاق مساحة العمل' : 'Close workspace'} title={lang === 'ar' ? 'إغلاق مساحة العمل والتركيز على المحادثة' : 'Close the workspace and focus the chat'} onClick={onClose}>
+            {lang === 'ar' ? <PanelLeftClose size={16} /> : <PanelRightClose size={16} />}
+          </button>}
           <h2>{mode === 'agent' ? (lang === 'ar' ? 'التحكم بالكمبيوتر' : 'Computer control') : project?.name || (lang === 'ar' ? 'مساحة العمل' : 'Workspace')}</h2>
         </div>
         <div ref={bar} role="tablist" aria-label={lang === 'ar' ? 'ألواح المسرح' : 'Stage panels'} onKeyDown={onTabKey} className="seg min-w-0 max-w-full overflow-x-auto">
@@ -73,8 +76,8 @@ export default function Stage({ active = true }: { active?: boolean }) {
             <span className="@max-[420px]:hidden">{lang === 'ar' ? 'سجل الوكيل' : 'Agent log'}</span>
           </button>
         </div>
-        {tab === 'preview' && mode !== 'agent' && <PreviewToolbar />}
       </header>
+      {tab === 'preview' && mode !== 'agent' && <div className="stage-toolbar @container"><PreviewToolbar /></div>}
       <div className="stage-panel-area min-h-0 flex-1">
         <div id="stage-panel-preview" role="tabpanel" aria-labelledby="stage-tab-preview" tabIndex={0} className="h-full" hidden={tab !== 'preview'}><PreviewPane active={active} /></div>
         <div id="stage-panel-workbench" role="tabpanel" aria-labelledby="stage-tab-workbench" tabIndex={0} className="h-full" hidden={tab !== 'workbench'}><WorkbenchPane active={tab === 'workbench'} /></div>

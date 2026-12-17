@@ -6,7 +6,6 @@ import { speak } from '@/lib/robotVoice'
 import Chat from './components/Chat'
 import CommandPalette from './components/CommandPalette'
 import { ConfirmDialogHost, confirmApproval } from './components/ConfirmDialog'
-import IntegrationsHub from './components/integrations/IntegrationsHub'
 import { IntegrationApprovalHost, requestIntegrationApproval } from './components/integrations/IntegrationApproval'
 import ProjectsDrawer from './components/overlays/ProjectsDrawer'
 import SettingsModal from './components/overlays/SettingsModal'
@@ -102,7 +101,7 @@ function AppContent() {
   const running = useStore((s) => s.running)
   const { lang } = useLang()
   const [palette, setPalette] = useState(false)
-  const [layout, setLayout] = useState<WorkspaceLayout>('split')
+  const [layout, setLayout] = useState<WorkspaceLayout>('chat')
   const [railOpen, setRailOpen] = useState(true)
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 720px)').matches)
   const workspace = useRef<HTMLDivElement>(null)
@@ -246,9 +245,9 @@ function AppContent() {
         <FirstRun onSaved={() => useStore.getState().openSettingsTab('providers')} />
       ) : (
         <main className="studio-main">
-          {railOpen && <WorkspaceRail onLayout={setLayout} />}
+          {railOpen && <WorkspaceRail onLayout={setLayout} onCollapse={() => setRailOpen(false)} />}
           <div ref={workspace} className="workspace-panels" data-mode={mode} data-layout={layout}>
-            <div style={{ width: chatW }} className="chat-column" hidden={layout === 'stage'}><Chat railOpen={railOpen} onRail={() => setRailOpen((v) => !v)} layout={layout} onLayout={setLayout} /></div>
+            <div style={{ width: chatW }} className="chat-column" hidden={layout === 'stage'}><Chat railOpen={railOpen} onRail={() => setRailOpen(true)} layout={layout} onLayout={setLayout} onOpenStage={layout === 'chat' ? () => setLayout('split') : undefined} /></div>
             <div
               hidden={layout !== 'split' || compact}
               role="separator"
@@ -273,13 +272,12 @@ function AppContent() {
               }}
               className="workspace-divider"
             />
-            <div className="stage-column" hidden={stageHidden}><Stage active={!stageHidden} /></div>
+            <div className="stage-column" hidden={stageHidden}><Stage active={!stageHidden} onClose={mode === 'agent' || compact ? undefined : () => switchLayout('chat')} /></div>
           </div>
         </main>
       )}
       {overlay === 'projects' && <ProjectsDrawer />}
       {overlay === 'settings' && <SettingsModal />}
-      {overlay === 'integrations' && <IntegrationsHub />}
       <ConfirmDialogHost />
       <MontageExportHost />
       <IntegrationApprovalHost />

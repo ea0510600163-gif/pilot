@@ -1,4 +1,4 @@
-import { Archive, CreditCard, FolderKanban, GitFork, MessageSquarePlus, Moon, Pencil, Pin, Plug, RotateCcw, Search, Settings2, Sparkles, Sun, Trash2 } from 'lucide-react'
+import { Archive, CreditCard, FolderKanban, GitFork, MessageSquarePlus, Moon, PanelLeftClose, PanelRightClose, Pencil, Pin, Plug, RotateCcw, Search, Settings2, Sparkles, Sun, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { SessionInfo, SessionSearchHit } from '@shared/types'
 import AccountChip from './AccountChip'
@@ -43,8 +43,9 @@ function grouped(list: SessionInfo[]): Array<[Bucket, SessionInfo[]]> {
   return order.filter((b) => map.has(b)).map((b) => [b, map.get(b) ?? []])
 }
 
-export default function WorkspaceRail({ onLayout }: {
+export default function WorkspaceRail({ onLayout, onCollapse }: {
   onLayout: (layout: WorkspaceLayout) => void
+  onCollapse: () => void
 }) {
   const sessions = useStore((s) => s.sessions)
   const sessionId = useStore((s) => s.sessionId)
@@ -88,7 +89,7 @@ export default function WorkspaceRail({ onLayout }: {
     void useStore.getState().refreshSessions().catch(() => useStore.getState().notify(lang === 'ar' ? 'تعذّر تحديث المحادثات' : 'Could not refresh chats', 'error'))
   }, [lang])
 
-  const act = async (action: () => Promise<void>, targetId?: string) => {
+  const act = async (action: () => Promise<void>, targetId?: string, layout: WorkspaceLayout = 'split') => {
     if (busy || (running && mode === 'agent')) return
     const target = targetId ? sessions.find((x) => x.id === targetId) : undefined
     if (target && (target.mode ?? 'studio') === 'agent' && agentBusy && !target.running) {
@@ -96,7 +97,7 @@ export default function WorkspaceRail({ onLayout }: {
       return
     }
     setBusy(true)
-    try { await action(); onLayout('split') }
+    try { await action(); onLayout(layout) }
     catch (e) { useStore.getState().notify(lang === 'ar' ? `تعذّر فتح المحادثة: ${e instanceof Error ? e.message : String(e)}` : `Could not open the chat: ${e instanceof Error ? e.message : String(e)}`, 'error') }
     finally { setBusy(false) }
   }
@@ -200,11 +201,16 @@ export default function WorkspaceRail({ onLayout }: {
 
   return (
     <aside className="workspace-rail" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>
+      <div className="side-head">
+        <button type="button" className="icon-btn side-collapse" aria-label={lang === 'ar' ? 'إخفاء الشريط الجانبي' : 'Hide sidebar'} title={lang === 'ar' ? 'إخفاء الشريط الجانبي' : 'Hide sidebar'} onClick={onCollapse}>
+          {lang === 'ar' ? <PanelRightClose size={17} /> : <PanelLeftClose size={17} />}
+        </button>
+      </div>
       <nav className="side-top">
-        {sideLink(mode === 'agent' ? (lang === 'ar' ? 'مهمة تحكم جديدة' : 'New control task') : (lang === 'ar' ? 'مهمة جديدة' : 'New task'), <MessageSquarePlus size={16} />, () => void act(() => useStore.getState().newSession()), busy || (mode === 'agent' && agentBusy))}
+        {sideLink(mode === 'agent' ? (lang === 'ar' ? 'مهمة تحكم جديدة' : 'New control task') : (lang === 'ar' ? 'مهمة جديدة' : 'New task'), <MessageSquarePlus size={16} />, () => void act(() => useStore.getState().newSession(), undefined, 'chat'), busy || (mode === 'agent' && agentBusy))}
         {sideLink(lang === 'ar' ? 'المشاريع' : 'Projects', <FolderKanban size={16} />, () => setOverlay('projects'))}
         {sideLink(lang === 'ar' ? 'المهارات' : 'Skills', <Sparkles size={16} />, () => openSettingsTab('skills'))}
-        {sideLink(lang === 'ar' ? 'التكاملات' : 'Integrations', <Plug size={16} />, () => setOverlay('integrations'))}
+        {sideLink(lang === 'ar' ? 'التكاملات' : 'Integrations', <Plug size={16} />, () => openSettingsTab('integrations'))}
       </nav>
       <div className="history-search side-search">
         <Search size={14} aria-hidden />

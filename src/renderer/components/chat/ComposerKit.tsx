@@ -67,7 +67,7 @@ async function connectFromComposer(id: IntegrationId, lang: Lang) {
     await st.connectIntegration(id)
     const state = useStore.getState().integrations.find((x) => x.id === id)
     if (state?.needsToken || state?.needsClient) {
-      st.setOverlay('integrations')
+      st.openSettingsTab('integrations')
       st.notify(L(lang, `${connectorName(id, 'ar')} يحتاج مفتاح وصول — الصقه في نافذة الموصلات`, `${connectorName(id, 'en')} needs an access key — paste it in the connectors window`), 'info')
     }
   } catch (e) {
@@ -114,7 +114,7 @@ export function useComposerKit({ text, updateText, ta, onLayout }: { text: strin
     const stage = (tab: 'preview' | 'code' | 'terminal' | 'log' | 'workbench') => () => { onLayout?.('stage'); useStore.getState().focusTab(tab) }
     return [
       { id: 'skills', label: L(lang, 'إدارة المهارات', 'Manage skills'), hint: L(lang, 'مكتبة المهارات وإنشاء مهارة جديدة', 'Skill library and creating a new skill'), run: () => openSettingsTab('skills') },
-      { id: 'connectors', label: L(lang, 'الموصلات', 'Connectors'), hint: L(lang, 'ربط المنصات وإدارتها', 'Connect and manage platforms'), run: () => useStore.getState().setOverlay('integrations') },
+      { id: 'connectors', label: L(lang, 'الموصلات', 'Connectors'), hint: L(lang, 'ربط المنصات وإدارتها', 'Connect and manage platforms'), run: () => useStore.getState().openSettingsTab('integrations') },
       { id: 'prompt', label: L(lang, 'تخصيص برومنت الوكلاء', 'Customize agent prompts'), hint: L(lang, 'برومنت الوكيل الباني والمتحكّم بالكمبيوتر', 'Builder and computer-control agent prompts'), run: () => openSettingsTab('prompts') },
       { id: 'settings', label: L(lang, 'الإعدادات', 'Settings'), hint: L(lang, 'اللغة والمظهر والنماذج', 'Language, appearance and models'), run: () => openSettingsTab('system') },
       { id: 'projects', label: L(lang, 'المشاريع', 'Projects'), hint: L(lang, 'فتح درج المشاريع', 'Open the projects drawer'), run: () => useStore.getState().setOverlay('projects') },
@@ -579,7 +579,7 @@ export function AddMenu({ sessionId, disabled, withGoalPlan, onImage, onFiles, o
                 {connectedList.length === 0 && connectable.length === 0 && <p className="int-pick-empty">{L(lang, 'لا منصة مطابقة.', 'No matching platform.')}</p>}
               </div>
               <div className="composer-menu-sep" />
-              {item(<Settings2 size={12} />, L(lang, 'إدارة الموصلات', 'Manage connectors'), () => { close(); useStore.getState().setOverlay('integrations') })}
+              {item(<Settings2 size={12} />, L(lang, 'إدارة الموصلات', 'Manage connectors'), () => { close(); useStore.getState().openSettingsTab('integrations') })}
             </div>
           )}
         </div>

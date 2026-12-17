@@ -1,4 +1,4 @@
-import { ArrowDown, Layers3, MessageSquarePlus, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { ArrowDown, Layers3, MessageSquarePlus, PanelLeftOpen, PanelRightOpen } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { groupHistory, type History } from '@/lib/groups'
 import { useStore } from '@/lib/store'
@@ -11,7 +11,7 @@ import logoHeroUrl from '@/assets/logo-hero.png'
 
 const WINDOW_BLOCKS = 40
 
-export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen: boolean; onRail: () => void; layout: WorkspaceLayout; onLayout?: (l: WorkspaceLayout) => void }) {
+export default function Chat({ railOpen, onRail, layout, onLayout, onOpenStage }: { railOpen: boolean; onRail: () => void; layout: WorkspaceLayout; onLayout?: (l: WorkspaceLayout) => void; onOpenStage?: () => void }) {
   const { lang } = useLang()
   const items = useStore((s) => s.items)
   const running = useStore((s) => s.running)
@@ -125,29 +125,38 @@ export default function Chat({ railOpen, onRail, layout, onLayout }: { railOpen:
 
   return (
     <section className={heroEmpty ? 'chat-workspace chat-workspace--empty' : 'chat-workspace'} data-skill={skillMark}>
-      <header className="chat-header">
-        <button
+      {(!railOpen || onOpenStage) && <header className="chat-header">
+        {!railOpen && <>
+          <button
+            type="button"
+            className="icon-btn me-2"
+            aria-label={L(lang, 'إظهار الشريط الجانبي', 'Show sidebar')}
+            title={L(lang, 'إظهار الشريط الجانبي', 'Show sidebar')}
+            onClick={onRail}
+          >
+            {lang === 'ar' ? <PanelRightOpen size={18} /> : <PanelLeftOpen size={18} />}
+          </button>
+          <button
+            type="button"
+            className="new-chat me-2"
+            disabled={running && mode === 'agent'}
+            aria-label={mode === 'agent' ? L(lang, 'شات وكيل جديد', 'New agent chat') : L(lang, 'محادثة جديدة', 'New chat')}
+            title={mode === 'agent' ? L(lang, 'شات وكيل جديد', 'New agent chat') : L(lang, 'محادثة جديدة', 'New chat')}
+            onClick={() => void newSession().then(() => onLayout?.('chat')).catch(() => useStore.getState().notify(L(lang, 'تعذّر فتح المحادثة', 'Could not open the conversation'), 'error'))}
+          >
+            <MessageSquarePlus size={14} />
+          </button>
+        </>}
+        {onOpenStage && <button
           type="button"
-          className="icon-btn me-2"
-          data-active={railOpen}
-          aria-pressed={railOpen}
-          aria-label={railOpen ? L(lang, 'إخفاء الشريط الجانبي', 'Hide sidebar') : L(lang, 'إظهار الشريط الجانبي', 'Show sidebar')}
-          title={railOpen ? L(lang, 'إخفاء الشريط الجانبي واستعادة المساحة', 'Hide the sidebar and reclaim space') : L(lang, 'إظهار الشريط الجانبي', 'Show the sidebar')}
-          onClick={onRail}
+          className="icon-btn ms-auto"
+          aria-label={L(lang, 'فتح مساحة العمل', 'Open workspace')}
+          title={L(lang, 'فتح مساحة العمل والمعاينة', 'Open the workspace and preview')}
+          onClick={onOpenStage}
         >
-          {railOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
-        </button>
-        {!railOpen && <button
-          type="button"
-          className="new-chat me-2"
-          disabled={running && mode === 'agent'}
-          aria-label={mode === 'agent' ? L(lang, 'شات وكيل جديد', 'New agent chat') : L(lang, 'محادثة جديدة', 'New chat')}
-          title={mode === 'agent' ? L(lang, 'شات وكيل جديد', 'New agent chat') : L(lang, 'محادثة جديدة', 'New chat')}
-          onClick={() => void newSession().catch(() => useStore.getState().notify(L(lang, 'تعذّر فتح المحادثة', 'Could not open the conversation'), 'error'))}
-        >
-          <MessageSquarePlus size={14} />
+          {lang === 'ar' ? <PanelLeftOpen size={18} /> : <PanelRightOpen size={18} />}
         </button>}
-      </header>
+      </header>}
       <div
         ref={box}
         onWheel={() => { gestureAt.current = Date.now() }}
