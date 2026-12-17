@@ -267,7 +267,82 @@ export async function quoteImage(): Promise<{ creditsPerImage: number | null; av
   }
 }
 
+const PHOTOS_DIR_REL = join('assets', 'photos')
+const PHOTO_MAX_BYTES = 15 * 1024 * 1024
+const PHOTO_ORIENTATIONS = ['landscape', 'portrait', 'square']
+
+interface StockPhoto { url: string; width: number; height: number; alt: string; author: string; source: string; license: string; page: string }
+
+function photoSlug(query: string): string {
+  return query.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'photo'
+}
+
+async function downloadPhoto(photo: StockPhoto, target: string): Promise<{ width: number; height: number }> {
+  const res = await fetch(photo.url, { headers: { 'user-agent': 'Pilot/1.0 (+https://pilotdesktop.com)' }, signal: AbortSignal.timeout(30_000) })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const buf = Buffer.from(await res.arrayBuffer())
+  if (buf.length > PHOTO_MAX_BYTES) throw new Error('الملف أكبر من 15MB')
+  const dims = imageDimensions(buf)
+  if (!dims) throw new Error('الملف ليس صورة مقروءة')
+  writeFileSync(target, buf)
+  return { width: dims.w, height: dims.h }
+}
+
 export const imageTools: Tool[] = [
+  {
+    name: 'stock_photos',
+    timeoutMs: 120_000,
+    description:
+      'Search free real photographs licensed for commercial use (Pixabay, with Openverse as fallback) and download the best matches straight into the project under assets/photos/. Use it for realistic photos of real-world subjects (products, places, food, people, interiors) instead of hand-written download scripts or scraping stock sites. Params: query (English keywords work best), count 1-8 (default 4), orientation (landscape | portrait | square, optional). Returns each saved project-relative path with its real pixel dimensions, the source page, author and license. Free: no credits charged.',
+    schema: schema(
+      {
+        query: { type: 'string', minLength: 2, maxLength: 200, description: 'What the photos should show, in English keywords' },
+        count: { type: 'integer', minimum: 1, maximum: 8, description: 'How many photos to save (default 4)' },
+        orientation: { type: 'string', enum: PHOTO_ORIENTATIONS, description: 'Preferred photo shape (optional)' }
+      },
+      ['query']
+    ),
+    async run(i, ctx) {
+      const query = String(i.query ?? '').trim()
+      if (query.length < 2) return fail('حدّد query: كلمات تصف الصورة المطلوبة.')
+      const count = Math.min(8, Math.max(1, Number.isInteger(i.count) ? Number(i.count) : 4))
+      const orientation = PHOTO_ORIENTATIONS.includes(String(i.orientation)) ? String(i.orientation) : undefined
+      const { accountAccessToken } = await import('../account')
+      const token = await accountAccessToken()
+      if (!token) return fail('stock_photos يحتاج تسجيل الدخول بحساب Pilot.')
+      const res = await fetch(`${ACCOUNT_SERVICE_URL}/functions/v1/nt-photos`, {
+        method: 'POST',
+        headers: { apikey: ACCOUNT_PUBLISHABLE_KEY, authorization: 'Bear' + 'er ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ query, count: count + 2, orientation }),
+        signal: AbortSignal.timeout(30_000)
+      })
+      const data = (await res.json().catch(() => null)) as { photos?: StockPhoto[]; provider?: string; error?: string; errors?: string[] } | null
+      if (!res.ok || !data?.photos) return fail(`تعذّر البحث عن الصور (${res.status} ${data?.error ?? ''} ${(data?.errors ?? []).join(', ')}).`.trim())
+      if (!data.photos.length) return fail(`لا توجد صور مطابقة لـ «${query}». جرّب كلمات إنجليزية أبسط أو أعم.`)
+      const cwd = ctx.cwd()
+      const dir = join(cwd, PHOTOS_DIR_REL)
+      mkdirSync(dir, { recursive: true })
+      const slug = photoSlug(query)
+      const saved: string[] = []
+      const failures: string[] = []
+      let n = 1
+      for (const photo of data.photos) {
+        if (saved.length >= count) break
+        while (existsSync(join(dir, `${slug}-${n}.jpg`))) n++
+        const rel = join(PHOTOS_DIR_REL, `${slug}-${n}.jpg`).replace(/\\/g, '/')
+        try {
+          const dims = await downloadPhoto(photo, join(cwd, rel))
+          saved.push(`- ${rel} (${dims.width}×${dims.height}) — ${photo.alt || query} — ${photo.author || 'unknown'} via ${photo.source}, ${photo.license} — ${photo.page}`)
+          n++
+        } catch (e) {
+          failures.push(`${photo.url}: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      if (!saved.length) return fail(`وُجدت صور لكن تعذّر تنزيلها:\n${failures.join('\n')}`)
+      const note = failures.length ? `\nتعذّر تنزيل ${failures.length}: ${failures.join(' | ')}` : ''
+      return ok(`حُفظت ${saved.length} صور حقيقية في المشروع (المصدر: ${data.provider}). راجعها بالقراءة قبل اعتمادها:\n${saved.join('\n')}${note}`)
+    }
+  },
   {
     name: 'generate_image',
     timeoutMs: 600_000,

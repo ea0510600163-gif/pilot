@@ -18,6 +18,8 @@ extraResources:
     to: ffmpeg/ffprobe.exe
   - from: resources/game-kit
     to: game-kit
+  - from: node_modules/three/examples/jsm
+    to: game-kit/three-addons
 asarUnpack:
   - "**/node_modules/better-sqlite3/**"
 npmRebuild: false

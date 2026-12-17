@@ -70,7 +70,7 @@ export async function createGame(opts: { cwd: string; dir: string; signal: Abort
   const three = moduleDir('three')
   for (const f of ['three.module.js', 'three.core.js']) copyFile(join(three, 'build', f), join(root, 'vendor', 'three', f), counter)
   copyFile(join(three, 'LICENSE'), join(root, 'vendor', 'three', 'LICENSE'), counter)
-  copyTree(join(three, 'examples', 'jsm'), join(root, 'vendor', 'three', 'addons'), counter)
+  copyTree(firstExisting([join(kit, 'three-addons'), join(three, 'examples', 'jsm')], 'the three.js addons'), join(root, 'vendor', 'three', 'addons'), counter)
   const rapier = moduleDir(join('@dimforge', 'rapier3d-compat'))
   copyFile(join(rapier, 'dist', 'rapier.mjs'), join(root, 'vendor', 'rapier', 'rapier.mjs'), counter)
   copyFile(join(rapier, 'LICENSE'), join(root, 'vendor', 'rapier', 'LICENSE'), counter)
