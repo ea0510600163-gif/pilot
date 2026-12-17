@@ -27,8 +27,10 @@ const isBoundary = (i: ChatItem): boolean =>
   i.kind === 'task' ||
   i.kind === 'notice'
 
+const isTurnStart = (i: ChatItem): boolean => i.kind === 'user' && !i.steer
+
 const isHardBreak = (i: ChatItem): boolean =>
-  i.kind === 'user' || i.kind === 'ask' || i.kind === 'task' || (i.kind === 'notice' && i.level === 'error')
+  isTurnStart(i) || i.kind === 'ask' || i.kind === 'task' || (i.kind === 'notice' && i.level === 'error')
 
 function rowOf(item: ChatItem): Row {
   if (item.kind === 'tool') return { type: 'tool', key: item.id, item }
@@ -117,7 +119,7 @@ export function groupTurns(segs: Segment[], running: boolean): Block[] {
   }
 
   for (const s of segs) {
-    if (s.type === 'item' && s.item.kind === 'user') { flush(); blocks.push(s); continue }
+    if (s.type === 'item' && isTurnStart(s.item)) { flush(); blocks.push(s); continue }
     if (!id) id = s.type === 'group' ? s.id : s.item.id
     cur.push(s)
   }
@@ -136,7 +138,7 @@ export interface History {
 }
 
 function lastUserIndex(items: readonly ChatItem[]): number {
-  for (let k = items.length - 1; k >= 0; k--) if (items[k].kind === 'user') return k
+  for (let k = items.length - 1; k >= 0; k--) if (isTurnStart(items[k])) return k
   return -1
 }
 

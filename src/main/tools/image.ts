@@ -107,6 +107,7 @@ interface ServerImage {
 }
 
 async function callImageFunction(body: Record<string, unknown>, timeoutMs = 180_000): Promise<{ status: number; data: Record<string, unknown> }> {
+  const { accountAccessToken } = await import('../account')
   const token = await accountAccessToken()
   if (!token) throw new Error('account_required')
   const res = await fetch(`${ACCOUNT_SERVICE_URL}/functions/v1/nt-image`, {

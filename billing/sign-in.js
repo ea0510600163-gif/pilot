@@ -36,7 +36,7 @@ const copy = {
   desktopReady: ['تم التحقق من بريدك. افتح Pilot الآن لإكمال الربط.', 'Email verified. Open Pilot now to finish connecting.'],
   signedIn: ['تم تسجيل الدخول بنجاح. أهلًا بك في Pilot!', 'Signed in successfully. Welcome to Pilot!'],
   alreadySignedIn: ['أنت مسجّل الدخول. افتح Pilot على جهازك أو حمّل المثبّت.', 'You’re signed in. Open Pilot or download the installer.'],
-  welcomeGranted: ['أهلاً بك في Pilot! حصلت على 100 كريديت مجاناً للبدء — موجودة الآن في حسابك داخل التطبيق.', 'Welcome to Pilot! You received 100 free credits to get started — they are in your account in the app now.'],
+  welcomeGranted: ['أهلاً بك في Pilot! حصلت على رصيد ترحيبي مجاني للبدء — موجودة الآن في حسابك داخل التطبيق.', 'Welcome to Pilot! You received free welcome credits to get started — they are in your account in the app now.'],
   myAccount: ['حسابي', 'My account'],
   openWeb: ['حمّل Pilot الآن', 'Download Pilot now'],
   open: ['فتح Pilot', 'Open Pilot'],

@@ -443,13 +443,6 @@ function toolCallBudgetReminder(count: number): string {
   ].join('\n')
 }
 
-function todoReminder(plan: TodoItem[]): string {
-  const head = "The todo_write tool hasn't been used recently. If you're working on tasks that would benefit from tracking progress, consider using the todo_write tool to track progress. Also consider cleaning up the todo list if has become stale and no longer matches what you are working on. Only use it if it's relevant to the current work. This is just a gentle reminder - ignore if not applicable."
-  if (!plan.length) return head
-  const list = plan.map((t) => `- [${t.status}] ${t.text}`).join('\n')
-  return `${head}\n\nHere are the existing contents of your todo list:\n\n[${list}]`
-}
-
 class RunBudgetStop extends Error {
   constructor(
     readonly reason: BudgetStopReason,
@@ -539,15 +532,12 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
   let truncations = 0
   let truncStalls = 0
   let brokenStalls = 0
-  let planReminderSent = false
   let planOpenAtEnd = false
   let budgetWarned = false
   let toolCallsTotal = 0
   let compactFailAt = -1
   let compactFailures = 0
   let compactBreakerOpen = false
-  let lastTodoStep = 0
-  let lastTodoReminderStep = -99
   let titlePromise: Promise<string> | null = null
   let derivedTitle = ''
   let cachedSystem = ''
@@ -631,8 +621,8 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       if (s.mode === 'agent' && !images.length) {
         try {
           const initShot = await desktopController.screenshot(true)
-          blocks.push({ type: 'text', text: shotStateText(initShot) })
-          if (active.current.model.vision) blocks.push({ type: 'image', mediaType: initShot.mediaType, data: initShot.data })
+          blocks.push({ type: 'text', text: shotStateText(initShot), context: true })
+          if (active.current.model.vision) blocks.push({ type: 'image', mediaType: initShot.mediaType, data: initShot.data, context: true })
         } catch (e) {
           log.warn('تعذّر التقاط لقطة سطح المكتب عند بدء الجلسة', errMsg(e))
         }
@@ -643,8 +633,8 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       const blocks: Block[] = [{ type: 'text', text: `[استئناف العمل]\n${digest ? `${digest}\n` : ''}حالة الشاشة الحالية في النص والصورة التاليين إن وُجدا.` }]
       try {
         const shot = await desktopController.screenshot(true)
-        blocks.push({ type: 'text', text: shotStateText(shot) })
-        if (active.current.model.vision) blocks.push({ type: 'image', mediaType: shot.mediaType, data: shot.data })
+        blocks.push({ type: 'text', text: shotStateText(shot), context: true })
+        if (active.current.model.vision) blocks.push({ type: 'image', mediaType: shot.mediaType, data: shot.data, context: true })
       } catch (e) {
         log.warn('تعذّر التقاط لقطة سطح المكتب عند الاستئناف', errMsg(e))
       }
@@ -665,8 +655,8 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
           ]
           try {
             const fresh = await desktopController.screenshot(true)
-            takeoverBlocks.push({ type: 'text', text: shotStateText(fresh) })
-            if (active.current.model.vision) takeoverBlocks.push({ type: 'image', mediaType: fresh.mediaType, data: fresh.data })
+            takeoverBlocks.push({ type: 'text', text: shotStateText(fresh), context: true })
+            if (active.current.model.vision) takeoverBlocks.push({ type: 'image', mediaType: fresh.mediaType, data: fresh.data, context: true })
           } catch (e) {
             log.warn('تعذّر التقاط لقطة بعد استلام التحكم', errMsg(e))
           }
@@ -799,22 +789,6 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
         }
         if (s.pending.length) continue
         const openPlan = s.plan.filter((t) => t.status !== 'done')
-        if (openPlan.length && !planReminderSent) {
-          planReminderSent = true
-          persistPush(s, [
-            {
-              role: 'user',
-              origin: 'system',
-              content: [
-                {
-                  type: 'text',
-                  text: `الخطة الحالية ما زالت تحتوي بنوداً مفتوحة:\n${openPlan.map((t) => `[${t.status}] ${t.text}`).join('\n')}\nأكمل البنود المفتوحة، أو حدّث الخطة بـ todo_write إن تغيّر المسار، أو اشرح للمستخدم صراحة ما بقي ولماذا توقَّف العمل. الإنهاء الآن يعني إيقاف الجولة عند هذه البنود.`
-                }
-              ]
-            }
-          ])
-          continue
-        }
         if (openPlan.length) planOpenAtEnd = true
         reason = 'done'
         break
@@ -839,17 +813,10 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       if (verdict.warning) {
         blocks.push({ type: 'text', text: verdict.warning })
       }
-      for (const u of uses) {
-        if (u.name === 'todo_write') lastTodoStep = step
-      }
       toolCallsTotal += uses.length
       if (!budgetWarned && settings.maxSteps > 0 && step >= Math.ceil(settings.maxSteps * 0.8)) {
         budgetWarned = true
         blocks.push({ type: 'text', text: toolCallBudgetReminder(toolCallsTotal) })
-      }
-      if (s.plan.some((t) => t.status !== 'done') && step - lastTodoStep >= 10 && step - lastTodoReminderStep >= 10) {
-        lastTodoReminderStep = step
-        blocks.push({ type: 'text', text: todoReminder(s.plan) })
       }
 
       if (s.mode === 'agent' && s.memory) {
@@ -912,7 +879,6 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
     s.running = false
     s.abort = null
     s.resumable = planOpenAtEnd || (reason !== 'done' && reason !== 'stopped')
-    if (planOpenAtEnd) emit({ t: 'notice', sessionId: s.id, level: 'warn', text: 'أُنهي الرد والخطة ما زالت تحتوي بنوداً مفتوحة — الجولة قابلة للاستئناف.' })
     const pendingAsks = [...s.asks.values()]
     s.asks.clear()
     for (const resolve of pendingAsks) resolve('')

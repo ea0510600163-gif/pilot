@@ -131,14 +131,16 @@ test('مخطط todo_write يفرض items كمصفوفة — الحارس وال�
 
 /* ───────────── 4) إعادة إرسال الخطة نفسها = نداء بلا أثر ───────────── */
 
-test('todo_write بنفس الخطة الحالية ⇒ رفض صريح بلا إعادة كتابة', async () => {
+test('todo_write بنفس الخطة الحالية ⇒ نجاح بلا أثر ولا إعادة كتابة', async () => {
   const plan = [{ id: '1', text: 'بناء الواجهة', status: 'doing' }, { id: '2', text: 'فحص البناء', status: 'pending' }]
   const c = ctx()
   c.plan = () => plan
+  let written = false
+  c.setPlan = () => { written = true }
   const r = await todo.run({ items: plan }, c)
-  assert.equal(r.isError, true)
-  assert.match(r.content, /مطابقة للحالية/)
-  assert.match(r.content, /بلا أي تغيير/)
+  assert.notEqual(r.isError, true)
+  assert.match(r.content, /بلا تغيير/)
+  assert.equal(written, false)
 })
 
 test('todo_write بتغيير حقيقي (حالة أو نص) ⇒ يمرّ (الحارس لا يمنع التقدّم)', async () => {

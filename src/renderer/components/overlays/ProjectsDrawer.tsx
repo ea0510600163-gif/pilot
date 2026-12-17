@@ -118,62 +118,63 @@ export default function ProjectsDrawer() {
   const rows = needle ? projects.filter((p) => `${p.name} ${p.description} ${p.slug} ${p.stack}`.toLowerCase().includes(needle)) : projects
   const showSkeleton = loading && projects.length === 0
 
+  const when = (ms: number) => {
+    if (!Number.isFinite(ms) || ms <= 0) return ''
+    const diff = Date.now() - ms
+    const rtf = new Intl.RelativeTimeFormat(lang === 'ar' ? 'ar' : 'en', { numeric: 'auto' })
+    const min = Math.round(diff / 60_000)
+    if (min < 60) return rtf.format(-Math.max(min, 0), 'minute')
+    const h = Math.round(min / 60)
+    if (h < 24) return rtf.format(-h, 'hour')
+    const d = Math.round(h / 24)
+    if (d < 30) return rtf.format(-d, 'day')
+    return new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(ms))
+  }
+
   return (
-    <Modal title={lang === 'ar' ? 'المشاريع' : 'Projects'} onClose={() => setOverlay(null)}>
-      <div className="space-y-3">
-        <button className="btn btn-brass w-full justify-center" onClick={() => void newSession()}><Plus size={15} /> {lang === 'ar' ? 'محادثة جديدة' : 'New chat'}</button>
-        <p className="t-sm text-mute">{lang === 'ar' ? 'محادثة بلا مشروع. يُنشئ الوكيل مجلد المشروع تلقائياً عند أول طلب بناء.' : 'A chat with no project. The agent creates the project folder automatically on the first build request.'}</p>
-        <div className="relative">
-          <Search size={14} className="pointer-events-none absolute inset-y-0 start-3 my-auto text-faint" aria-hidden />
-          <input className="field" style={{ paddingInlineStart: 'var(--sp-8)' }} value={q} onChange={(e) => setQ(e.target.value)} placeholder={lang === 'ar' ? 'ابحث بالاسم أو الوصف أو التقنية…' : 'Search by name, description, or stack…'} aria-label={lang === 'ar' ? 'بحث في المشاريع' : 'Search projects'} />
-        </div>
-        {needle && !showSkeleton && <p className="num t-2xs text-faint">{rows.length} {lang === 'ar' ? 'من' : 'of'} {projects.length}</p>}
-        {!showSkeleton && projects.length > 0 && (
-          <div className="flex items-center justify-between">
-            <p className="num t-2xs text-faint">{projects.length} {lang === 'ar' ? (projects.length === 1 ? 'مشروع' : 'مشاريع') : (projects.length === 1 ? 'project' : 'projects')}</p>
-            <button
-              className="btn btn-danger !h-7 px-2.5 t-2xs"
-              disabled={busyIds.length > 0 || anyRunning}
-              title={anyRunning ? (lang === 'ar' ? 'أوقف الجلسات الجارية أولاً' : 'Stop running sessions first') : undefined}
-              onClick={removeAll}
-            >
-              <Trash2 size={12} /> {lang === 'ar' ? 'إزالة كل المشاريع' : 'Remove all projects'}
-            </button>
+    <Modal title={lang === 'ar' ? 'المشاريع' : 'Projects'} onClose={() => setOverlay(null)} size="md">
+      <div className="projects">
+        <div className="projects-bar">
+          <div className="history-search projects-search">
+            <Search size={14} aria-hidden />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={lang === 'ar' ? 'ابحث في المشاريع' : 'Search projects'} aria-label={lang === 'ar' ? 'بحث في المشاريع' : 'Search projects'} />
           </div>
-        )}
+          <button type="button" className="btn btn-brass" onClick={() => void newSession()}><Plus size={15} /> {lang === 'ar' ? 'مشروع جديد' : 'New project'}</button>
+        </div>
 
         {showSkeleton ? (
-          <ul className="space-y-2">
+          <ul className="projects-list" aria-busy>
             {[0, 1, 2].map((i) => (
-              <li key={i} className="row-hover p-3.5">
-                <div className="skeleton h-3.5 w-1/3" />
-                <div className="skeleton mt-2 h-2.5 w-2/3" />
-                <div className="skeleton mt-2 h-2 w-1/2" />
+              <li key={i} className="project-row">
+                <div className="skeleton h-9 w-9 r-2" />
+                <div className="flex-1"><div className="skeleton h-3.5 w-1/3" /><div className="skeleton mt-2 h-2.5 w-2/3" /></div>
               </li>
             ))}
           </ul>
         ) : rows.length === 0 ? (
-          <p className="py-8 text-center t-md text-mute">
-            {needle ? (lang === 'ar' ? `لا نتائج تطابق «${q.trim()}».` : `No results matching "${q.trim()}".`) : (lang === 'ar' ? 'لا مشاريع بعد. اكتب أول طلب وسيُنشأ مجلده تلقائياً.' : 'No projects yet. Write your first request and its folder will be created automatically.')}
-          </p>
+          <div className="projects-empty">
+            <FolderOpen size={22} aria-hidden />
+            <p>{needle ? (lang === 'ar' ? `لا نتائج تطابق «${q.trim()}»` : `No results for "${q.trim()}"`) : (lang === 'ar' ? 'لا مشاريع بعد' : 'No projects yet')}</p>
+            {!needle && <span>{lang === 'ar' ? 'اطلب من الوكيل بناء أي شيء وسيظهر مشروعه هنا.' : 'Ask the agent to build anything and its project appears here.'}</span>}
+          </div>
         ) : (
-          <ul className="space-y-2" aria-busy={loading}>
+          <ul className="projects-list" aria-busy={loading}>
             {rows.map((p) => (
-              <li key={p.id} className="row-hover flex items-start gap-3 p-3.5" data-active={project?.id === p.id}>
-                <button className="min-w-0 flex-1 text-start" onClick={() => void openProject(p.id)}>
-                  <span className="flex items-center gap-2">
-                    <span className="truncate font-display t-base font-bold">{p.name}</span>
-                    <span className="badge" data-tone={p.sessionId ? 'jade' : 'mute'}>{p.sessionId ? (lang === 'ar' ? 'محادثة' : 'Chat') : (lang === 'ar' ? 'بلا محادثة' : 'No chat')}</span>
+              <li key={p.id} className="project-row" data-active={project?.id === p.id || undefined}>
+                <button type="button" className="project-main" onClick={() => void openProject(p.id)} title={p.dir}>
+                  <span className="project-icon" aria-hidden>{(p.name.trim()[0] ?? '•').toUpperCase()}</span>
+                  <span className="project-text">
+                    <span className="project-name"><bdi>{p.name}</bdi>{p.pinned && <Pin size={11} className="history-pin" aria-label={lang === 'ar' ? 'مثبّت' : 'Pinned'} />}</span>
+                    <span className="project-desc"><bdi>{p.description || p.stack || p.dir}</bdi></span>
                   </span>
-                  <span className="mt-0.5 line-clamp-2 block t-sm text-mute">{p.description}</span>
-                  <span className="mono mt-1.5 block truncate t-2xs text-faint">{p.dir}</span>
+                  <span className="project-meta num">{runningFor(p.id) ? <span className="status-dot" /> : when(p.updatedAt)}</span>
                 </button>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button className="icon-btn" data-active={p.pinned || undefined} disabled={isBusy(p.id)} title={p.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت في الأعلى' : 'Pin to top')} onClick={() => { void (async () => { setBusy(p.id, true); try { await window.nt.projects.setPinned(p.id, !p.pinned); await refreshProjects() } catch (e) { notify(lang === 'ar' ? `تعذّر التثبيت: ${errText(e)}` : `Could not pin: ${errText(e)}`, 'error') } finally { setBusy(p.id, false) } })() }}><Pin size={15} /></button>
-                  <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'شات جديد على هذا المشروع' : 'New chat on this project'} onClick={() => void openNewChatFor(p.id)}><MessageSquarePlus size={15} /></button>
-                  <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'فتح المجلد' : 'Open folder'} onClick={() => reveal(p)}><FolderOpen size={15} /></button>
-                  <button className="icon-btn" disabled={isBusy(p.id) || runningFor(p.id)} title={runningFor(p.id) ? (lang === 'ar' ? 'جلسة تعمل على هذا المشروع — أوقفها أولاً' : 'A session is running on this project — stop it first') : (lang === 'ar' ? 'تراجع إلى آخر نقطة استرجاع' : 'Revert to the last restore point')} onClick={() => undo(p)}><RotateCcw size={15} /></button>
-                  <button className="icon-btn hover:!text-coral" disabled={isBusy(p.id) || runningFor(p.id)} title={runningFor(p.id) ? (lang === 'ar' ? 'جلسة تعمل على هذا المشروع — أوقفها أولاً' : 'A session is running on this project — stop it first') : (lang === 'ar' ? 'إزالة المشروع من البرنامج' : 'Remove project from the app')} onClick={() => remove(p)}><Trash2 size={15} /></button>
+                <div className="project-actions">
+                  <button className="icon-btn" data-active={p.pinned || undefined} disabled={isBusy(p.id)} title={p.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت في الأعلى' : 'Pin to top')} onClick={() => { void (async () => { setBusy(p.id, true); try { await window.nt.projects.setPinned(p.id, !p.pinned); await refreshProjects() } catch (e) { notify(lang === 'ar' ? `تعذّر التثبيت: ${errText(e)}` : `Could not pin: ${errText(e)}`, 'error') } finally { setBusy(p.id, false) } })() }}><Pin size={14} /></button>
+                  <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'محادثة جديدة في هذا المشروع' : 'New chat in this project'} onClick={() => void openNewChatFor(p.id)}><MessageSquarePlus size={14} /></button>
+                  <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'فتح المجلد' : 'Open folder'} onClick={() => reveal(p)}><FolderOpen size={14} /></button>
+                  <button className="icon-btn" disabled={isBusy(p.id) || runningFor(p.id)} title={runningFor(p.id) ? (lang === 'ar' ? 'جلسة تعمل على هذا المشروع — أوقفها أولاً' : 'A session is running on this project — stop it first') : (lang === 'ar' ? 'تراجع إلى آخر نقطة استرجاع' : 'Revert to the last restore point')} onClick={() => undo(p)}><RotateCcw size={14} /></button>
+                  <button className="icon-btn hover:!text-coral" disabled={isBusy(p.id) || runningFor(p.id)} title={runningFor(p.id) ? (lang === 'ar' ? 'جلسة تعمل على هذا المشروع — أوقفها أولاً' : 'A session is running on this project — stop it first') : (lang === 'ar' ? 'إزالة من القائمة' : 'Remove from list')} onClick={() => remove(p)}><Trash2 size={14} /></button>
                 </div>
               </li>
             ))}
@@ -181,16 +182,16 @@ export default function ProjectsDrawer() {
         )}
         {removedFailed && <p className="t-2xs text-coral">{lang === 'ar' ? 'تعذّر تحميل قائمة المشاريع المُزالة.' : 'Could not load the removed-projects list.'}</p>}
         {removedList.length > 0 && (
-          <details className="mt-2">
-            <summary className="t-sm text-mute" style={{ cursor: 'pointer' }}>{lang === 'ar' ? `مشاريع مُزالة (${removedList.length})` : `Removed projects (${removedList.length})`}</summary>
-            <ul className="mt-2 space-y-2">
+          <details className="history-group">
+            <summary className="history-group-label">{lang === 'ar' ? `المُزالة (${removedList.length})` : `Removed (${removedList.length})`}</summary>
+            <ul className="projects-list">
               {removedList.map((p) => (
-                <li key={p.id} className="row-hover flex items-start gap-3 p-3.5">
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-display t-base font-bold">{p.name}</span>
-                    <span className="mono mt-1 block truncate t-2xs text-faint">{p.dir}</span>
+                <li key={p.id} className="project-row">
+                  <span className="project-main">
+                    <span className="project-icon" aria-hidden>{(p.name.trim()[0] ?? '•').toUpperCase()}</span>
+                    <span className="project-text"><span className="project-name"><bdi>{p.name}</bdi></span><span className="project-desc mono" dir="ltr">{p.dir}</span></span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-1">
+                  <span className="project-actions" style={{ display: 'flex' }}>
                     <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'استعادة المشروع' : 'Restore project'} onClick={() => { void (async () => { setBusy(p.id, true); try { await window.nt.projects.restore(p.id); await refreshProjects(); refreshRemoved() } catch (e) { notify(lang === 'ar' ? `تعذّرت الاستعادة: ${errText(e)}` : `Could not restore: ${errText(e)}`, 'error') } finally { setBusy(p.id, false) } })() }}><Undo2 size={15} /></button>
                     <button className="icon-btn hover:!text-coral" disabled={isBusy(p.id) || runningFor(p.id)} title={lang === 'ar' ? 'حذف نهائي مع كل محادثاته' : 'Delete permanently with all its chats'} onClick={() => {
                       void (async () => {
@@ -221,6 +222,13 @@ export default function ProjectsDrawer() {
           </details>
         )}
         {msg && <p className="t-md text-jade">{msg}</p>}
+        {!showSkeleton && projects.length > 1 && (
+          <footer className="history-footer">
+            <button type="button" className="history-wipe" disabled={busyIds.length > 0 || anyRunning} title={anyRunning ? (lang === 'ar' ? 'أوقف الجلسات الجارية أولاً' : 'Stop running sessions first') : undefined} onClick={removeAll}>
+              <Trash2 size={13} /> {lang === 'ar' ? 'إزالة كل المشاريع من القائمة' : 'Remove all projects from the list'}
+            </button>
+          </footer>
+        )}
       </div>
     </Modal>
   )

@@ -463,7 +463,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     s.pending.length = 0
     processes.killByOwner(s.id)
     s.abortAll()
-    send('agent:event', { t: 'notice', sessionId: s.id, level: 'warn', text: 'أُوقف الوكيل.' })
+    send('agent:event', { t: 'notice', sessionId: s.id, level: 'info', text: 'أوقفتَ العمل.' })
   })
   const answerQuestion = (askId: string, value: string) => {
     const session = allLive().find((s) => s.asks.has(askId))

@@ -1,4 +1,4 @@
-import { Check, Eye, FilePen, Plus, Sparkles, Trash2, WandSparkles, X } from 'lucide-react'
+import { Check, Eye, FilePen, Plus, Search, Trash2, WandSparkles, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { SkillInfo } from '@shared/types'
 import { useStore } from '@/lib/store'
@@ -25,6 +25,7 @@ export default function SkillsTab() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [savingSkill, setSavingSkill] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [q, setQ] = useState('')
 
   useEffect(() => { void refreshSkills().catch((e) => notify(lang === 'ar' ? `تعذّر تحميل المهارات: ${errText(e)}` : `Could not load skills: ${errText(e)}`, 'error')) }, [refreshSkills, notify, lang])
 
@@ -83,6 +84,8 @@ export default function SkillsTab() {
   }
 
   const creatorSkill = skills.find((s) => s.id === 'skill-creator')
+  const needle = q.trim().toLowerCase()
+  const shown = needle ? skills.filter((s) => `${s.id} ${s.label} ${s.labelAr ?? ''} ${s.description} ${s.descriptionAr ?? ''}`.toLowerCase().includes(needle)) : skills
 
   return (
     <div className="set-stack">
@@ -91,7 +94,6 @@ export default function SkillsTab() {
           className="set-editor"
           icon={WandSparkles}
           title={editingSkill.id ? (lang === 'ar' ? `تعديل المهارة: ${editingSkill.id}` : `Edit skill: ${editingSkill.id}`) : (lang === 'ar' ? 'إنشاء مهارة جديدة' : 'Create new skill')}
-          desc={lang === 'ar' ? 'المحتوى بالإنجليزية، والعنوان والوصف بالعربية للعرض فقط في الواجهة العربية.' : 'Content stays English; the Arabic title and summary are display metadata for the Arabic UI.'}
           action={<button type="button" className="icon-btn" aria-label={lang === 'ar' ? 'إغلاق المحرر' : 'Close editor'} onClick={() => { setEditingSkill(null); setEditingId(null) }}><X size={15} /></button>}
         >
           <div className="set-grid set-grid-2">
@@ -171,104 +173,97 @@ export default function SkillsTab() {
         </SectionCard>
       )}
 
-      <SectionCard
-        icon={Sparkles}
-        title={lang === 'ar' ? 'مكتبة المهارات الذكية' : 'Smart skills library'}
-        desc={lang === 'ar' ? 'المهارات تمنح النموذج خبرة متخصصة فورية. يمكنك اختيار أي مهارة مباشرة من زر (+) في صندوق الكتابة، أو إنشاء مهارات جديدة هنا.' : 'Skills give the model instant specialized expertise. Pick any skill directly from the (+) button in the composer, or create new skills here.'}
-        action={
-          <>
-            {creatorSkill && (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  addSkill(creatorSkill)
-                  setOverlay(null)
-                  notify(lang === 'ar' ? 'فُعّلت مهارة «Skill Creator» في صندوق الكتابة — صف المهارة التي تريدها (بالإنجليزية)!' : 'The "Skill Creator" skill is now active in the composer — describe the skill you want (in English)!', 'info')
-                }}
-              >
-                <WandSparkles size={14} className="text-brass-hi" /> {lang === 'ar' ? 'صنع مهارة بالوكيل' : 'Create skill with agent'}
-              </button>
-            )}
+      {!editingSkill && (
+        <div className="set-toolbar">
+          <div className="history-search">
+            <Search size={14} aria-hidden />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={lang === 'ar' ? 'ابحث في المهارات' : 'Search skills'} aria-label={lang === 'ar' ? 'بحث في المهارات' : 'Search skills'} />
+          </div>
+          {creatorSkill && (
             <button
               type="button"
-              className="btn btn-brass"
-              onClick={() => { setEditingId(null); setEditingSkill({ id: '', label: '', labelAr: '', description: '', descriptionAr: '', content: '' }) }}
+              className="btn"
+              onClick={() => {
+                addSkill(creatorSkill)
+                setOverlay(null)
+                notify(lang === 'ar' ? 'صف المهارة التي تريدها في صندوق الكتابة وسيصنعها الوكيل.' : 'Describe the skill you want in the composer and the agent will build it.', 'info')
+              }}
             >
-              <Plus size={15} /> {lang === 'ar' ? 'إضافة مهارة يدوياً' : 'Add skill manually'}
+              <WandSparkles size={14} /> {lang === 'ar' ? 'إنشاء بالوكيل' : 'Create with agent'}
             </button>
-          </>
-        }
-      >
-        <div className="set-list">
-          {skills.map((s) => {
-            const isCreator = s.id === 'skill-creator'
-            const open = expanded === s.id
-            return (
-              <div key={s.id} className="set-row set-skill" data-active={isCreator || undefined}>
-                <div className="set-skill-head">
-                  <span className="skill-avatar" data-tone={skillTone(s.id)}>{skillInitial(s.label, s.id)}</span>
-                  <div className="set-row-main">
-                    <div className="set-row-title">
-                      <strong>{skillLabel(s, lang)}</strong>
-                      <span className="mono set-row-id">{s.id}</span>
-                      {isCreator && <span className="badge" data-tone="jade">{lang === 'ar' ? 'افتراضية' : 'Default'}</span>}
-                    </div>
-                    <p className="set-row-desc">{skillDesc(s, lang)}</p>
-                  </div>
-                  <div className="set-row-actions">
+          )}
+          <button
+            type="button"
+            className="btn btn-brass"
+            onClick={() => { setEditingId(null); setEditingSkill({ id: '', label: '', labelAr: '', description: '', descriptionAr: '', content: '' }) }}
+          >
+            <Plus size={15} /> {lang === 'ar' ? 'مهارة جديدة' : 'New skill'}
+          </button>
+        </div>
+      )}
+
+      <div className="set-list">
+        {shown.length === 0 && <p className="set-empty">{lang === 'ar' ? 'لا مهارات مطابقة.' : 'No matching skills.'}</p>}
+        {shown.map((s) => {
+          const isCreator = s.id === 'skill-creator'
+          const open = expanded === s.id
+          return (
+            <div key={s.id} className="set-row set-skill">
+              <div className="set-skill-head">
+                <span className="skill-avatar" data-tone={skillTone(s.id)}>{skillInitial(s.label, s.id)}</span>
+                <div className="set-row-main">
+                  <div className="set-row-title"><span>{skillLabel(s, lang)}</span></div>
+                  <p className="set-row-desc" title={skillDesc(s, lang)}>{skillDesc(s, lang)}</p>
+                </div>
+                <div className="set-row-actions">
+                  <span className="set-row-hover flex items-center gap-0.5">
                     <button
                       type="button"
                       className="icon-btn"
                       data-active={open || undefined}
                       aria-expanded={open}
                       aria-controls={`skill-content-${s.id}`}
-                      title={lang === 'ar' ? (open ? 'إخفاء المحتوى' : 'عرض المحتوى كاملاً') : (open ? 'Hide full content' : 'View full content')}
+                      title={lang === 'ar' ? (open ? 'إخفاء المحتوى' : 'عرض المحتوى') : (open ? 'Hide content' : 'View content')}
                       onClick={() => setExpanded(open ? null : s.id)}
                     >
-                      <Eye size={15} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        addSkill(s)
-                        setOverlay(null)
-                        notify(lang === 'ar' ? `فُعّلت مهارة «${skillLabel(s, lang)}» في صندوق الكتابة` : `Skill "${skillLabel(s, lang)}" activated in the composer`, 'info')
-                      }}
-                    >
-                      {lang === 'ar' ? 'تفعيل في الشات' : 'Activate in chat'}
+                      <Eye size={14} />
                     </button>
                     <button
                       type="button"
                       className="icon-btn"
-                      title={lang === 'ar' ? 'تعديل المهارة' : 'Edit skill'}
+                      title={lang === 'ar' ? 'تعديل' : 'Edit'}
                       onClick={() => { setEditingId(s.id); setEditingSkill({ id: s.id, label: s.label, labelAr: s.labelAr ?? '', description: s.description, descriptionAr: s.descriptionAr ?? '', content: s.content }) }}
                     >
-                      <FilePen size={15} />
+                      <FilePen size={14} />
                     </button>
                     {!isCreator && (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={lang === 'ar' ? 'حذف المهارة' : 'Delete skill'}
-                        onClick={() => handleDeleteSkill(s)}
-                      >
-                        <Trash2 size={15} />
+                      <button type="button" className="icon-btn hover:!text-coral" title={lang === 'ar' ? 'حذف' : 'Delete'} onClick={() => handleDeleteSkill(s)}>
+                        <Trash2 size={14} />
                       </button>
                     )}
-                  </div>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost set-use"
+                    onClick={() => {
+                      addSkill(s)
+                      setOverlay(null)
+                      notify(lang === 'ar' ? `ستُستخدم «${skillLabel(s, lang)}» في رسالتك القادمة` : `"${skillLabel(s, lang)}" will be used in your next message`, 'info')
+                    }}
+                  >
+                    {lang === 'ar' ? 'استخدام' : 'Use'}
+                  </button>
                 </div>
-                {open && (
-                  <div id={`skill-content-${s.id}`} className="skill-content">
-                    <Md text={s.content} />
-                  </div>
-                )}
               </div>
-            )
-          })}
-        </div>
-      </SectionCard>
+              {open && (
+                <div id={`skill-content-${s.id}`} className="skill-content">
+                  <Md text={s.content} />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { Bot, Boxes, CreditCard, Gauge, Settings2, Sparkles, X, type LucideIcon } from 'lucide-react'
+import { Bot, Boxes, CreditCard, SlidersHorizontal, Sparkles, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Lang } from '@shared/types'
 import { useStore, type SettingsTab } from '@/lib/store'
@@ -12,57 +12,12 @@ import SkillsTab from './settings/SkillsTab'
 import SubscriptionTab from './settings/SubscriptionTab'
 import SystemTab from './settings/SystemTab'
 
-const SETTINGS_TABS: { id: SettingsTab; icon: LucideIcon; label: Record<Lang, string>; hint: Record<Lang, string>; desc: Record<Lang, string> }[] = [
-  {
-    id: 'providers',
-    icon: Boxes,
-    label: { ar: 'المزوّدون والنماذج', en: 'Providers & models' },
-    hint: { ar: 'الاتصال والمفاتيح', en: 'Connections & keys' },
-    desc: {
-      ar: 'مزوّدات الذكاء الاصطناعي ومفاتيحها ونماذجها — كل ما يصل التطبيق بالمحرّك في مكان واحد.',
-      en: 'AI providers, their keys and models — everything that connects the app to the engine in one place.'
-    }
-  },
-  {
-    id: 'prompts',
-    icon: Bot,
-    label: { ar: 'برومنت الوكلاء', en: 'Agent prompts' },
-    hint: { ar: 'الدليل والتوجيه', en: 'Guides & briefing' },
-    desc: {
-      ar: 'الدليل التعريفي الذي يقود الوكيل في وضع البناء، ووضع التحكم بالكمبيوتر، وتوجيهك الشخصي الدائم.',
-      en: 'The reference guide that drives the agent in build mode and computer-control mode, plus your standing briefing.'
-    }
-  },
-  {
-    id: 'skills',
-    icon: Sparkles,
-    label: { ar: 'المهارات', en: 'Skills' },
-    hint: { ar: 'خبرات جاهزة', en: 'Ready expertise' },
-    desc: {
-      ar: 'مكتبة الخبرات المتخصصة التي تُلحق بالنموذج فوراً، مع إنشاء المهارات وتعديلها وتفعيلها.',
-      en: 'A library of specialized expertise attached to the model instantly — create, edit, and activate skills.'
-    }
-  },
-  {
-    id: 'subscription',
-    icon: CreditCard,
-    label: { ar: 'الاشتراك', en: 'Subscription' },
-    hint: { ar: 'الباقات والرصيد', en: 'Plans & credits' },
-    desc: {
-      ar: 'باقتك الحالية ورصيد الكريدت، والباقات المتاحة — كل ما يتعلق باشتراكك في مكان واحد.',
-      en: 'Your current plan, credit balance, and available plans — everything about your subscription in one place.'
-    }
-  },
-  {
-    id: 'system',
-    icon: Gauge,
-    label: { ar: 'البيئة والحدود', en: 'Environment & limits' },
-    hint: { ar: 'الصلاحيات والتشغيل', en: 'Permissions & runtime' },
-    desc: {
-      ar: 'صلاحيات الأدوات، المظهر، اللغة، مجلد العمل، وسقوف التشغيل — إعدادات الجهاز والجلسة.',
-      en: 'Tool permissions, appearance, language, workspace folder, and runtime ceilings — device and session settings.'
-    }
-  }
+const SETTINGS_TABS: { id: SettingsTab; icon: LucideIcon; label: Record<Lang, string> }[] = [
+  { id: 'system', icon: SlidersHorizontal, label: { ar: 'عام', en: 'General' } },
+  { id: 'subscription', icon: CreditCard, label: { ar: 'الحساب والاشتراك', en: 'Account & billing' } },
+  { id: 'providers', icon: Boxes, label: { ar: 'النماذج', en: 'Models' } },
+  { id: 'skills', icon: Sparkles, label: { ar: 'المهارات', en: 'Skills' } },
+  { id: 'prompts', icon: Bot, label: { ar: 'التعليمات', en: 'Instructions' } }
 ]
 
 export default function SettingsModal() {
@@ -119,16 +74,12 @@ export default function SettingsModal() {
   const active = SETTINGS_TABS.find((t) => t.id === settingsTab) ?? SETTINGS_TABS[0]
 
   return (
-    <Modal key="settings" title={L(lang, 'الإعدادات', 'Settings')} onClose={() => void tryCloseSettings()} size="lg" bare>
+    <Modal key="settings" title={L(lang, 'الإعدادات', 'Settings')} onClose={() => void tryCloseSettings()} size="md" bare>
       <div className="set-shell">
         <aside className="set-rail">
-          <div className="set-brand">
-            <span className="set-emblem"><Settings2 size={19} /></span>
-            <h2 className="set-brand-title">{L(lang, 'الإعدادات', 'Settings')}</h2>
-          </div>
-
+          <h2 className="set-brand-title">{L(lang, 'الإعدادات', 'Settings')}</h2>
           <nav className="set-nav" role="tablist" aria-orientation="vertical" aria-label={lang === 'ar' ? 'أقسام الإعدادات' : 'Settings sections'}>
-            {SETTINGS_TABS.map(({ id, icon: Icon, label, hint }) => (
+            {SETTINGS_TABS.map(({ id, icon: Icon, label }) => (
               <button
                 key={id}
                 type="button"
@@ -139,28 +90,17 @@ export default function SettingsModal() {
                 onClick={() => void trySwitchTab(id)}
                 className="set-nav-item"
               >
-                <span className="set-nav-icon"><Icon size={16} /></span>
-                <span className="set-nav-text">
-                  <span className="set-nav-label">{label[lang]}</span>
-                  <span className="set-nav-hint">{hint[lang]}</span>
-                </span>
+                <Icon size={16} />
+                <span>{label[lang]}</span>
               </button>
             ))}
           </nav>
-
-          <div className="set-rail-foot">
-            <span className="set-kbd">Esc</span>
-            <span>{lang === 'ar' ? 'للإغلاق' : 'to close'}</span>
-          </div>
         </aside>
 
         <div className="set-main">
           <header className="set-main-head">
-            <div>
-              <h3 className="set-main-title">{active.label[lang]}</h3>
-              <p className="set-main-desc">{active.desc[lang]}</p>
-            </div>
-            <button className="icon-btn set-close" onClick={() => void tryCloseSettings()} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}><X size={17} /></button>
+            <h3 className="set-main-title">{active.label[lang]}</h3>
+            <button className="icon-btn" onClick={() => void tryCloseSettings()} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}><X size={17} /></button>
           </header>
 
           <div className="set-scroll" key={settingsTab} id={`settings-panel-${active.id}`} role="tabpanel" aria-labelledby={`settings-tab-${active.id}`}>

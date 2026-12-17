@@ -116,7 +116,7 @@ export function useComposerKit({ text, updateText, ta, onLayout }: { text: strin
       { id: 'skills', label: L(lang, 'إدارة المهارات', 'Manage skills'), hint: L(lang, 'مكتبة المهارات وإنشاء مهارة جديدة', 'Skill library and creating a new skill'), run: () => openSettingsTab('skills') },
       { id: 'connectors', label: L(lang, 'الموصلات', 'Connectors'), hint: L(lang, 'ربط المنصات وإدارتها', 'Connect and manage platforms'), run: () => useStore.getState().setOverlay('integrations') },
       { id: 'prompt', label: L(lang, 'تخصيص برومنت الوكلاء', 'Customize agent prompts'), hint: L(lang, 'برومنت الوكيل الباني والمتحكّم بالكمبيوتر', 'Builder and computer-control agent prompts'), run: () => openSettingsTab('prompts') },
-      { id: 'settings', label: L(lang, 'الإعدادات', 'Settings'), hint: L(lang, 'المزوّدون والنماذج والحدود', 'Providers, models, and limits'), run: () => openSettingsTab('providers') },
+      { id: 'settings', label: L(lang, 'الإعدادات', 'Settings'), hint: L(lang, 'اللغة والمظهر والنماذج', 'Language, appearance and models'), run: () => openSettingsTab('system') },
       { id: 'projects', label: L(lang, 'المشاريع', 'Projects'), hint: L(lang, 'فتح درج المشاريع', 'Open the projects drawer'), run: () => useStore.getState().setOverlay('projects') },
       { id: 'new', label: L(lang, 'محادثة جديدة', 'New chat'), hint: L(lang, 'بدء شات فارغ', 'Start an empty chat'), run: () => void useStore.getState().newSession() },
       { id: 'plan', label: L(lang, 'وضع الخطة', 'Plan mode'), hint: L(lang, 'فحص وعرض خطة دون تنفيذ', 'Inspect and present a plan without executing'), run: () => void applyPermissionMode('plan') },

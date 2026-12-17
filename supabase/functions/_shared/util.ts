@@ -66,10 +66,13 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3)
 }
 
-export function creditsFor(inputTokens: number, outputTokens: number, rates: CreditRates): number {
+export function costUsd(inputTokens: number, outputTokens: number, rates: CreditRates): number {
   if (!Number.isSafeInteger(inputTokens) || inputTokens < 0 || !Number.isSafeInteger(outputTokens) || outputTokens < 0) {
     throw new Error('invalid_token_count')
   }
-  const cost = (inputTokens / 1_000_000) * rates.inputPerMillion + (outputTokens / 1_000_000) * rates.outputPerMillion
-  return Math.max(1, Math.ceil(cost / rates.creditUsd))
+  return (inputTokens / 1_000_000) * rates.inputPerMillion + (outputTokens / 1_000_000) * rates.outputPerMillion
+}
+
+export function creditsFor(inputTokens: number, outputTokens: number, rates: CreditRates): number {
+  return Math.max(1, Math.ceil(costUsd(inputTokens, outputTokens, rates) / rates.creditUsd))
 }

@@ -1,4 +1,4 @@
-import { Archive, CreditCard, FolderKanban, GitFork, History, MessageSquare, MessageSquarePlus, Moon, Pencil, Pin, Plug, RotateCcw, Search, Settings2, Sparkles, Sun, Trash2 } from 'lucide-react'
+import { Archive, CreditCard, FolderKanban, GitFork, History, MessageSquarePlus, Moon, Pencil, Pin, Plug, RotateCcw, Search, Settings2, Sparkles, Sun, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { SessionInfo, SessionSearchHit } from '@shared/types'
 import AccountChip from './AccountChip'
@@ -9,6 +9,40 @@ import { useStore } from '@/lib/store'
 import { useTheme } from '@/lib/theme'
 
 export type WorkspaceLayout = 'split' | 'chat' | 'stage'
+
+type Bucket = 'pinned' | 'today' | 'yesterday' | 'week' | 'month' | 'older'
+
+const BUCKET_LABEL: Record<Bucket, [string, string]> = {
+  pinned: ['المثبّتة', 'Pinned'],
+  today: ['اليوم', 'Today'],
+  yesterday: ['أمس', 'Yesterday'],
+  week: ['آخر 7 أيام', 'Previous 7 days'],
+  month: ['آخر 30 يوماً', 'Previous 30 days'],
+  older: ['أقدم', 'Older']
+}
+
+function bucketOf(s: SessionInfo, now: Date): Bucket {
+  if (s.pinned) return 'pinned'
+  const at = Number.isFinite(s.updatedAt) ? s.updatedAt : 0
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const day = 86_400_000
+  if (at >= startToday) return 'today'
+  if (at >= startToday - day) return 'yesterday'
+  if (at >= startToday - 7 * day) return 'week'
+  if (at >= startToday - 30 * day) return 'month'
+  return 'older'
+}
+
+function grouped(list: SessionInfo[]): Array<[Bucket, SessionInfo[]]> {
+  const now = new Date()
+  const order: Bucket[] = ['pinned', 'today', 'yesterday', 'week', 'month', 'older']
+  const map = new Map<Bucket, SessionInfo[]>()
+  for (const s of list) {
+    const b = bucketOf(s, now)
+    map.set(b, [...(map.get(b) ?? []), s])
+  }
+  return order.filter((b) => map.has(b)).map((b) => [b, map.get(b) ?? []])
+}
 
 export default function WorkspaceRail({ onLayout }: {
   onLayout: (layout: WorkspaceLayout) => void
@@ -82,7 +116,7 @@ export default function WorkspaceRail({ onLayout }: {
 
   const wipe = async () => {
     const ok = await confirmAction({
-      title: lang === 'ar' ? 'حذف كل الشاتات' : 'Delete all chats',
+      title: lang === 'ar' ? 'حذف كل المحادثات' : 'Delete all chats',
       message: lang === 'ar' ? 'سيُحذف سجل كل المحادثات دفعة واحدة — ما عدا الشات الجاري تنفيذه، ويُفتح شات جديد عِوضاً عن المحذوف المفتوح. لا يمكن التراجع عن الحذف.' : 'All chat history will be deleted at once — except the chat currently running, and a new chat will open in place of the deleted open one. Deletion cannot be undone.',
       confirmLabel: lang === 'ar' ? 'حذف الكل' : 'Delete all',
       tone: 'coral'
@@ -150,11 +184,10 @@ export default function WorkspaceRail({ onLayout }: {
             aria-label={lang === 'ar' ? 'عنوان المحادثة' : 'Chat title'}
           />
         ) : (
-          <button type="button" className="history-main" disabled={disabledMain} onClick={() => void act(() => useStore.getState().loadSession(s.id), s.id)}>
-            <MessageSquare size={16} className="shrink-0" />
-            <span className="history-title"><bdi>{s.title || (lang === 'ar' ? 'محادثة بلا عنوان' : 'Untitled chat')}</bdi>{s.pinned && <Pin size={11} className="history-pin" />}<small dir="auto">{Number.isFinite(s.updatedAt) && s.updatedAt > 0 ? new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(s.updatedAt)) : ''}</small></span>
-            {s.mode === 'agent' && <span className="badge" data-tone="sky">{lang === 'ar' ? 'تحكم' : 'Control'}</span>}
-            {s.running ? <span className="status-dot" /> : unread && <span className="unread-dot" />}
+          <button type="button" className="history-main" disabled={disabledMain} title={s.title} onClick={() => void act(() => useStore.getState().loadSession(s.id), s.id)}>
+            {s.running ? <span className="status-dot" /> : unread ? <span className="unread-dot" /> : null}
+            <bdi className="history-title">{s.title || (lang === 'ar' ? 'محادثة بلا عنوان' : 'Untitled chat')}</bdi>
+            {s.mode === 'agent' && <span className="history-kind">{lang === 'ar' ? 'تحكم' : 'Control'}</span>}
           </button>
         )}
         <div className="history-actions">
@@ -185,14 +218,17 @@ export default function WorkspaceRail({ onLayout }: {
       </div>
       <button className="rail-action" aria-label={lang === 'ar' ? 'الاشتراك' : 'Subscription'} title={lang === 'ar' ? 'الاشتراك والرصيد' : 'Subscription & credits'} onClick={() => { void window.nt.account.openCheckout(null).catch((e) => useStore.getState().notify(lang === 'ar' ? `تعذّر فتح صفحة الدفع: ${e instanceof Error ? e.message : String(e)}` : `Could not open checkout: ${e instanceof Error ? e.message : String(e)}`, 'error')) }}><CreditCard size={18} /><span>{lang === 'ar' ? 'الاشتراك' : 'Subscription'}</span></button>
       <button className="rail-action" aria-label={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} title={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} onClick={toggle}>{effective === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
-      <button className="rail-action" aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'} title={lang === 'ar' ? 'الإعدادات' : 'Settings'} onClick={() => openSettingsTab('providers')}><Settings2 size={18} /></button>
+      <button className="rail-action" aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'} title={lang === 'ar' ? 'الإعدادات' : 'Settings'} onClick={() => openSettingsTab('system')}><Settings2 size={18} /></button>
       <AccountChip rail />
       {history && (
         <div className="history-backdrop" onClick={() => setHistory(false)} onKeyDown={(e) => { if (e.key === 'Escape') setHistory(false) }}>
           <section ref={historyPanel} tabIndex={-1} role="dialog" aria-modal="true" className="history-panel pop rise" aria-label={lang === 'ar' ? 'المحادثات المحفوظة' : 'Saved chats'} onClick={(e) => e.stopPropagation()}>
-            <header><strong>{lang === 'ar' ? 'كل المحادثات' : 'All chats'}</strong><button className="btn btn-ghost" onClick={() => setHistory(false)}>{lang === 'ar' ? 'إغلاق' : 'Close'}</button></header>
-            <button className="btn btn-brass mt-2 w-full justify-center" disabled={busy || (mode === 'agent' && agentBusy)} onClick={() => void act(() => useStore.getState().newSession())}><MessageSquarePlus size={14} /> {mode === 'agent' ? (lang === 'ar' ? 'شات وكيل جديد' : 'New agent chat') : (lang === 'ar' ? 'محادثة جديدة' : 'New chat')}</button>
-            <div className="history-search mt-3">
+            <header>
+              <strong>{lang === 'ar' ? 'المحادثات' : 'Chats'}</strong>
+              <button type="button" className="icon-btn" aria-label={lang === 'ar' ? 'إغلاق' : 'Close'} title={lang === 'ar' ? 'إغلاق' : 'Close'} onClick={() => setHistory(false)}><X size={16} /></button>
+            </header>
+            <button type="button" className="history-new" disabled={busy || (mode === 'agent' && agentBusy)} onClick={() => void act(() => useStore.getState().newSession())}><MessageSquarePlus size={15} /> {mode === 'agent' ? (lang === 'ar' ? 'شات وكيل جديد' : 'New agent chat') : (lang === 'ar' ? 'محادثة جديدة' : 'New chat')}</button>
+            <div className="history-search">
               <Search size={14} aria-hidden />
               <input value={sq} onChange={(e) => setSq(e.target.value)} placeholder={lang === 'ar' ? 'ابحث بالعنوان أو المحتوى…' : 'Search by title or content…'} aria-label={lang === 'ar' ? 'بحث في المحادثات' : 'Search chats'} />
             </div>
@@ -204,29 +240,38 @@ export default function WorkspaceRail({ onLayout }: {
                   <p className="text-mute t-sm">{lang === 'ar' ? `لا نتائج تطابق «${sq.trim()}».` : `No results matching "${sq.trim()}".`}</p>
                 ) : (
                   hits.map((h) => (
-                    <button key={h.sessionId} type="button" className="history-main w-full" data-active={h.sessionId === sessionId || undefined} onClick={() => void act(() => useStore.getState().loadSession(h.sessionId), h.sessionId)}>
-                      <MessageSquare size={16} className="shrink-0" />
-                      <span className="history-title"><bdi>{h.title}</bdi><small><bdi>{h.snippet}</bdi></small></span>
-                      {h.archived && <span className="badge" data-tone="mute">{lang === 'ar' ? 'مؤرشفة' : 'Archived'}</span>}
+                    <button key={h.sessionId} type="button" className="history-hit" data-active={h.sessionId === sessionId || undefined} onClick={() => void act(() => useStore.getState().loadSession(h.sessionId), h.sessionId)}>
+                      <bdi className="history-title">{h.title}</bdi>
+                      <bdi className="history-snippet">{h.snippet}</bdi>
+                      {h.archived && <span className="history-kind">{lang === 'ar' ? 'مؤرشفة' : 'Archived'}</span>}
                     </button>
                   ))
                 )
               ) : (
                 <>
-                  {!shown.length && <p className="text-mute">{lang === 'ar' ? 'لا محادثات محفوظة بعد.' : 'No saved chats yet.'}</p>}
-                  {activeList.map(renderRow)}
+                  {!shown.length && <p className="history-empty">{lang === 'ar' ? 'لا محادثات محفوظة بعد.' : 'No saved chats yet.'}</p>}
+                  {grouped(activeList).map(([bucket, list]) => (
+                    <div key={bucket} className="history-group">
+                      <h3 className="history-group-label">{lang === 'ar' ? BUCKET_LABEL[bucket][0] : BUCKET_LABEL[bucket][1]}</h3>
+                      {list.map(renderRow)}
+                    </div>
+                  ))}
                   {archivedList.length > 0 && (
-                    <details className="mt-3">
-                      <summary className="t-sm text-mute" style={{ cursor: 'pointer' }}>{lang === 'ar' ? `مؤرشفة (${archivedList.length})` : `Archived (${archivedList.length})`}</summary>
-                      <div className="mt-2">{archivedList.map(renderRow)}</div>
+                    <details className="history-group">
+                      <summary className="history-group-label">{lang === 'ar' ? `المؤرشفة (${archivedList.length})` : `Archived (${archivedList.length})`}</summary>
+                      {archivedList.map(renderRow)}
                     </details>
                   )}
                 </>
               )}
             </div>
-            <button className="btn btn-danger mt-2 w-full justify-center" disabled={busy || (running && mode === 'agent')} onClick={() => void wipe()}>
-              <Trash2 size={14} /> {lang === 'ar' ? 'حذف كل الشاتات' : 'Delete all chats'}
-            </button>
+            {shown.length > 0 && (
+              <footer className="history-footer">
+                <button type="button" className="history-wipe" disabled={busy || (running && mode === 'agent')} onClick={() => void wipe()}>
+                  <Trash2 size={13} /> {lang === 'ar' ? 'حذف كل المحادثات' : 'Delete all chats'}
+                </button>
+              </footer>
+            )}
           </section>
         </div>
       )}

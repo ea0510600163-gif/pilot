@@ -1,4 +1,4 @@
-import { AlertTriangle, FileText, FolderOpen, LoaderCircle, Mic, RotateCcw, SendHorizontal, Sparkles, Square, X } from 'lucide-react'
+import { AlertTriangle, FileText, FolderOpen, LoaderCircle, Mic, RotateCcw, ArrowUp, Sparkles, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Lang, Phase, PickedFile, PickedFolder } from '@shared/types'
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, validateImages } from '@shared/images'
@@ -380,10 +380,10 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
             noModel
               ? L(lang, 'اختر نموذجاً من الأعلى أولاً', 'Pick a model above first')
               : skillsPlaceholder(lang, activeSkills) ?? (running
-                ? L(lang, 'اكتب توجيهاً يصل للوكيل في خطوته القادمة…', 'Write a steer message for the agent’s next step…')
+                ? L(lang, 'أضف توجيهاً للوكيل…', 'Add a note for the agent…')
                 : mode === 'agent'
-                  ? L(lang, 'اطلب من الإيجنت فتح أي برنامج أو تنفيذ مهمة على جهازك…', 'Ask the agent to open any app or perform a task on your device…')
-                  : L(lang, 'اكتب رسالتك… / للمهارات و @ للموصلات', 'Type your message… / for skills, @ for connectors'))
+                  ? L(lang, 'ماذا تريد أن أنجز على جهازك؟', 'What should I do on your PC?')
+                  : L(lang, 'اكتب رسالتك…', 'Message Pilot…'))
           }
           className={`block max-h-[200px] w-full resize-none bg-transparent pb-1 pt-0.5 outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:bg-bg/40 disabled:opacity-45 ${text ? '' : lang === 'ar' ? 'text-right' : 'text-left'}`}
         />
@@ -418,14 +418,14 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
             }}
           />
 
-          <span className="flex min-w-0 items-center gap-2 t-xs text-mute">
-            {phase === 'retrying'
-              ? <span className="retry-dot" aria-hidden />
-              : running ? <LoaderCircle size={13} className="spin shrink-0 text-brass" /> : <span className="size-1.5 shrink-0 r-full bg-jade" />}
-            <span className={`truncate ${phase === 'retrying' ? 'retry-live' : ''}`}>{phaseLabel || phaseOf(lang, phase)}{
-              phase === 'retrying' ? <span className="retry-ellipsis" aria-hidden><i>.</i><i>.</i><i>.</i></span> : null
-            }</span>
-          </span>
+          {(running || phase === 'retrying' || phase === 'stopping') && (
+            <span className="flex min-w-0 items-center gap-2 t-xs text-mute" role="status">
+              {phase === 'retrying' ? <span className="retry-dot" aria-hidden /> : <LoaderCircle size={13} className="spin shrink-0 text-brass" />}
+              <span className={`truncate ${phase === 'retrying' ? 'retry-live' : ''}`}>{phaseLabel || phaseOf(lang, phase)}{
+                phase === 'retrying' ? <span className="retry-ellipsis" aria-hidden><i>.</i><i>.</i><i>.</i></span> : null
+              }</span>
+            </span>
+          )}
           <span className="flex-1" />
           {dictation.recording ? (
             <div className="dictation-cluster" role="status" aria-label={L(lang, 'التسجيل الصوتي جارٍ', 'Recording')}>
@@ -489,14 +489,15 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
               )}
             </div>
           )}
-          {anyRunning && (
-            <button className="btn btn-danger h-[var(--sp-8)]! px-[var(--sp-3)]!" onClick={() => void stop()} title={L(lang, 'إيقاف فوري', 'Stop immediately')}>
-              <Square size={12} fill="currentColor" /> {L(lang, 'إيقاف', 'Stop')}
+          {anyRunning && !canSubmit ? (
+            <button type="button" className="composer-send composer-stop" onClick={() => void stop()} title={L(lang, 'إيقاف', 'Stop')} aria-label={L(lang, 'إيقاف العمل', 'Stop the agent')}>
+              <Square size={11} fill="currentColor" />
+            </button>
+          ) : (
+            <button type="button" className="composer-send" disabled={!canSubmit} onClick={() => void submit()} title={running ? L(lang, 'إرسال التوجيه', 'Send note') : L(lang, 'إرسال', 'Send')} aria-label={running ? L(lang, 'إرسال التوجيه', 'Send note') : L(lang, 'إرسال', 'Send')}>
+              <ArrowUp size={16} />
             </button>
           )}
-          <button className="btn btn-brass composer-send" disabled={!canSubmit} onClick={() => void submit()}>
-            {running ? L(lang, 'توجيه', 'Steer') : L(lang, 'إرسال', 'Send')} <SendHorizontal size={14} className="-scale-x-100" />
-          </button>
         </div>
       </div>
       {mode === 'studio' && (wide || !hasMessages) && <div className="composer-dock"><ProjectPicker /></div>}

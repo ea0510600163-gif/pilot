@@ -48,13 +48,18 @@ export function toChatItems(msgs: Msg[]): ChatItem[] {
   for (let mi = 0; mi < msgs.length; mi++) {
     const m = msgs[mi]
     if (m.role === 'user') {
-      const text = m.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n').trim()
-      const images = m.content.flatMap((b) => (b.type === 'image' ? [`data:${b.mediaType};base64,${b.data}`] : []))
-      if (!text && !images.length) continue
       const origin = originOf(m)
-      if (origin === 'human') items.push({ kind: 'user', id: `u${n++}`, text: text.replace(/^\[توجيه من المستخدم[^\]]*\]\s*/, ''), images: images.length ? images : undefined, at: m.at, msg: mi })
-      else if (origin === 'compaction') items.push({ kind: 'notice', id: `n${n++}`, level: 'info', text: 'جرى تلخيص الجزء القديم من المحادثة لتوفير السياق.', task: curTask, taskText: curTaskText })
-      else items.push({ kind: 'notice', id: `n${n++}`, level: 'info', text, task: curTask, taskText: curTaskText })
+      if (origin === 'compaction') {
+        items.push({ kind: 'notice', id: `n${n++}`, level: 'info', text: 'جرى تلخيص الجزء القديم من المحادثة لتوفير السياق.', task: curTask, taskText: curTaskText })
+        continue
+      }
+      if (origin !== 'human') continue
+      const own = m.content.filter((b) => !(b.type === 'text' || b.type === 'image') || !b.context)
+      const text = own.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n').trim()
+      const images = own.flatMap((b) => (b.type === 'image' ? [`data:${b.mediaType};base64,${b.data}`] : []))
+      if (!text && !images.length) continue
+      const steer = /^\[توجيه من المستخدم[^\]]*\]/.test(text)
+      items.push({ kind: 'user', id: `u${n++}`, text: text.replace(/^\[توجيه من المستخدم[^\]]*\]\s*/gm, ''), images: images.length ? images : undefined, at: m.at, msg: mi, ...(steer ? { steer } : {}) })
     } else {
       const hasThinking = m.content.some((b) => b.type === 'thinking' && b.text.trim() && opaqueReasoning(b.text) !== true)
       const hasText = m.content.some((b) => b.type === 'text' && b.text.trim())

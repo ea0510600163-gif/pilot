@@ -170,7 +170,7 @@ async function projectSection(p: ProjectInfo, plan: TodoItem[], workspaceRoot: s
     .join('\n\n')
 }
 
-const SHELL_LINE = 'Shell for run_command: Windows PowerShell (powershell.exe 5.1; pwsh 7 when installed — see Device fingerprint). run_command starts in the bound project folder, or the workspace root when no project is bound; file tools resolve relative paths from the same folder. A chained command reports the exit code of its last native command.'
+const SHELL_LINE = 'Shell for run_command: pwsh 7 when installed, otherwise Windows PowerShell (powershell.exe 5.1) — see Device fingerprint. Under powershell.exe 5.1, double quotes embedded in an argument passed to a native program (python -c, node -e, a JSON argument) are stripped before the program receives them, so inline code containing quotes reaches the program altered; the same code saved with write_file and run as a file arrives intact. run_command starts in the bound project folder, or the workspace root when no project is bound; file tools resolve relative paths from the same folder. A chained command reports the exit code of its last native command.'
 
 export interface PromptSection {
   name: string

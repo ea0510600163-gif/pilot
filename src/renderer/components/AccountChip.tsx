@@ -121,7 +121,7 @@ export default function AccountChip({ rail = false }: { rail?: boolean }) {
   const initial = (account.email ?? '?').charAt(0).toUpperCase()
   const railTitle = walletError
     ? L(lang, 'تعذّر تحديث الرصيد؛ قد لا تكون البيانات محدثة.', 'Could not refresh credits; the balance may be out of date.')
-    : `${account.email ?? ''}${wallet && !walletError ? ` · ${wallet.lifetime_access ? '∞' : wallet.available.toLocaleString()} ${L(lang, 'كريديت', 'credits')}` : ''}`
+    : `${account.email ?? ''}${wallet && !walletError ? ` · ${wallet.lifetime_access ? '∞' : Math.max(0, wallet.credits).toLocaleString()} ${L(lang, 'كريدت', 'credits')}` : ''}`
   return (
     <span ref={ref} className={rail ? 'no-drag relative flex justify-center' : 'no-drag relative flex items-center gap-1'}>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={L(lang, 'الحساب والاشتراك', 'Account & subscription')} className={rail ? 'rail-action' : 'flex items-center gap-2 px-3 t-sm text-mute transition-colors hover:text-ink'} title={rail ? railTitle : walletError ? L(lang, 'تعذّر تحديث الرصيد؛ قد لا تكون البيانات محدثة.', 'Could not refresh credits; the balance may be out of date.') : account.email ?? ''}>
@@ -131,12 +131,12 @@ export default function AccountChip({ rail = false }: { rail?: boolean }) {
         </span>
         {rail ? <span>{L(lang, 'الحساب', 'Account')}</span> : <>
           {loading ? <LoaderCircle size={13} className="spin" /> : walletError ? <AlertCircle size={13} className="text-coral" /> : <Wallet size={13} />}
-          {!loading && wallet && !walletError && <span dir="ltr">{wallet.lifetime_access ? '∞' : wallet.available.toLocaleString()}</span>}
+          {!loading && wallet && !walletError && <span dir="ltr">{wallet.lifetime_access ? '∞' : Math.max(0, wallet.credits).toLocaleString()}</span>}
           {walletError && <span>{L(lang, 'الرصيد غير متاح', 'Balance unavailable')}</span>}
           <span className="max-w-[180px] truncate" dir="ltr">{account.email}</span>
           <ChevronDown size={13} className={`shrink-0 text-faint transition ${open ? 'rotate-180' : ''}`} />
         </>}
-        <span className="sr-only">{L(lang, 'الحساب والرصيد المتاح', 'Account and available credits')}</span>
+        <span className="sr-only">{L(lang, 'الحساب والرصيد', 'Account and credits')}</span>
       </button>
       {open && (
         <div className={`pop rise absolute z-50 w-72 r-4 p-2 ${rail ? 'bottom-0 right-full mr-[var(--sp-2)]' : 'end-0 top-full mt-[var(--sp-2)]'}`} role="menu" aria-label={L(lang, 'الحساب', 'Account')} onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false) }}>
@@ -146,7 +146,7 @@ export default function AccountChip({ rail = false }: { rail?: boolean }) {
               <span className="block max-w-[190px] truncate t-sm font-semibold text-ink" dir="ltr">{account.email}</span>
               <span className="block t-xs text-mute">
                 {wallet && !walletError
-                  ? `${planLabel(wallet.plan_id)} · ${wallet.lifetime_access ? '∞' : wallet.available.toLocaleString()} ${L(lang, 'كريديت متاح', 'credits available')}`
+                  ? `${planLabel(wallet.plan_id)} · ${wallet.lifetime_access ? '∞' : Math.max(0, wallet.credits).toLocaleString()} ${L(lang, 'كريدت', 'credits')}`
                   : L(lang, 'تعذّر تحديث الرصيد', 'Balance unavailable')}
               </span>
             </span>

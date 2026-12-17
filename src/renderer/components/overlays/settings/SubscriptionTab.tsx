@@ -171,8 +171,8 @@ export default function SubscriptionTab() {
           <strong className="sub-current-plan">{planLabel(wallet.plan_id)}</strong>
           {wallet.lifetime_access && <span className="badge" data-tone="jade">{L(lang, 'دائم — مالك البرنامج', 'Lifetime — program owner')}</span>}
           <p className="set-hint">{L(lang, 'حالة الاشتراك:', 'Subscription status:')} {statusLabels[wallet.subscription_status] ?? wallet.subscription_status}</p>
-          <p className="set-hint">{L(lang, 'الرصيد المتاح:', 'Available credits:')} <strong dir="ltr">{wallet.lifetime_access ? '∞' : wallet.available.toLocaleString()}</strong></p>
-          {wallet.reserved > 0 && <p className="set-hint">{L(lang, 'منه محجوز حاليًا:', 'Currently reserved:')} <strong dir="ltr">{wallet.reserved.toLocaleString()}</strong></p>}
+          <p className="set-hint">{L(lang, 'الرصيد:', 'Balance:')} <strong dir="ltr">{wallet.lifetime_access ? '∞' : Math.max(0, wallet.credits).toLocaleString()}</strong></p>
+          {wallet.reserved > 0 && <p className="set-hint">{L(lang, 'قيد الاستخدام في الطلب الجاري (يُخصم منه المستهلك فعلياً فقط):', 'Held for the running request (only actual usage is deducted):')} <strong dir="ltr">{wallet.reserved.toLocaleString()}</strong></p>}
           {wallet.current_period_end && <p className="set-hint">{L(lang, 'الاشتراك الحالي حتى:', 'Current period ends:')} <strong dir="ltr">{new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { dateStyle: 'medium' }).format(new Date(wallet.current_period_end))}</strong></p>}
         </div></div>}
         {error && <p role="alert" className="set-hint">{L(lang, 'تعذّر تحديث بيانات الاشتراك؛ أخفينا الرصيد حتى لا نعرض قيمة قديمة على أنها مؤكدة.', 'Subscription details could not be refreshed; the balance is hidden so an old value is not shown as current.')}</p>}

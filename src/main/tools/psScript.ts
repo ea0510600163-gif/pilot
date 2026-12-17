@@ -53,10 +53,10 @@ interface PowerShellChoice {
 
 function resolveWindowsPowerShell(): PowerShellChoice {
   const candidates = [
-    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    'C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe',
     'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
-    'C:\\Program Files\\PowerShell\\7-preview\\pwsh.exe'
+    'C:\\Program Files\\PowerShell\\7-preview\\pwsh.exe',
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    'C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe'
   ]
   for (const p of candidates) {
     if (existsSync(p)) return { file: p, switches: ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass'] }

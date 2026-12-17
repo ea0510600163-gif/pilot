@@ -128,6 +128,13 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
     case 'user': {
       const refs = parseComposerRefs(item.text ?? '')
       const shown = refs.rest
+      if (item.steer) return (
+        <div className="message-steer rise">
+          <span className="message-steer-label">{L(lang, 'توجيهك أثناء العمل', 'Your note mid-task')}</span>
+          {item.images?.length ? <span className="flex flex-wrap gap-1.5">{item.images.map((src, i) => <img key={i} src={src} alt={L(lang, 'مرفق', 'Attachment')} className="max-h-16 r-2 border border-hair object-cover" />)}</span> : null}
+          {shown && <UserText text={shown} />}
+        </div>
+      )
       return (
         <div className="message-user-wrap rise">
           <MessageRefChips skills={refs.skills} connectors={refs.connectors} />
@@ -281,7 +288,7 @@ export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId
               return <Icon key={i} size={12} strokeWidth={2} style={{ color: CATS[m.cat].color }} aria-hidden />
             })}
           </span>
-          <span className="turn-tag turn-time num t-2xs">{formatDuration(block.ms)}</span>
+          {block.ms > 0 && <span className="turn-tag turn-time num t-2xs">{formatDuration(block.ms)}</span>}
           {errCount > 0 ? (
             <span className="turn-tag t-xs" style={{ color: 'var(--danger)' }}>
               <span className="num">{errCount}</span> {errCount === 1 ? L(lang, 'خطأ', 'error') : L(lang, 'أخطاء', 'errors')}

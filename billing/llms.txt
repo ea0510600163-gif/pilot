@@ -6,7 +6,7 @@
 
 - Platform: Windows 10 and Windows 11, x64. Free installer download.
 - Interface and chat are fully supported in Arabic and English.
-- Managed model: Pilot, the built-in model, paid with subscription credits. Download is free, sign-in includes 100 welcome credits, and monthly plans start at $2.99.
+- Managed model: Pilot, the built-in model, paid with subscription credits. Download is free, sign-in includes free trial credits, and monthly plans start at $2.99.
 - Bring your own keys: users can connect other model providers with their own API keys; those providers bill the user's own accounts.
 - Permissions: five permission modes from read-only plan mode to full access. In balanced modes Pilot asks before file edits, deletions, and sensitive actions.
 - Capabilities: file browsing and editing with diff review, command execution and tests, live preview of projects, desktop and app control with user approval, project memory between sessions, and extendable skills.

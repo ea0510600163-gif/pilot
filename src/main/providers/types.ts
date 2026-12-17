@@ -6,11 +6,11 @@ export interface ImageData {
 }
 
 export type Block =
-  | { type: 'text'; text: string }
+  | { type: 'text'; text: string; context?: boolean }
   | { type: 'thinking'; text: string; signature?: string; opaque?: string }
   | { type: 'tool_use'; id: string; name: string; input: any }
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean; images?: ImageData[] }
-  | { type: 'image'; mediaType: string; data: string }
+  | { type: 'image'; mediaType: string; data: string; context?: boolean }
 
 export type MsgOrigin = 'human' | 'tool' | 'system' | 'compaction'
 

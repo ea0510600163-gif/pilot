@@ -153,10 +153,10 @@ export function dropStaleImages(msgs: Msg[]): boolean {
           b.content += '\n[لقطة قديمة حُذفت]'
           changed = true
         }
-      } else if (b.type === 'image') {
+      } else if (b.type === 'image' && b.context) {
         if (kept < 2) kept++
         else {
-          content[j] = { type: 'text', text: '[لقطة قديمة حُذفت من السياق]' }
+          content[j] = { type: 'text', text: '[لقطة قديمة حُذفت من السياق]', context: true }
           changed = true
         }
       }

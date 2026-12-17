@@ -680,7 +680,7 @@ export const useStore = create<State>((set, get) => ({
     if (!body && !safe.ok.length) return false
     const id = uid()
     set((s) => ({
-      items: [...s.items, { kind: 'user', id, text: body, images: safe.ok.map((im) => `data:${im.mediaType};base64,${im.data}`), at: Date.now() }],
+      items: [...s.items, { kind: 'user', id, text: body, images: safe.ok.map((im) => `data:${im.mediaType};base64,${im.data}`), at: Date.now(), ...(running ? { steer: true } : {}) }],
       running: true,
       needsResume: false
     }))

@@ -8,7 +8,7 @@
 // still verifies the user JWT itself through supabase.auth.getUser)
 
 import { createClient } from 'npm:@supabase/supabase-js@2.90.0'
-import { creditRates, creditsFor, env, estimateTokens, json, preflight, supabaseKeys, type CreditRates } from '../_shared/util.ts'
+import { costUsd, creditRates, creditsFor, env, estimateTokens, json, preflight, supabaseKeys, type CreditRates } from '../_shared/util.ts'
 
 const ALLOWED_FIELDS = [
   'messages',
@@ -35,7 +35,6 @@ const FREE_MAX_OUTPUT_TOKENS = 16_000
 const MAX_OUTPUT_TOKENS = 32_000
 const DEFAULT_OUTPUT_TOKENS = 1_024
 const MIN_AFFORDABLE_OUTPUT_TOKENS = 1_024
-const UPSTREAM_COST_MARKUP = 1.5
 // Prompt + tool definitions overhead of the NT Studio agent loop.
 const PROMPT_OVERHEAD_TOKENS = 2_000
 
@@ -45,11 +44,12 @@ function affordableOutputTokens(availableCredits: number, inputTokens: number, r
   return Math.max(0, Math.floor((budgetUsd / rates.outputPerMillion) * 1_000_000))
 }
 
-function usageCredits(usage: Record<string, unknown> | null, inputTokens: number, outputTokens: number, rates: CreditRates): number {
-  const listed = creditsFor(inputTokens, outputTokens, rates)
-  const cost = usage?.cost
-  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) return listed
-  return Math.min(listed, Math.max(1, Math.ceil((cost * UPSTREAM_COST_MARKUP) / rates.creditUsd)))
+function usageMillicredits(usage: Record<string, unknown> | null, inputTokens: number, outputTokens: number, rates: CreditRates): number {
+  const reported = usage?.cost
+  const cost = typeof reported === 'number' && Number.isFinite(reported) && reported >= 0
+    ? reported
+    : costUsd(inputTokens, outputTokens, rates)
+  return Math.ceil((cost / rates.creditUsd) * 1000)
 }
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -189,13 +189,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
 
   const settleReservation = async (inputTokens: number, outputTokens: number, usage: Record<string, unknown> | null) => {
-    const credits = usageCredits(usage, inputTokens, outputTokens, rates)
+    const millicredits = usageMillicredits(usage, inputTokens, outputTokens, rates)
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { data, error } = await admin.rpc('settle_credits', {
+      const { data, error } = await admin.rpc('settle_usage', {
         p_request_id: requestId,
         p_input_tokens: inputTokens,
         p_output_tokens: outputTokens,
-        p_credits: credits,
+        p_millicredits: millicredits,
         p_model: upstreamModel
       })
       if (!error && data?.ok === true) return

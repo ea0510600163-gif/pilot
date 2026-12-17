@@ -140,7 +140,7 @@ export const projectTools: Tool[] = [
       const cur = ctx.plan()
       const same = cur.length === items.length && items.every((x, k) => cur[k].text === x.text && cur[k].status === x.status && cur[k].priority === x.priority)
       if (same)
-        return fail('الخطة المُرسلة مطابقة للحالية بلا أي تغيير.')
+        return ok('الخطة كما هي بلا تغيير.')
       const prev = new Set<string>()
       const p = ctx.project()
       ctx.plan().filter((x) => x.status === 'done').forEach((x) => prev.add(x.text))

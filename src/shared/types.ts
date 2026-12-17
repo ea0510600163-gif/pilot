@@ -303,7 +303,7 @@ export interface ImageAttachment {
 }
 
 export type ChatItem =
-  | { kind: 'user'; id: string; text: string; images?: string[]; at?: number; step?: number; msg?: number }
+  | { kind: 'user'; id: string; text: string; images?: string[]; at?: number; step?: number; msg?: number; steer?: boolean }
   | { kind: 'task'; id: string; text: string; status: 'start' | 'done'; step?: number }
   | { kind: 'assistant'; id: string; text: string; streaming?: boolean; task?: string; taskText?: string; step?: number }
   | { kind: 'thinking'; id: string; text: string; streaming?: boolean; task?: string; taskText?: string; step?: number }
