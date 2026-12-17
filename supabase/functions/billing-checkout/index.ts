@@ -8,16 +8,22 @@ Deno.serve(async (req) => {
   if (!paymentConfigured()) return json({ error: 'checkout_unavailable' }, 503)
   if (Number(req.headers.get('content-length')) > 1024) return json({ error: 'request_too_large' }, 413)
   const body = await req.json().catch(() => null)
-  if (!validTicket(body?.ticket) || typeof body?.plan !== 'string' || !/^[a-z0-9-]{1,32}$/.test(body.plan)) {
+  const period = body?.period ?? 'month'
+  if (!validTicket(body?.ticket) || typeof body?.plan !== 'string' || !/^[a-z0-9-]{1,32}$/.test(body.plan) ||
+      (period !== 'month' && period !== 'year')) {
     return json({ error: 'invalid_checkout' }, 400)
   }
 
   try {
     const admin = adminClient()
-    const { data: offer, error: offerError } = await admin.from('billing_products').select('checkout_url, plans!inner(active)')
+    const { data: offer, error: offerError } = await admin.from('billing_products')
+      .select('checkout_url, yearly_checkout_enabled, plans!inner(active, yearly_price_usd_cents)')
       .eq('plan_id', body.plan).eq('checkout_enabled', true).eq('plans.active', true).maybeSingle()
     if (offerError) throw new Error('checkout_offer_lookup_failed')
-    if (!offer) return json({ error: 'checkout_unavailable' }, 503)
+    const plan = Array.isArray(offer?.plans) ? offer.plans[0] : offer?.plans
+    if (!offer || (period === 'year' && !(offer.yearly_checkout_enabled && plan?.yearly_price_usd_cents))) {
+      return json({ error: 'checkout_unavailable' }, 503)
+    }
 
     const { data: ticket, error: ticketError } = await admin.from('billing_checkout_tickets').select('email')
       .eq('id', body.ticket).eq('plan_id', body.plan).gt('expires_at', new Date().toISOString())
@@ -26,6 +32,7 @@ Deno.serve(async (req) => {
     if (!ticket) return json({ error: 'checkout_expired' }, 410)
 
     const url = new URL(offer.checkout_url)
+    url.searchParams.set('recurrence', period === 'year' ? 'yearly' : 'monthly')
     url.searchParams.set('wanted', 'true')
     url.searchParams.set('email', ticket.email)
     url.searchParams.set('nt_checkout', body.ticket)

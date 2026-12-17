@@ -1,5 +1,22 @@
 import { readBrowserSession } from './auth-flow.js?v=1'
 
+const languageKey = 'pilot.lang'
+
+export function languageUrl(url, lang) {
+  if (lang === 'ar') url.searchParams.set('lang', 'ar')
+  else url.searchParams.delete('lang')
+  return url
+}
+
+function initialLanguage() {
+  const requested = new URLSearchParams(location.search).get('lang')
+  if (requested === 'ar' || requested === 'en') {
+    localStorage.setItem(languageKey, requested)
+    return requested
+  }
+  return localStorage.getItem(languageKey) === 'ar' ? 'ar' : 'en'
+}
+
 export function siteLanguage(labels, onChange) {
   const legal = document.querySelectorAll('main > section[lang]')
   const names = {
@@ -16,7 +33,7 @@ export function siteLanguage(labels, onChange) {
     })
   }
   const button = document.getElementById('language')
-  let lang = new URLSearchParams(location.search).get('lang') === 'en' ? 'en' : 'ar'
+  let lang = initialLanguage()
   const text = (key) => {
     const pair = labels[key] ?? names[key]
     return pair ? pair[lang === 'ar' ? 0 : 1] : key
@@ -35,16 +52,11 @@ export function siteLanguage(labels, onChange) {
       if (labels[node.dataset.label]) node.setAttribute('aria-label', text(node.dataset.label))
     })
     document.querySelectorAll('[data-local-link]').forEach((node) => {
-      const to = new URL(node.href)
-      if (lang === 'en') to.searchParams.set('lang', 'en')
-      else to.searchParams.delete('lang')
-      node.href = to.href
+      node.href = languageUrl(new URL(node.href), lang).href
     })
     const account = document.querySelector('.nav-account')
     if (account && readBrowserSession(localStorage)) {
-      const to = new URL('./account.html', location.href)
-      if (lang === 'en') to.searchParams.set('lang', 'en')
-      account.href = to.href
+      account.href = languageUrl(new URL('./account.html', location.href), lang).href
       account.textContent = text('myAccount')
       account.title = text('myAccount')
       account.dataset.session = 'true'
@@ -52,19 +64,14 @@ export function siteLanguage(labels, onChange) {
     for (const section of legal) section.hidden = section.lang !== lang
     const canonical = document.querySelector('link[rel="canonical"]')
     if (canonical) {
-      const url = new URL(canonical.href)
-      if (lang === 'en') url.searchParams.set('lang', lang)
-      else url.searchParams.delete('lang')
-      canonical.href = url.href
+      canonical.href = languageUrl(new URL(canonical.href), lang).href
     }
     onChange?.(text)
   }
   button.addEventListener('click', () => {
     lang = lang === 'ar' ? 'en' : 'ar'
-    const url = new URL(location.href)
-    if (lang === 'en') url.searchParams.set('lang', 'en')
-    else url.searchParams.delete('lang')
-    history.replaceState(null, '', url)
+    localStorage.setItem(languageKey, lang)
+    history.replaceState(null, '', languageUrl(new URL(location.href), lang))
     render()
   })
   render()

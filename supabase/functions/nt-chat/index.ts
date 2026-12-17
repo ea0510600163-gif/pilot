@@ -8,7 +8,7 @@
 // still verifies the user JWT itself through supabase.auth.getUser)
 
 import { createClient } from 'npm:@supabase/supabase-js@2.90.0'
-import { costUsd, creditRates, creditsFor, env, estimateTokens, json, preflight, supabaseKeys, type CreditRates } from '../_shared/util.ts'
+import { costUsd, creditsFor, env, estimateTokens, json, millicreditsFor, modelRates, planCreditUsd, preflight, supabaseKeys, type ModelRates } from '../_shared/util.ts'
 
 const ALLOWED_FIELDS = [
   'messages',
@@ -38,18 +38,32 @@ const MIN_AFFORDABLE_OUTPUT_TOKENS = 1_024
 // Prompt + tool definitions overhead of the NT Studio agent loop.
 const PROMPT_OVERHEAD_TOKENS = 2_000
 
-function affordableOutputTokens(availableCredits: number, inputTokens: number, rates: CreditRates): number {
+function affordableOutputTokens(availableCredits: number, inputTokens: number, rates: ModelRates, creditUsd: number): number {
   if (rates.outputPerMillion <= 0) return Number.MAX_SAFE_INTEGER
-  const budgetUsd = availableCredits * rates.creditUsd - (inputTokens / 1_000_000) * rates.inputPerMillion
+  const budgetUsd = (availableCredits * creditUsd) / (1 + rates.fundingFee) - (inputTokens / 1_000_000) * rates.inputPerMillion
   return Math.max(0, Math.floor((budgetUsd / rates.outputPerMillion) * 1_000_000))
 }
 
-function usageMillicredits(usage: Record<string, unknown> | null, inputTokens: number, outputTokens: number, rates: CreditRates): number {
-  const reported = usage?.cost
-  const cost = typeof reported === 'number' && Number.isFinite(reported) && reported >= 0
-    ? reported
-    : costUsd(inputTokens, outputTokens, rates)
-  return Math.ceil((cost / rates.creditUsd) * 1000)
+function reportedCost(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+async function generationCost(base: string, key: string, id: string): Promise<number | null> {
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, attempt * 750))
+    const response = await fetch(`${base}/generation?id=${encodeURIComponent(id)}`, {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(5000)
+    }).catch(() => null)
+    if (!response) continue
+    if (!response.ok) {
+      await response.body?.cancel()
+      continue
+    }
+    const cost = reportedCost(objectValue(objectValue(await response.json().catch(() => null)).data).total_cost)
+    if (cost !== null) return cost
+  }
+  return null
 }
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -71,7 +85,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const upstreamBase = env('UPSTREAM_BASE_URL', 'https://api.meta.ai/v1')
   const upstreamKey = env('UPSTREAM_API_KEY')
   const upstreamModel = env('UPSTREAM_MODEL', 'muse-ember-1.1')
-  const rates = creditRates()
+  const upstreamRoot = upstreamBase.replace(/\/+$/, '')
+  const meteredUpstream = new URL(upstreamRoot).hostname === 'openrouter.ai'
+  const rates = modelRates()
 
   if (!supabaseUrl || !publishable || !secret || !upstreamKey || !rates) {
     return json({ error: 'server_not_configured' }, 500)
@@ -96,11 +112,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // --- profile (rate limits are enforced atomically inside claim_reservation) -
   const { data: profile, error: profileError } = await admin
     .from('profiles')
-    .select('plan_id, subscription_status, credits, reserved, lifetime_access, current_period_end')
+    .select('subscription_status, credits, reserved, lifetime_access, current_period_end, plans(credit_usd)')
     .eq('user_id', user.id)
     .maybeSingle()
   if (profileError) return json({ error: 'usage_service_error' }, 503)
   if (!profile) return json({ error: 'no_profile' }, 403)
+  const creditUsd = planCreditUsd(profile.plans)
+  if (creditUsd === null) return json({ error: 'usage_service_error' }, 503)
   const lifetime = profile.lifetime_access === true
   const periodEnd = profile.current_period_end ? Date.parse(profile.current_period_end) : NaN
   const paidThrough = profile.subscription_status === 'active'
@@ -150,11 +168,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const estInput = Math.ceil(estimateTokens(promptText) * 1.25) + images * IMAGE_TOKENS + PROMPT_OVERHEAD_TOKENS
   if (estInput + maxTokens > CONTEXT_WINDOW_TOKENS) return json({ error: 'context_too_large' }, 413)
   if (!lifetime) {
-    const affordable = affordableOutputTokens(Number(profile.credits) - Number(profile.reserved), estInput, rates)
+    const affordable = affordableOutputTokens(Number(profile.credits) - Number(profile.reserved), estInput, rates, creditUsd)
     if (affordable >= MIN_AFFORDABLE_OUTPUT_TOKENS) maxTokens = Math.min(maxTokens, affordable)
   }
   payload.max_tokens = maxTokens
-  const reserve = creditsFor(estInput, maxTokens, rates)
+  const reserve = creditsFor(estInput, maxTokens, rates, creditUsd)
 
   const requestId = crypto.randomUUID()
   const { data: reservation, error: reserveError } = await admin.rpc('claim_reservation', {
@@ -188,15 +206,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (error) console.error('NT Studio credit release failed:', requestId, error.code ?? 'release_failed')
   }
 
-  const settleReservation = async (inputTokens: number, outputTokens: number, usage: Record<string, unknown> | null) => {
-    const millicredits = usageMillicredits(usage, inputTokens, outputTokens, rates)
+  const settleReservation = async (inputTokens: number, outputTokens: number, usage: Record<string, unknown> | null, generationId: string | null) => {
+    const providerCost = reportedCost(usage?.cost)
+      ?? (meteredUpstream && generationId ? await generationCost(upstreamRoot, upstreamKey, generationId) : null)
+    const millicredits = millicreditsFor(providerCost ?? costUsd(inputTokens, outputTokens, rates), rates, creditUsd)
     for (let attempt = 0; attempt < 2; attempt++) {
       const { data, error } = await admin.rpc('settle_usage', {
         p_request_id: requestId,
         p_input_tokens: inputTokens,
         p_output_tokens: outputTokens,
         p_millicredits: millicredits,
-        p_model: upstreamModel
+        p_model: upstreamModel,
+        p_provider_cost_usd: providerCost,
+        p_generation_id: generationId
       })
       if (!error && data?.ok === true) return
     }
@@ -207,7 +229,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // --- forward (whitelisted fields only; the model is always ours) ----------
   let upstream: Response
   try {
-    upstream = await fetch(`${upstreamBase.replace(/\/+$/, '')}/chat/completions`, {
+    upstream = await fetch(`${upstreamRoot}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${upstreamKey}` },
       body: JSON.stringify(payload),
@@ -246,7 +268,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const inTok = usageTokens(usage.prompt_tokens, estInput)
     const outTok = usageTokens(usage.completion_tokens, estimateTokens(JSON.stringify(message)))
     try {
-      await settleReservation(inTok, outTok, usage)
+      await settleReservation(inTok, outTok, usage, typeof data.id === 'string' ? data.id : null)
     } catch {
       return json({ error: 'credit_settlement_failed' }, 503, { 'x-nt-request-id': requestId })
     }
@@ -257,6 +279,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let buffer = ''
   const decoder = new TextDecoder()
   let usage: Record<string, unknown> | null = null
+  let generationId: string | null = null
   let outputText = ''
   let done = false
 
@@ -270,6 +293,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
     const parsed = objectValue(JSON.parse(raw))
     if (parsed.usage !== undefined) usage = objectValue(parsed.usage)
+    if (!generationId && typeof parsed.id === 'string') generationId = parsed.id
     for (const choice of Array.isArray(parsed.choices) ? parsed.choices : []) {
       const delta = objectValue(objectValue(choice).delta)
       if (typeof delta.content === 'string') outputText += delta.content
@@ -310,7 +334,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     try {
       const inTok = usageTokens(usage?.prompt_tokens, estInput)
       const outTok = usageTokens(usage?.completion_tokens, estimateTokens(outputText))
-      await settleReservation(inTok, outTok, usage)
+      await settleReservation(inTok, outTok, usage, generationId)
     } catch (e) {
       console.error('NT Studio partial settle failed:', requestId, e instanceof Error ? e.message : 'unknown_error')
     }
@@ -326,7 +350,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           if (claimSettlement()) {
             const inTok = usageTokens(usage?.prompt_tokens, estInput)
             const outTok = usageTokens(usage?.completion_tokens, estimateTokens(outputText))
-            await settleReservation(inTok, outTok, usage)
+            await settleReservation(inTok, outTok, usage, generationId)
           }
           controller.close()
           return

@@ -1,5 +1,5 @@
 import { bearerFetch, clearBrowserSession, restoreSession, storeBrowserSession } from './auth-flow.js?v=1'
-import { siteLanguage } from './site-language.js?v=4'
+import { siteLanguage } from './site-language.js?v=5'
 import './effects.js?v=2'
 
 const copy = {

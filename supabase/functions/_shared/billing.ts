@@ -3,6 +3,7 @@ import { env, json, supabaseKeys } from './util.ts'
 
 const ID = /^[A-Za-z0-9_=-]{1,128}$/
 const TICKET = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const RECURRENCE_MONTHS = new Map([['monthly', 1], ['month', 1], ['yearly', 12], ['year', 12]])
 
 type Sale = {
   id: string
@@ -118,12 +119,13 @@ function remainingCents(value: string | undefined, max: number): number {
 
 export function normalizePayment(sale: Sale, subscriber: Subscriber, seen: string) {
   const paidAt = timestamp(sale.created_at)
-  if (!paidAt || !sale.paid || !Number.isSafeInteger(sale.price) || sale.price < 1 || sale.price > 2147483647 ||
+  const months = RECURRENCE_MONTHS.get(subscriber.recurrence)
+  if (!months || !paidAt || !sale.paid || !Number.isSafeInteger(sale.price) || sale.price < 1 || sale.price > 2147483647 ||
       sale.currency?.toLowerCase() !== 'usd' || !sale.is_recurring_billing ||
       !validSaleId(sale.id) || !validSaleId(sale.seller_id) || !validSaleId(sale.product_id) ||
       !validSaleId(sale.subscription_id) || subscriber.id !== sale.subscription_id ||
       subscriber.product_id !== sale.product_id || !Array.isArray(subscriber.purchase_ids) ||
-      !subscriber.purchase_ids.includes(sale.id) || !['monthly', 'month'].includes(subscriber.recurrence)) return null
+      !subscriber.purchase_ids.includes(sale.id)) return null
 
   const cancelledAt = timestamp(subscriber.cancelled_at)
   const status = timestamp(subscriber.ended_at) || (cancelledAt && Date.parse(cancelledAt) <= Date.parse(seen))
@@ -146,6 +148,7 @@ export function normalizePayment(sale: Sale, subscriber: Subscriber, seen: strin
     email: normalizedEmail(sale.purchase_email || sale.email),
     ticket: validTicket(ticket) ? ticket : null,
     renewal: sale.recurring_charge === true,
+    months,
     paid_at: paidAt,
     observed_at: seen,
     cancelled_at: cancelledAt || timestamp(subscriber.ended_at),

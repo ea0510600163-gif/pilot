@@ -2,7 +2,7 @@ import { SUPABASE_URL, PUBLISHABLE_KEY, createCheckoutTicket } from './config.js
 import { clearSessionIfUnchanged, readBrowserSession, restoreSession, sessionFromToken, storeBrowserSession } from './auth-flow.js?v=1'
 import './effects.js?v=2'
 
-import { siteLanguage } from './site-language.js?v=4'
+import { languageUrl, siteLanguage } from './site-language.js?v=5'
 
 const copy = {
   title: ['باقات Pilot', 'Pilot plans'],
@@ -40,7 +40,16 @@ const copy = {
   checkoutPending: ['جارٍ تجهيز صفحة دفع آمنة عبر Gumroad…', 'Preparing secure Gumroad checkout…'],
   retry: ['إعادة المحاولة', 'Try again'],
   month: ['/ شهريًا', '/ month'],
+  periodMonth: ['شهري', 'Monthly'],
+  periodYear: ['سنوي', 'Yearly'],
+  periodLabel: ['مدة الدفع', 'Billing period'],
+  yearlySave: ['وفّر حتى ٣٠٪', 'Save up to 30%'],
+  billedYearly: ['تُدفع سنويًا', 'billed yearly'],
+  reviewBillingYear: ['الدفع السنوي', 'Yearly billing'],
+  reviewCreditsYear: ['الرصيد كل شهر لمدة سنة', 'Credits every month for a year'],
+  reviewNoteYear: ['الإجمالي النهائي والضرائب — إن وجدت — يظهران في صفحة Gumroad قبل تأكيد الدفع. تدفع مرة كل سنة ويُضاف رصيد الباقة كل شهر طوال السنة، ويمكنك إيقاف التجديد من رابط إدارة الاشتراك في إيصالك.', 'The final total and any taxes appear in Gumroad before you pay. You pay once a year and your plan credits are added every month of that year — cancel renewal anytime from the manage-subscription link in your receipt.'],
   perCycle: ['كريدت مع كل دفعة شهرية', 'credits with each monthly payment'],
+  perMonth: ['كريدت كل شهر', 'credits every month'],
   checkoutNote: ['الدفع بأمان عبر Gumroad. يُضاف رصيد الباقة تلقائيًا بعد تأكيد الدفعة، وتدير التجديد والإلغاء من رابط الاشتراك في إيصالك.', 'Secure checkout via Gumroad. Plan credits are added automatically once payment is confirmed — manage renewal or cancellation from your receipt link.'],
   trust1: ['دفع آمن عبر Gumroad', 'Secure checkout via Gumroad'],
   trust2: ['تجديد شهري — أوقفه متى شئت من إيصالك', 'Monthly renewal — cancel anytime from your receipt'],
@@ -81,6 +90,8 @@ let plans = []
 let statusKey = 'loading'
 let checkoutBusy = false
 let reviewedPlan
+let period = 'month'
+const periodSwitch = document.getElementById('period')
 const dialog = document.getElementById('review')
 dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close() })
 const pay = document.getElementById('go-pay')
@@ -112,18 +123,26 @@ function makeCard(plan, baseline) {
   const header = element('div', 'plan-head')
   header.append(element('h3', '', plan.name))
   const difference = baseline ? Math.round(100 * (1 - (plan.price_usd_cents * baseline.credits) / (baseline.price_usd_cents * plan.credits))) : 0
-  if (difference > 0) {
+  if (difference > 0 && period === 'month') {
     const tag = lang === 'ar' ? 'أقل ' + localNumber(difference) + '٪ لكل كريدت' : localNumber(difference) + '% less per credit'
     const comparison = element('span', 'offer', tag)
     comparison.title = lang === 'ar' ? 'مقارنةً بباقة Starter' : 'Compared with Starter'
     header.append(comparison)
   }
+  const yearly = period === 'year' && plan.yearly_price_usd_cents
   const cost = element('p', 'price')
-  const value = element('b', '', price(plan.price_usd_cents))
+  const value = element('b', '', price(yearly ? Math.floor(plan.yearly_price_usd_cents / 12) : plan.price_usd_cents))
   value.dir = 'ltr'
   cost.append(value, element('span', '', msg('month')))
+  if (yearly) {
+    const saving = Math.round(100 * (1 - plan.yearly_price_usd_cents / (plan.price_usd_cents * 12)))
+    const total = element('span', 'billed', price(plan.yearly_price_usd_cents) + ' ' + msg('billedYearly'))
+    total.dir = lang === 'ar' ? 'rtl' : 'ltr'
+    cost.append(total)
+    header.append(element('span', 'offer', lang === 'ar' ? 'وفّر ' + localNumber(saving) + '٪' : 'Save ' + saving + '%'))
+  }
   const credits = element('p', 'allotment')
-  credits.append(element('strong', '', localNumber(plan.credits)), document.createTextNode(' ' + msg('perCycle')))
+  credits.append(element('strong', '', localNumber(plan.credits)), document.createTextNode(' ' + msg(yearly ? 'perMonth' : 'perCycle')))
   const action = element('button', plan.id === 'plus' ? 'button primary' : 'button secondary', msg(plan.checkout_available ? 'review' : 'coming'))
   action.type = 'button'
   action.disabled = !plan.checkout_available || checkoutBusy
@@ -137,14 +156,16 @@ function render() {
   const plus = plans.find((plan) => plan.id === 'plus')
   document.getElementById('preview-wallet').hidden = !plus
   document.getElementById('preview-credits').textContent = plus ? localNumber(plus.credits) : ''
+  const yearlyReady = plans.some((plan) => plan.yearly_price_usd_cents)
+  periodSwitch.hidden = !yearlyReady
+  if (!yearlyReady) period = 'month'
+  for (const option of periodSwitch.querySelectorAll('button')) option.setAttribute('aria-pressed', String(option.dataset.period === period))
   catalog.replaceChildren(...plans.map((plan) => makeCard(plan, baseline)))
   announce(statusKey)
 }
 
 function localPage(page) {
-  const url = new URL(page, location.href)
-  if (lang === 'en') url.searchParams.set('lang', 'en')
-  return url
+  return languageUrl(new URL(page, location.href), lang)
 }
 
 function translate() {
@@ -167,7 +188,11 @@ function translate() {
 function openReview(plan) {
   reviewedPlan = plan
   document.getElementById('review-title').textContent = plan.name
-  document.getElementById('review-price').textContent = price(plan.price_usd_cents)
+  const yearly = period === 'year' && plan.yearly_price_usd_cents
+  document.getElementById('review-price').textContent = price(yearly ? plan.yearly_price_usd_cents : plan.price_usd_cents)
+  document.querySelector('[data-text="reviewBilling"]').textContent = msg(yearly ? 'reviewBillingYear' : 'reviewBilling')
+  document.querySelector('[data-text="reviewCredits"]').textContent = msg(yearly ? 'reviewCreditsYear' : 'reviewCredits')
+  document.querySelector('[data-text="reviewNote"]').textContent = msg(yearly ? 'reviewNoteYear' : 'reviewNote')
   document.getElementById('review-credits').textContent = localNumber(plan.credits) + ' ' + msg('creditUnit')
   pay.textContent = msg(account ? 'subscribe' : 'signInContinue')
   reviewStatus.hidden = true
@@ -238,7 +263,7 @@ async function checkout(plan) {
     const response = await fetch(SUPABASE_URL + '/functions/v1/billing-checkout', {
       method: 'POST',
       headers: { apikey: PUBLISHABLE_KEY, 'content-type': 'application/json' },
-      body: JSON.stringify({ plan, ticket: paymentTicket }),
+      body: JSON.stringify({ plan, ticket: paymentTicket, period: reviewedPlan?.yearly_price_usd_cents ? period : 'month' }),
       signal: AbortSignal.timeout(8000)
     })
     if (response.status === 410) throw new Error('checkout_expired')
@@ -290,6 +315,12 @@ async function connectBridge(rawTicket) {
 }
 
 retry.addEventListener('click', () => { void loadCatalog() })
+periodSwitch.addEventListener('click', (event) => {
+  const option = event.target instanceof Element ? event.target.closest('button[data-period]') : null
+  if (!option || option.dataset.period === period) return
+  period = option.dataset.period === 'year' ? 'year' : 'month'
+  render()
+})
 siteLanguage(copy, translate)
 async function start() {
   if (bridgeTicket) {

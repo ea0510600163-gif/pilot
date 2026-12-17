@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.90.0'
-import { creditRates, env, json, preflight, supabaseKeys } from '../_shared/util.ts'
+import { env, json, planCreditUsd, preflight, supabaseKeys } from '../_shared/util.ts'
 
 const ALLOWED_ASPECTS = new Set(['auto', '1:1', '3:4', '2:3', '3:2', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'])
 const MAX_PROMPT_CHARS = 8_000
@@ -16,7 +16,6 @@ interface ImageSettings {
   apiKey: string
   model: string
   baseUrl: string
-  creditCostUsd: number
   imageCostUsd: number
   markup: number
   ownerDailyCap: number
@@ -29,8 +28,7 @@ function imageSettings(): ImageSettings | null {
   const costRaw = env('IMAGE_COST_USD_MEASURED')
   const markupRaw = env('IMAGE_MARKUP')
   const capRaw = env('IMAGE_OWNER_DAILY_CAP')
-  const rates = creditRates()
-  if (!apiKey || !model || !costRaw || !rates) return null
+  if (!apiKey || !model || !costRaw) return null
   const imageCostUsd = Number(costRaw)
   const markup = markupRaw ? Number(markupRaw) : 2.5
   const ownerDailyCap = capRaw ? Number(capRaw) : OWNER_DAILY_CAP
@@ -41,15 +39,16 @@ function imageSettings(): ImageSettings | null {
     apiKey,
     model,
     baseUrl: upstreamBase.replace(/\/+$/, ''),
-    creditCostUsd: rates.creditUsd,
     imageCostUsd,
     markup,
     ownerDailyCap
   }
 }
 
-function creditsPerImage(s: ImageSettings): number {
-  return Math.max(1, Math.ceil((s.imageCostUsd * s.markup) / s.creditCostUsd))
+function creditsPerImage(s: ImageSettings, plans: unknown): number | null {
+  const creditUsd = planCreditUsd(plans)
+  if (creditUsd === null) return null
+  return Math.max(1, Math.ceil((s.imageCostUsd * s.markup) / creditUsd))
 }
 
 function obj(v: unknown): Record<string, unknown> {
@@ -114,15 +113,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const { publishable, secret } = supabaseKeys()
   const settings = imageSettings()
   if (!supabaseUrl || !publishable || !secret || !settings) return json({ error: 'server_not_configured' }, 500)
-  const price = creditsPerImage(settings)
 
-  const token = [redacted] ?? '').replace(/^Bearer\s+/i, '').trim()
+  const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '').trim()
   if (!token) return json({ error: 'unauthorized' }, 401)
 
   const admin = createClient(supabaseUrl, secret, { auth: { persistSession: false } })
   const userClient = createClient(supabaseUrl, publishable, {
     auth: { persistSession: false },
-    global: { headers: { Authorization: [redacted] [redacted] } }
+    global: { headers: { Authorization: `Bearer ${token}` } }
   })
   const { data: userData, error: userError } = await userClient.auth.getUser(token)
   const user = userData?.user
@@ -139,11 +137,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (body.action === 'quote') {
     const { data: profile, error: profileError } = await admin
       .from('profiles')
-      .select('credits, reserved, lifetime_access')
+      .select('credits, reserved, lifetime_access, plans(credit_usd)')
       .eq('user_id', user.id)
       .maybeSingle()
     if (profileError) return json({ error: 'usage_service_error' }, 503)
     if (!profile) return json({ error: 'no_profile' }, 403)
+    const price = creditsPerImage(settings, profile.plans)
+    if (price === null) return json({ error: 'usage_service_error' }, 503)
     const available = Number(profile.credits) - Number(profile.reserved)
     return json({ credits_per_image: price, available, affordable: profile.lifetime_access === true || available >= price })
   }
@@ -197,12 +197,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  const { data: profile } = await admin
+  const { data: profile, error: profileError } = await admin
     .from('profiles')
-    .select('lifetime_access')
+    .select('lifetime_access, plans(credit_usd)')
     .eq('user_id', user.id)
     .maybeSingle()
-  const lifetime = profile?.lifetime_access === true
+  if (profileError) return json({ error: 'usage_service_error' }, 503)
+  if (!profile) return json({ error: 'no_profile' }, 403)
+  const price = creditsPerImage(settings, profile.plans)
+  if (price === null) return json({ error: 'usage_service_error' }, 503)
+  const lifetime = profile.lifetime_access === true
   const totalPrice = lifetime ? 0 : price * count
 
   const { data: reservation, error: reserveError } = await admin.rpc('claim_reservation', {

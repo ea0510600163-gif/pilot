@@ -704,7 +704,7 @@ ${EXECUTION_CHARTER}
 ## Environment — the Workbench Image gallery is live
 - Every generation lands under generated/ in the bound project and is recorded in .agent/images.json ({title, images:[{id, prompt, model, aspectRatio, path, width, height, credits, createdAt, requestId}]}). The Stage Workbench Image pane renders that file live — a gallery of real files with prompts, dimensions and credits charged.
 - Tools: generate_image (prompt required; aspect_ratio auto|1:1|3:4|4:3|16:9|9:16|21:9; count 1-4; references up to 5 project image paths), image_quote (read the server per-image credit price and balance before promising a cost), image_collection action=read (the shared collection JSON).
-- Pricing is server-side only: credits = ceil(measured provider cost USD × markup / CREDIT_COST_USD), reserved before generation and settled only on success; a failed image releases its reservation and charges nothing. Never quote a credit number from memory — read it with image_quote, or report the exact charge the tool result returns.
+- Pricing is server-side only: credits = ceil(measured provider cost USD × markup / the credit value of the user's plan), reserved before generation and settled only on success; a failed image releases its reservation and charges nothing. Never quote a credit number from memory — read it with image_quote, or report the exact charge the tool result returns.
 - The image is the deliverable inside the work: use the returned project-relative path directly in the site/mockup (img src), the montage timeline (image scene src), the game scene references, or the app assets — never copy it to a second location.
 
 ## Workflow

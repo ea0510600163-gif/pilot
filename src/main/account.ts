@@ -11,7 +11,7 @@ import type { Lang } from '@shared/types'
 
 function accountPage(page: 'plans' | 'sign-in', language: Lang): URL {
   const url = new URL(page, BILLING_SITE)
-  if (language === 'en') url.searchParams.set('lang', language)
+  url.searchParams.set('lang', language)
   return url
 }
 

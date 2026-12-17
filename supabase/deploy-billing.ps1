@@ -38,7 +38,7 @@ $requiredNames = @(
   'UPSTREAM_MODEL',
   'INPUT_COST_PER_MTOK',
   'OUTPUT_COST_PER_MTOK',
-  'CREDIT_COST_USD'
+  'UPSTREAM_FUNDING_FEE'
 )
 $secrets = @{}
 foreach ($name in $requiredNames) {
@@ -57,14 +57,14 @@ if ($secrets['UPSTREAM_MODEL'] -cne $museRoutes[$upstreamBase]) { throw "UPSTREA
 try {
   $inputRate = [double]::Parse($secrets['INPUT_COST_PER_MTOK'], [Globalization.CultureInfo]::InvariantCulture)
   $outputRate = [double]::Parse($secrets['OUTPUT_COST_PER_MTOK'], [Globalization.CultureInfo]::InvariantCulture)
-  $creditUsd = [double]::Parse($secrets['CREDIT_COST_USD'], [Globalization.CultureInfo]::InvariantCulture)
+  $fundingFee = [double]::Parse($secrets['UPSTREAM_FUNDING_FEE'], [Globalization.CultureInfo]::InvariantCulture)
 } catch {
-  throw 'The model cost and credit cost values must be numeric.'
+  throw 'The model cost and funding fee values must be numeric.'
 }
 if ([double]::IsNaN($inputRate) -or [double]::IsInfinity($inputRate) -or $inputRate -lt 0 -or
     [double]::IsNaN($outputRate) -or [double]::IsInfinity($outputRate) -or $outputRate -lt 0 -or
-    [double]::IsNaN($creditUsd) -or [double]::IsInfinity($creditUsd) -or $creditUsd -le 0) {
-  throw 'Model rates must be non-negative and CREDIT_COST_USD must be greater than zero.'
+    [double]::IsNaN($fundingFee) -or [double]::IsInfinity($fundingFee) -or $fundingFee -lt 0 -or $fundingFee -ge 1) {
+  throw 'Model rates must be non-negative and UPSTREAM_FUNDING_FEE must be a fraction from 0 to below 1.'
 }
 
 $webhookSecret = Get-Setting 'GUMROAD_WEBHOOK_SECRET'

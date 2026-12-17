@@ -304,6 +304,21 @@ h3 { font-size: 1.05rem; line-height: 1.55; }
 /* ── Plans ──────────────────────────────────────────────── */
 .plans { scroll-margin-block-start: var(--s4); }
 .plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s3); }
+.period-switch {
+  display: inline-flex; gap: .25rem; padding: .25rem; margin-block-end: var(--s3);
+  background: var(--surface); border: 1px solid var(--line-soft); border-radius: 999px;
+}
+.period-switch[hidden] { display: none; }
+.period-switch button {
+  display: inline-flex; align-items: center; gap: var(--s1); padding: .45rem 1rem; border: 0; border-radius: 999px;
+  background: transparent; color: var(--mute); font: inherit; font-size: .92rem; cursor: pointer;
+  transition: background-color var(--ease), color var(--ease);
+}
+.period-switch button:hover { color: var(--ink); }
+.period-switch button:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.period-switch button[aria-pressed="true"] { background: var(--raised); color: var(--ink); }
+.period-switch small { color: var(--brass); font-size: .78rem; font-weight: 700; }
+.price .billed { flex-basis: 100%; font-size: .85rem; }
 .plan {
   position: relative; overflow: hidden; display: flex; flex-direction: column; gap: var(--s2);
   padding: var(--s3); background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--r);

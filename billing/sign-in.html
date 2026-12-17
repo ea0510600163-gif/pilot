@@ -1,64 +1,64 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://odtsddwvillhlzrvsvqt.supabase.co; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="robots" content="noindex,follow">
-    <meta name="description" content="سجّل دخولك إلى Pilot برابط آمن يصل إلى بريدك: رصيدك واشتراكاتك ومحادثاتك تنتظرك داخل التطبيق وفي المتصفح.">
+    <meta name="description" content="Sign in to Pilot with a secure link sent to your email: your credits, subscription and chats are waiting in the app and in your browser.">
     <link rel="canonical" href="https://ea0510600163-gif.github.io/pilot-billing/sign-in.html">
     <meta property="og:type" content="website">
-    <meta property="og:title" content="تسجيل الدخول — Pilot">
-    <meta property="og:description" content="سجّل دخولك إلى Pilot برابط آمن يصل إلى بريدك.">
+    <meta property="og:title" content="Sign in — Pilot">
+    <meta property="og:description" content="Sign in to Pilot with a secure link sent to your email.">
     <meta property="og:image" content="https://ea0510600163-gif.github.io/pilot-billing/assets/hero.jpg">
     <meta property="og:url" content="https://ea0510600163-gif.github.io/pilot-billing/sign-in.html">
     <meta name="twitter:card" content="summary_large_image">
-    <title>تسجيل الدخول — Pilot</title>
+    <title>Sign in — Pilot</title>
     <link rel="icon" href="./assets/icon.png?v=108">
     <link rel="stylesheet" href="./styles.css?v=108">
   </head>
   <body>
     <header class="bar wrap">
       <a href="./" class="brand" aria-label="Pilot" data-local-link><img class="mark" src="./assets/icon.png?v=108" width="32" height="32" alt="">Pilot</a>
-      <nav aria-label="التنقل الرئيسي" data-label="nav">
-        <a href="./" data-text="home" data-local-link>الرئيسية</a>
-        <a href="./plans.html" data-text="plans" data-local-link>الباقات</a>
-        <a href="./download.html" data-text="download" data-local-link>التحميل</a>
+      <nav aria-label="Main navigation" data-label="nav">
+        <a href="./" data-text="home" data-local-link>Home</a>
+        <a href="./plans.html" data-text="plans" data-local-link>Plans</a>
+        <a href="./download.html" data-text="download" data-local-link>Download</a>
       </nav>
       <button class="language" id="language" type="button" lang="en" aria-label="English">EN</button>
     </header>
     <main class="auth-page wrap">
       <section class="auth-card reveal" aria-labelledby="auth-title">
         <p class="model">Pilot</p>
-        <h1 id="auth-title" data-text="titleMain">أهلًا بك في Pilot</h1>
-        <p class="lede" id="auth-intro" data-text="intro">سجّل دخولك مرة واحدة لمتابعة رصيدك واشتراكاتك — في المتصفح وداخل التطبيق.</p>
-        <p class="fine auth-fine"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></svg><span data-text="privacy">بلا كلمات مرور ولا رموز سرية: يصلك رابط دخول مؤقت إلى بريدك فقط.</span></p>
+        <h1 id="auth-title" data-text="titleMain">Welcome to Pilot</h1>
+        <p class="lede" id="auth-intro" data-text="intro">Sign in once to manage your credits and subscriptions — in the browser and inside the app.</p>
+        <p class="fine auth-fine"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></svg><span data-text="privacy">No passwords, no codes to remember — only a temporary sign-in link goes to your inbox.</span></p>
         <div id="auth-options">
           <div class="auth-providers" hidden>
-            <button hidden class="button secondary" id="google" type="button" disabled><span class="provider-icon google" aria-hidden="true"><b>G</b></span><span data-text="google">المتابعة مع Google</span></button>
-            <button hidden class="button secondary" id="github" type="button" disabled data-provider-btn><span class="provider-icon github" aria-hidden="true">GH</span><span data-text="github">المتابعة مع GitHub</span></button>
+            <button hidden class="button secondary" id="google" type="button" disabled><span class="provider-icon google" aria-hidden="true"><b>G</b></span><span data-text="google">Continue with Google</span></button>
+            <button hidden class="button secondary" id="github" type="button" disabled data-provider-btn><span class="provider-icon github" aria-hidden="true">GH</span><span data-text="github">Continue with GitHub</span></button>
           </div>
           <form class="email-form" id="email-form">
-            <label for="email" data-text="email">البريد الإلكتروني</label>
+            <label for="email" data-text="email">Email address</label>
             <input id="email" name="email" type="email" autocomplete="email" placeholder="name@example.com" required dir="ltr" maxlength="254" disabled>
-            <button class="button primary" id="email-submit" disabled data-text="emailButton">أرسل رابط الدخول</button>
+            <button class="button primary" id="email-submit" disabled data-text="emailButton">Email me a sign-in link</button>
           </form>
           <p id="remembered-hint" class="status" data-state="signedIn" hidden></p>
         </div>
-        <p id="auth-status" class="status" role="status" aria-live="polite" data-text="loading">جارٍ التحقق من طرق الدخول…</p>
+        <p id="auth-status" class="status" role="status" aria-live="polite" data-text="loading">Checking sign-in methods…</p>
         <div class="site-actions" id="auth-actions" hidden>
-          <a class="button primary" id="open-studio" href="nt-studio://account/open" data-text="open">فتح Pilot</a>
-          <a class="button primary" id="open-account" href="./account.html" hidden data-text="myAccount" data-local-link>حسابي</a>
-          <a class="button secondary" id="open-web" href="./download.html" hidden data-text="openWeb" data-local-link>حمّل Pilot الآن</a>
-          <a class="button secondary" href="./plans.html" data-text="plans" data-local-link>الباقات</a>
+          <a class="button primary" id="open-studio" href="nt-studio://account/open" data-text="open">Open Pilot</a>
+          <a class="button primary" id="open-account" href="./account.html" hidden data-text="myAccount" data-local-link>My account</a>
+          <a class="button secondary" id="open-web" href="./download.html" hidden data-text="openWeb" data-local-link>Download Pilot now</a>
+          <a class="button secondary" href="./plans.html" data-text="plans" data-local-link>Plans</a>
         </div>
       </section>
     </main>
     <footer class="footer wrap">
       <span>Pilot</span>
-      <a href="./plans.html" data-text="plans" data-local-link>الباقات</a>
-      <a href="./download.html" data-text="download" data-local-link>التحميل</a>
+      <a href="./plans.html" data-text="plans" data-local-link>Plans</a>
+      <a href="./download.html" data-text="download" data-local-link>Download</a>
     </footer>
     <script type="module" src="./sign-in.js?v=108"></script>
   </body>

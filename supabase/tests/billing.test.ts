@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { PGlite } from 'npm:@electric-sql/pglite@0.3.14'
 import { normalizePayment } from '../functions/_shared/billing.ts'
-import { creditRates, creditsFor, supabaseKeys } from '../functions/_shared/util.ts'
+import { creditsFor, millicreditsFor, modelRates, planCreditUsd, supabaseKeys } from '../functions/_shared/util.ts'
 
 const starter = 'JRwNtPP8qpc0xs9_qttjPw=='
 const buyer = '9f9b651e-31e4-4f60-be44-af9edab52d03'
@@ -10,24 +10,33 @@ const newBuyer = '4b35f916-78d5-4b8b-9e55-115ac9a284bd'
 const email = 'customer@example.test'
 const instant = '2026-12-07T12:00:00.000Z'
 
-Deno.test('credit rates are explicit and free-model requests still charge the minimum unit', () => {
+Deno.test('credit rates are explicit and charge measured cost plus the funding fee at the plan credit value', () => {
   Deno.env.delete('INPUT_COST_PER_MTOK')
   Deno.env.delete('OUTPUT_COST_PER_MTOK')
-  Deno.env.delete('CREDIT_COST_USD')
-  assert.equal(creditRates(), null)
+  Deno.env.delete('UPSTREAM_FUNDING_FEE')
+  assert.equal(modelRates(), null)
 
   Deno.env.set('INPUT_COST_PER_MTOK', '0')
   Deno.env.set('OUTPUT_COST_PER_MTOK', '0')
-  Deno.env.set('CREDIT_COST_USD', '0.001')
-  const freeRates = creditRates()
+  Deno.env.set('UPSTREAM_FUNDING_FEE', '0.055')
+  const freeRates = modelRates()
   assert.ok(freeRates)
-  assert.equal(creditsFor(1000, 2000, freeRates), 1)
+  assert.equal(creditsFor(1000, 2000, freeRates, 0.000696), 1)
 
-  Deno.env.set('INPUT_COST_PER_MTOK', '0.1')
-  Deno.env.set('OUTPUT_COST_PER_MTOK', '0.5')
-  const conservativeRates = creditRates()
-  assert.ok(conservativeRates)
-  assert.equal(creditsFor(1_000_000, 1_000_000, conservativeRates), 600)
+  Deno.env.set('INPUT_COST_PER_MTOK', '0.07')
+  Deno.env.set('OUTPUT_COST_PER_MTOK', '0.35')
+  const museRates = modelRates()
+  assert.ok(museRates)
+  assert.equal(creditsFor(1_000_000, 1_000_000, museRates, 0.000844), 525)
+  assert.equal(millicreditsFor(0.002, museRates, 0.000844), 2500)
+  assert.throws(() => millicreditsFor(-1, museRates, 0.000696))
+  assert.equal(planCreditUsd({ credit_usd: '0.000864' }), 0.000864)
+  assert.equal(planCreditUsd([{ credit_usd: 0.000892 }]), 0.000892)
+  assert.equal(planCreditUsd({ credit_usd: 0 }), null)
+  assert.equal(planCreditUsd(null), null)
+
+  Deno.env.set('UPSTREAM_FUNDING_FEE', '1')
+  assert.equal(modelRates(), null)
 })
 
 Deno.test('Supabase key dictionaries and legacy key variables are both supported', () => {
@@ -63,7 +72,10 @@ Deno.test('Gumroad sale verification, recurring membership and refunds', () => {
   assert.equal(normalizePayment(sale, subscriber, instant)?.ticket, buyer)
   assert.equal(normalizePayment(sale, { ...subscriber, purchase_ids: [] }, instant), null)
   assert.equal(normalizePayment(sale, { ...subscriber, product_id: 'wrong' }, instant), null)
-  assert.equal(normalizePayment(sale, { ...subscriber, recurrence: 'yearly' }, instant), null)
+  assert.equal(normalizePayment(sale, { ...subscriber, recurrence: 'yearly' }, instant)?.months, 12)
+  assert.equal(normalizePayment(sale, subscriber, instant)?.months, 1)
+  assert.equal(normalizePayment(sale, { ...subscriber, recurrence: 'quarterly' }, instant), null)
+  assert.equal(normalizePayment(sale, { ...subscriber, recurrence: 'constructor' }, instant), null)
   assert.equal(normalizePayment({ ...sale, paid: false }, subscriber, instant), null)
   assert.equal(normalizePayment({ ...sale, refunded: true }, subscriber, instant)?.retained_cents, 0)
   assert.equal(normalizePayment({ ...sale, partially_refunded: true, amount_refundable_in_currency: '1.99' }, subscriber, instant)?.retained_cents, 199)

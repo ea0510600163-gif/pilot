@@ -1,6 +1,6 @@
 import { AUTH_ENABLED, SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=4'
 import './effects.js?v=2'
-import { siteLanguage } from './site-language.js?v=4'
+import { languageUrl, siteLanguage } from './site-language.js?v=5'
 import {
   authFetch, bearerFetch, isEmail, parseAuthCallback, restoreSession, sessionFromToken, storeBrowserSession,
   validPort, withoutCallbackParams
@@ -49,7 +49,7 @@ const desktopStatePattern = /^[A-Za-z0-9_-]{24,128}$/
 const flowAge = 20 * 60 * 1000
 const callback = parseAuthCallback(location.href)
 const address = new URL(withoutCallbackParams(location.href))
-if (callback.present && getFlow()?.lang === 'en') address.searchParams.set('lang', 'en')
+if (callback.present && getFlow()?.lang) languageUrl(address, getFlow().lang)
 history.replaceState(null, '', address.href)
 const fragment = new URLSearchParams(address.hash.slice(1))
 const challenge = fragment.get('challenge')
@@ -267,7 +267,7 @@ function resumePlan(plan) {
   announce('opening')
   const next = new URL('./plans.html', location.href)
   next.search = ''
-  if (document.documentElement.lang === 'en') next.searchParams.set('lang', 'en')
+  languageUrl(next, document.documentElement.lang)
   next.hash = new URLSearchParams({ plan, resume: '1' }).toString()
   location.replace(next.href)
 }
