@@ -11,12 +11,12 @@
     <meta property="og:type" content="website">
     <meta property="og:title" content="Sign in — Pilot">
     <meta property="og:description" content="Sign in to Pilot with a secure link sent to your email.">
-    <meta property="og:image" content="https://ea0510600163-gif.github.io/pilot-billing/assets/hero.jpg">
+    <meta property="og:image" content="https://ea0510600163-gif.github.io/pilot-billing/assets/pilot-windows.png">
     <meta property="og:url" content="https://ea0510600163-gif.github.io/pilot-billing/sign-in.html">
     <meta name="twitter:card" content="summary_large_image">
     <title>Sign in — Pilot</title>
     <link rel="icon" href="./assets/icon.png?v=108">
-    <link rel="stylesheet" href="./styles.css?v=110">
+    <link rel="stylesheet" href="./styles.css?v=113">
   </head>
   <body>
     <header class="bar wrap">
@@ -30,10 +30,9 @@
     </header>
     <main class="auth-page wrap">
       <section class="auth-card reveal" aria-labelledby="auth-title">
-        <p class="model">Pilot</p>
+        <img class="auth-logo" src="./assets/icon.png" width="44" height="44" alt="">
         <h1 id="auth-title" data-text="titleMain">Welcome to Pilot</h1>
         <p class="lede" id="auth-intro" data-text="intro">Sign in once to manage your credits and subscriptions — in the browser and inside the app.</p>
-        <p class="fine auth-fine"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></svg><span data-text="privacy">No passwords, no codes to remember — only a temporary sign-in link goes to your inbox.</span></p>
         <div id="auth-options">
           <div class="auth-providers" hidden>
             <button hidden class="button secondary" id="google" type="button" disabled><span class="provider-icon google" aria-hidden="true"><b>G</b></span><span data-text="google">Continue with Google</span></button>
@@ -53,6 +52,7 @@
           <a class="button secondary" id="open-web" href="./download.html" hidden data-text="openWeb" data-local-link>Download Pilot now</a>
           <a class="button secondary" href="./plans.html" data-text="plans" data-local-link>Plans</a>
         </div>
+        <div class="auth-legal"><a href="./privacy.html" data-local-link data-text="privacy">Privacy</a><a href="./terms.html" data-local-link data-text="terms">Terms</a></div>
       </section>
     </main>
     <footer class="footer wrap">
@@ -60,6 +60,6 @@
       <a href="./plans.html" data-text="plans" data-local-link>Plans</a>
       <a href="./download.html" data-text="download" data-local-link>Download</a>
     </footer>
-    <script type="module" src="./sign-in.js?v=110"></script>
+    <script type="module" src="./sign-in.js?v=113"></script>
   </body>
 </html>

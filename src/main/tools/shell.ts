@@ -1,6 +1,6 @@
 import { clip, resolvePath, sleep, abortError } from '../util/index'
 import { detectUrls, processes } from './processes'
-import { arabicPathAdvice, commandNotFoundAdvice, installNote, powerShellParseAdvice } from './shellAdvice'
+import { commandNotFoundAdvice, installNote, powerShellParseAdvice } from './shellAdvice'
 import { Tool, fail, ok, schema } from './types'
 
 const waitFor = async (cond: () => boolean, ms: number, signal: AbortSignal, step = 150) => {
@@ -61,10 +61,10 @@ export const shellTools: Tool[] = [
         }
         const body = `exit code: ${p.exitCode}\nstatus: ${p.exitCode === 0 ? 'completed' : 'failed'}${rawOut.length > 50000 ? '\ntruncated: output exceeded 50000 chars (excerpt head/tail shown)' : ''}\n--- output ---\n${out || '(لا مخرجات)'}`
         if (p.exitCode === 0) {
-          const notes = [installNote(String(i.command)), arabicPathAdvice(String(i.command))].filter(Boolean)
-          return ok(notes.length ? `${body}\n\n${notes.join('\n\n')}` : body)
+          const note = installNote(String(i.command))
+          return ok(note ? `${body}\n\n${note}` : body)
         }
-        const sections = [commandNotFoundAdvice(String(i.command), out), powerShellParseAdvice(String(i.command), out), arabicPathAdvice(String(i.command))].filter(Boolean)
+        const sections = [commandNotFoundAdvice(String(i.command), out), powerShellParseAdvice(String(i.command), out)].filter(Boolean)
         return fail(sections.length ? `${body}\n\n--- تشخيص ---\n${sections.join('\n\n')}` : body)
       } finally {
         ctx.signal.removeEventListener('abort', onAbort)

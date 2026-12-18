@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildShellPlan, decodeConsoleText, needsScriptFile, runShell, scriptPrelude } from '../../src/main/tools/psScript.ts'
-import { arabicPathAdvice, powerShellParseAdvice } from '../../src/main/tools/shellAdvice.ts'
+import { powerShellParseAdvice } from '../../src/main/tools/shellAdvice.ts'
 import { APPS_PS_COMMAND, parseInstalledApps } from '../../src/main/env/installedApps.ts'
 
 /**
@@ -103,11 +103,22 @@ test('خطأ عادي بلا نمط تحليل ⇒ لا نص ضجيج', () => {
   assert.equal(powerShellParseAdvice('npm test', 'exit code: 1\nfailing'), null)
 })
 
-test('مسار عربي داخل نص الأمر ⇒ تنبيه باستخدام cwd/أدوات الملفات', () => {
-  const advice = arabicPathAdvice('cd "مجلد دخل-اليوم-الواحد"; Get-ChildItem')
-  assert.ok(advice)
-  assert.match(advice, /cwd/)
-  assert.equal(arabicPathAdvice('cd src; npm test'), null)
+test('مسار عربي داخل الأمر يمرّ سليماً عبر ملف السكربت UTF-8', async () => {
+  const dir = join(tmpdir(), `nt-عربي-${process.pid}`)
+  mkdirSync(dir, { recursive: true })
+  const r = await runShell(`Set-Location "${dir}"; (Get-Location).Path`)
+  rmSync(dir, { recursive: true, force: true })
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /nt-عربي-/)
+})
+
+test('أخطاء صياغة PowerShell الشائعة تُشخَّص بسببها الحقيقي لا بنصيحة كتابة الملفات', () => {
+  const andAnd = powerShellParseAdvice('npm i && npm test', "The token '&&' is not a valid statement separator in this version.\n+ FullyQualifiedErrorId : InvalidEndOfLine")
+  assert.match(andAnd, /LASTEXITCODE/)
+  const pipe = powerShellParseAdvice('foreach ($d in $x) { $d } | Sort-Object', 'An empty pipe element is not allowed.\n+ CategoryInfo : ParserError')
+  assert.match(pipe, /ForEach-Object/)
+  const plus = powerShellParseAdvice("Invoke-WebRequest -Uri 'a' + $b", "A positional parameter cannot be found that accepts argument '+'.")
+  assert.match(plus, /-Uri \(/)
 })
 
 test('محلّل قائمة البرامج: تنظيف + نزع تكرار بالاسم', () => {

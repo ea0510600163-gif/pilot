@@ -190,9 +190,9 @@ export default function Chat({ railOpen, onRail, layout, onLayout, onOpenStage }
                 <button type="button" className="btn btn-ghost" onClick={showEarlier}>{L(lang, 'عرض الرسائل الأقدم', 'Show earlier messages')}</button>
               </div>
             )}
-            {visibleBlocks.map((b) =>
+            {visibleBlocks.map((b, k) =>
               b.type === 'turn' ? (
-                <TurnBlock key={b.id} block={b} running={running} regenerableId={regenerableId} />
+                <TurnBlock key={b.id} block={b} running={running} latest={k === visibleBlocks.length - 1} regenerableId={regenerableId} />
               ) : (
                 <MessageItem
                   key={b.item.id}

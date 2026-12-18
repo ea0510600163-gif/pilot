@@ -276,6 +276,7 @@ export const gameTools: Tool[] = [
       const errs = logs.console.filter((c) => c.level === 'error')
       const report = [
         `Serving ${root} at ${url}`,
+        r.partial ? r.message : '',
         errs.length ? `Console errors (${errs.length}):\n${errs.slice(0, 8).map((e) => '  ' + e.text).join('\n')}` : 'No console errors during load.',
         logs.network.length ? `Network errors:\n  ${logs.network.slice(0, 8).join('\n  ')}` : ''
       ].filter(Boolean).join('\n')

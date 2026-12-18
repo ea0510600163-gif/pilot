@@ -11,6 +11,7 @@ export class HudConversation {
   message = ''
   activity = ''
   tool = ''
+  toolId = ''
   turn = 0
   status: ComputerAgentStatus = 'idle'
   private running = false
@@ -30,6 +31,7 @@ export class HudConversation {
     this.message = ''
     this.activity = ''
     this.tool = ''
+    this.toolId = ''
     this.running = false
     this.status = 'idle'
     this.turn++
@@ -42,6 +44,7 @@ export class HudConversation {
     this.message = ''
     this.activity = ''
     this.tool = ''
+    this.toolId = ''
     this.running = false
     this.status = 'idle'
     this.turn++
@@ -71,6 +74,7 @@ export class HudConversation {
         this.message = ''
         this.activity = ''
         this.tool = ''
+        this.toolId = ''
         break
       case 'text_delta': this.message = tailText(this.message + event.text); break
       case 'assistant_done':
@@ -86,12 +90,14 @@ export class HudConversation {
         break
       case 'tool_start':
         this.tool = event.name
+        this.toolId = event.callId
         this.status = 'acting'
         break
       case 'run_end':
         this.running = false
         this.questions.clear()
         this.tool = ''
+        this.toolId = ''
         this.activity = ''
         this.status = event.reason === 'done' ? 'done' : event.reason === 'error' ? 'error' : 'idle'
         break

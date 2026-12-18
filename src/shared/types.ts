@@ -560,6 +560,7 @@ export type RobotVoiceEvent = 'start' | 'working' | 'looking' | 'done' | 'ask' |
 export interface RobotVoiceCue {
   event: RobotVoiceEvent
   lang: Lang
+  playbackId?: number
 }
 
 export interface HudPayload extends HudMotion {
@@ -573,6 +574,7 @@ export interface HudPayload extends HudMotion {
   voice: boolean
   expanded: boolean
   tool: string
+  toolId: string
   action: {
     kind: string
     pose: RobotPoseName | ''

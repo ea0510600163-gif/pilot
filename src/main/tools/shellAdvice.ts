@@ -35,8 +35,26 @@ export function installNote(command: string): string | null {
 const PS_PARSE_ERROR_RE =
   /TerminatorExpectedAtEndOfString|UnexpectedToken|MissingEndCurlyBrace|MissingEndParenthesisInMethodCall|ParserError|The string is missing the terminator|Missing closing '}'/i
 
+const PS_SPECIFIC: { re: RegExp; advice: string }[] = [
+  {
+    re: /InvalidEndOfLine|is not a valid statement separator/i,
+    advice: 'خطأ صياغة: «&&» و«||» من صياغة PowerShell 7 ولا تعمل في Windows PowerShell 5.1 الذي نفّذ الأمر. الربط بـ «;» والتنفيذ المشروط بـ if ($LASTEXITCODE -eq 0) { … }.'
+  },
+  {
+    re: /EmptyPipeElement|An empty pipe element is not allowed/i,
+    advice: 'خطأ صياغة: جملة foreach/if/for لا تُمرَّر مخرجاتها بأنبوب «|» مباشرة. الصيغ التي تعمل: $items | ForEach-Object { … } | …، أو $(foreach ($x in $items) { … }) | …، أو حفظ النتيجة في متغير ثم تمريره.'
+  },
+  {
+    re: /positional parameter cannot be found that accepts argument '\+'/i,
+    advice: 'تعبير مثل \'a\' + $b مُرِّر قيمةً لمعامل دون أقواس فقُرئت «+» وسيطاً مستقلاً. التعبير يُحاط بأقواس: -Uri (\'https://…\' + $x) أو يُبنى في متغير أولاً أو بنص مُقحم "https://…$x".'
+  }
+]
+
 export function powerShellParseAdvice(command: string, output: string): string | null {
-  if (!PS_PARSE_ERROR_RE.test(String(output ?? ''))) return null
+  const out = String(output ?? '')
+  const specific = PS_SPECIFIC.find((p) => p.re.test(out))
+  if (specific) return specific.advice
+  if (!PS_PARSE_ERROR_RE.test(out)) return null
   const looksLikeWrite =
     /\b(set-content|add-content|out-file|new-item)\b|>\s*[^\s|]+\s*$|>>\s*[^\s|]+\s*$/i.test(String(command ?? ''))
   const lines = [
@@ -48,19 +66,4 @@ export function powerShellParseAdvice(command: string, output: string): string |
   ]
   if (!looksLikeWrite) lines.push('وردت كلمة مثل text-align:center كأمر؟ هذا أثر التقطيع — طبّق الحل نفسه.')
   return lines.join('\n')
-}
-
-const NON_ASCII_RE = /[^\x00-\x7F]/
-
-export function arabicPathAdvice(command: string): string | null {
-  const cmd = String(command ?? '')
-  if (!NON_ASCII_RE.test(cmd)) return null
-  const mentionsPath =
-    /\b(cd|set-location|push-location|get-childitem|get-content|set-content|out-file|copy-item|move-item|new-item)\b/i.test(cmd) ||
-    (cmd.match(/["'][^"'\n]*[^\x00-\x7F][^"'\n]*["']/g)?.length ?? 0) > 0
-  if (!mentionsPath) return null
-  return (
-    'ملاحظة مسار غير إنجليزي: لا تُدرج مسارات فيها عربي/رموز داخل نص الأمر (تُفسَّر بايتاتها بترميز خاطئ). ' +
-    'استخدم معامل cwd للأمر، أو أدوات الملفات (read_file/list_dir/write_file) التي تتعامل مع المسار كنص Unicode كامل.'
-  )
 }

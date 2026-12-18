@@ -2,7 +2,7 @@ import AccountGate from './components/AccountGate'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { RotateCcw, TriangleAlert, X } from 'lucide-react'
 import type { ApprovalRequest, Lang, RobotVoiceCue } from '@shared/types'
-import { speak, warmVoice } from '@/lib/robotVoice'
+import { speak, stopVoice, warmVoice } from '@/lib/robotVoice'
 import Chat from './components/Chat'
 import CommandPalette from './components/CommandPalette'
 import { ConfirmDialogHost, confirmApproval } from './components/ConfirmDialog'
@@ -109,8 +109,15 @@ function AppContent() {
   const wRef = useRef(chatW)
 
   useEffect(() => useStore.getState().bind(), [])
-  useEffect(() => window.nt.on<RobotVoiceCue>('computer:voice', (cue) => speak(cue.event, cue.lang)), [])
-  useEffect(() => { warmVoice(lang) }, [lang])
+  useEffect(() => window.nt.on<RobotVoiceCue>('computer:voice', async (cue) => {
+    const playing = useStore.getState().settings?.robotVoice !== false && await speak(cue.event, cue.lang)
+    if (cue.playbackId !== undefined) await window.nt.computer.voiceStarted(cue.playbackId, playing)
+  }), [])
+  const voiceEnabled = useStore(s => s.settings?.robotVoice !== false)
+  useEffect(() => {
+    if (voiceEnabled) warmVoice(lang)
+    return stopVoice
+  }, [lang, voiceEnabled])
   useEffect(() => { void useStore.getState().bootstrap().catch(() => {}) }, [])
 
   useEffect(

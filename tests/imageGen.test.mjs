@@ -1,53 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
+import './helpers/electronHooks.mjs'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const ROOT = new URL('..', import.meta.url).href
-const TYPE_ONLY = new Set(['Tool', 'ToolContext', 'ToolResult', 'Settings', 'ProjectInfo', 'ModelInfo', 'TodoItem', 'FileDiff', 'ImageData', 'Phase'])
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === 'electron') {
-      const code = [
-        "export const app = { getPath: () => process.env.NT_DB_TEST_DIR || '/tmp/nt-imagegen-test' }",
-        "export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(String(s)), decryptString: (b) => Buffer.from(b).toString() }",
-        "export const BrowserWindow = class {}",
-        "export const WebContentsView = class {}",
-        "export const ipcMain = { handle() {}, on() {}, removeHandler() {} }",
-        "export const shell = {}",
-        "export const dialog = {}",
-        "export const nativeImage = {}",
-        "export const clipboard = {}",
-        "export const session = {}",
-        "export default { app: { getPath: () => '/tmp/nt-imagegen-test' } }"
-      ].join('\n')
-      return { url: 'data:text/javascript,' + encodeURIComponent(code), format: 'module', shortCircuit: true }
-    }
-    let s = specifier
-    if (s.startsWith('@shared/')) s = new URL('src/shared/' + s.slice('@shared/'.length) + '.ts', ROOT).href
-    else if (s.startsWith('.') && !/\.(ts|mjs|js|json|cjs)$/.test(s)) s = new URL(s + '.ts', context.parentURL).href
-    return nextResolve(s, context)
-  },
-  load(url, context, nextLoad) {
-    const r = nextLoad(url, context)
-    const raw = r.source
-    const src = raw == null ? null : typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8')
-    if (src == null || !url.startsWith('file:') || !url.endsWith('.ts')) return r
-    const fixed = src.replace(/import\s*\{([^}]*)\}\s*from\s*'(\.\/types|\.\/providers\/types)'/g, (_m, names, spec) => {
-      const keep = names
-        .split(',')
-        .map((n) => n.trim())
-        .filter(Boolean)
-        .filter((n) => !TYPE_ONLY.has(n.replace(/^type\s+/, '')))
-      return keep.length ? `import { ${keep.join(', ')} } from '${spec}'` : ''
-    })
-    return fixed === src ? r : { format: r.format, source: fixed, shortCircuit: true }
-  }
-})
-
 const { isSafeImagePath, parseCollectionText } = await import(ROOT + '/src/shared/imageGen.ts')
 const { imageTools, readCollectionFile } = await import(ROOT + '/src/main/tools/image.ts')
 

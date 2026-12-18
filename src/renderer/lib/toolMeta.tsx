@@ -62,6 +62,7 @@ const META: Record<string, Meta> = {
   cron_delete: { label: 'حذف مهمة مجدولة', en: 'Delete scheduled task', icon: Trash2, arg: (i) => s(i.id) },
   publish_site: { label: 'نشر الموقع', en: 'Publish site', icon: Globe, arg: (i) => s(i.repo) },
   ask_user: { label: 'سؤال للمستخدم', en: 'User question', icon: CircleHelp },
+  suggest_next: { label: 'اقتراح الخطوة التالية', en: 'Next steps', icon: Sparkles },
   run_command: { label: 'أمر', en: 'Command', icon: SquareTerminal, running: 'جارٍ التنفيذ', runningEn: 'Running', arg: (i) => short(s(i.command), 90) },
   read_process_output: { label: 'قراءة مخرجات عملية', en: 'Read process output', icon: SquareTerminal, arg: (i) => s(i.id) },
   send_process_input: { label: 'إدخال لعملية', en: 'Send process input', icon: Keyboard, arg: (i) => short(s(i.input), 40) },
@@ -267,7 +268,7 @@ const CAT: Record<string, ToolCat> = {
   stop_workflow: 'workflow', resolve_workflow_question: 'workflow', save_workflow: 'workflow',
   list_saved_workflows: 'workflow', eval_workflow_snippet: 'workflow',
   list_sessions: 'project', read_session: 'project', send_to_session: 'project', wait_sessions: 'project',
-  ask_user: 'note', visual_check: 'preview'
+  ask_user: 'note', suggest_next: 'note', visual_check: 'preview'
 }
 
 function toolCat(name: string): ToolCat {

@@ -2,7 +2,7 @@ import { spawn as cpSpawn, ChildProcess } from 'child_process'
 import { existsSync } from 'fs'
 import { StringDecoder } from 'string_decoder'
 import { send } from '../bus'
-import { stripAnsi, underDir } from '../util/index'
+import { stripAnsi, underDir, windowsSystemPaths } from '../util/index'
 import type { ProcInfo } from '@shared/types'
 import { buildShellPlan, killTree } from './psScript'
 
@@ -80,8 +80,8 @@ class ProcessManager {
       push(`\r\n[خطأ تشغيل: ${(e as Error).message}]\r\n`)
       if (process.platform === 'win32' && file.toLowerCase().includes('powershell')) {
         try {
-          const cmdFile = 'C:\\Windows\\System32\\cmd.exe'
-          const realCmd = existsSync(cmdFile) ? cmdFile : 'cmd.exe'
+          const cmdFile = windowsSystemPaths().cmd
+          const realCmd = cmdFile && existsSync(cmdFile) ? cmdFile : 'cmd.exe'
           c = cpSpawn(realCmd, ['/d', '/s', '/c', `chcp 65001>nul & ${command}`], { cwd, env, windowsHide: true, detached: false })
         } catch (e2) {
           push(`\r\n[فشل حتى مع cmd.exe: ${(e2 as Error).message}]\r\n`)

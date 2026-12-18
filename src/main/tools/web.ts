@@ -269,7 +269,7 @@ export const webTools: Tool[] = [
       if (!r.ok) return fail(`فشل فتح ${target} (${r.message}). تحقق من الإملاء والاتصال، أو جرّب web_open بكلمات بحث بدل الرابط، ثم أعد المحاولة.`)
       const logs = preview.getLogs()
       const errs = logs.console.filter((c) => c.level === 'error')
-      return ok(`فُتح: ${preview.state.url} — «${preview.state.title || 'بلا عنوان'}»${errs.length ? `\n⚠ أخطاء Console (${errs.length}):\n${errs.slice(0, 5).map((e) => '  ' + e.text).join('\n')}` : '\n✓ لا أخطاء Console'}`)
+      return ok(`فُتح: ${preview.state.url} — «${preview.state.title || 'بلا عنوان'}»${r.partial ? `\n${r.message}` : ''}${errs.length ? `\n⚠ أخطاء Console (${errs.length}):\n${errs.slice(0, 5).map((e) => '  ' + e.text).join('\n')}` : '\n✓ لا أخطاء Console'}`)
     }
   },
   {

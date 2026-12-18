@@ -69,7 +69,7 @@ export default function AccountGate({ children }: { children: React.ReactNode })
         <img src="./favicon.png" width={96} height={96} alt="" draggable={false} className="gate-mark select-none" />
         <h1 className="mt-6 font-display t-5xl font-bold tracking-tight">Pilot</h1>
         <p className="mt-2 max-w-[44ch] text-center t-sm text-mute">
-          {L(lang, 'أنشئ حسابًا مجانيًا أو سجّل الدخول عبر المتصفح.', 'Create a free account or sign in through your browser.')}
+          {L(lang, 'تابع عبر Google أو GitHub أو رابط إلى بريدك. إنشاء الحساب مجاني.', 'Continue with Google, GitHub or an email link. Creating an account is free.')}
         </p>
         <p className="mt-3 max-w-[46ch] text-center t-sm text-mute">
           {L(lang, 'إذا اشتركت مسبقًا، استخدم بريد الشراء لمزامنة رصيدك. عند الدخول بالبريد افتح الرابط في المتصفح نفسه.', 'Already subscribed? Use your purchase email to sync credits. Open the sign-in link in the same browser that requested it.')}

@@ -2,6 +2,7 @@ import { spawn } from 'child_process'
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { windowsSystemPaths } from '../util/index'
 
 const NON_ASCII_RE = /[^\x00-\x7F]/
 const ASCII_PATH_RE = /^[\x20-\x7E]*$/
@@ -49,19 +50,23 @@ export function killTree(pid: number) {
 interface PowerShellChoice {
   file: string
   switches: string[]
+  pwsh: boolean
 }
 
 function resolveWindowsPowerShell(): PowerShellChoice {
-  const candidates = [
-    'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
-    'C:\\Program Files\\PowerShell\\7-preview\\pwsh.exe',
-    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    'C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe'
-  ]
-  for (const p of candidates) {
-    if (existsSync(p)) return { file: p, switches: ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass'] }
-  }
-  return { file: 'powershell.exe', switches: ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass'] }
+  const sys = windowsSystemPaths()
+  const switches = ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass']
+  const pwsh = sys.pwsh.find((p) => existsSync(p))
+  if (pwsh) return { file: pwsh, switches, pwsh: true }
+  return { file: sys.powershell && existsSync(sys.powershell) ? sys.powershell : 'powershell.exe', switches, pwsh: false }
+}
+
+export function shellFacts(commandTimeoutSec: number): string {
+  const sh = resolveWindowsPowerShell()
+  const dialect = sh.pwsh
+    ? `run_command shell: PowerShell 7 (${sh.file}). ";" chains statements; "&&" / "||" run the next command only after the previous native command succeeded / failed.`
+    : `run_command shell: Windows PowerShell 5.1 (${sh.file}); PowerShell 7 is not installed in its standard folder. PowerShell 7 syntax — "&&" / "||" chains, the ternary "a ? b : c", "??", ForEach-Object -Parallel — does not parse in 5.1: ";" chains statements and "if ($LASTEXITCODE -eq 0) { … }" gates on success. Double quotes embedded in an argument passed to a native program (python -c, node -e, a JSON argument) are stripped before the program receives them, so inline code containing quotes arrives altered; the same code saved with write_file and run as a file arrives intact.`
+  return `${dialect} Every call is a fresh process that starts in the bound project folder (or the workspace root when none is bound), so variables, functions and cd from an earlier call are gone; file tools resolve relative paths from the same folder. Commands containing quotes, line breaks or non-ASCII text run from a UTF-8 script file, so Arabic text and paths pass intact. A chained command reports the exit code of its last native command. Foreground calls are stopped at timeout_sec (default ${commandTimeoutSec}s, at most 1800s); servers and watchers run with background=true.`
 }
 
 function writableDir(dir: string): boolean {
@@ -79,7 +84,8 @@ function writableDir(dir: string): boolean {
 function pickAsciiTempDir(preferred?: string): string {
   const base = preferred || tmpdir()
   if (isAsciiPath(base) && writableDir(base)) return base
-  if (writableDir('C:\\Windows\\Temp')) return 'C:\\Windows\\Temp'
+  const systemTemp = windowsSystemPaths().temp
+  if (systemTemp && writableDir(systemTemp)) return systemTemp
   return base
 }
 

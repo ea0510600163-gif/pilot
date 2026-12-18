@@ -36,18 +36,7 @@ type OutcomesInput =
   | Record<string, ToolOutcome>
   | Extract<Block, { type: 'tool_result' }>[]
 
-const READ_TOOL_LIMIT = 24
-const WRITE_TOOL_LIMIT = 18
-const WRITE_TOOLS: ReadonlySet<string> = new Set([
-  'write_file',
-  'edit_file',
-  'apply_patch',
-  'delete_path',
-  'move_path',
-  'make_dir',
-  'run_command',
-  'browser_upload'
-])
+const FAILURE_LIMIT = 6
 
 const PROBE_TOOLS: ReadonlySet<string> = new Set([
   'browser_snapshot',
@@ -65,7 +54,6 @@ const ERR_KEY_SEP = ' | '
 const COMPUTER_UNCHANGED_LIMIT = 3
 const POLL_TOOLS: ReadonlySet<string> = new Set(['read_process_output', 'list_processes', 'task_output', 'wait_sessions', 'browser_snapshot', 'browser_screenshot', 'visual_check'])
 const COMPUTER_POLL_ACTIONS: ReadonlySet<string> = new Set(['screenshot', 'cursor_position'])
-const NAME_COUNT_EXEMPT: ReadonlySet<string> = new Set(['computer', 'progress', 'todo_write', 'todo_read', ...POLL_TOOLS])
 
 export function normalizeTarget(input: unknown): string | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
@@ -221,8 +209,8 @@ export class LoopGuard {
   private sigs: string[] = []
   private hist: HistEntry[] = []
   private errKeys: (string | null)[] = []
-  private counted: boolean[] = []
-  private nameCounts = new Map<string, number>()
+  private failedNames: (string | null)[] = []
+  private failureCounts = new Map<string, number>()
   private errCounts = new Map<string, number>()
   private window = 60
   private pollSeq = 0
@@ -231,13 +219,12 @@ export class LoopGuard {
     const outcomeById = toOutcomeMap(outcomes)
     const pass: string[] = []
     const batchErrKeys: string[] = []
+    const batchFailed: string[] = []
     for (const c of calls) {
       const poll = isPollCall(c.name, c.input)
-      const countedName = !poll && !NAME_COUNT_EXEMPT.has(c.name)
       const sig = poll ? `${c.name}:__poll${++this.pollSeq}` : callSignature(c.name, c.input)
       this.sigs.push(sig)
       pass.push(sig)
-      this.counted.push(countedName)
       const o = outcomeById.get(c.id)
       const contentText = typeof o?.content === 'string' ? o.content : ''
       const unchanged = c.name === 'computer' && (contentText.includes('بلا تغيير مرئي') || contentText.includes('[effect_evidence unchanged]'))
@@ -248,8 +235,13 @@ export class LoopGuard {
         act: c.name === 'computer' ? computerActionOf(c.input) : '',
         unchanged
       })
-      if (countedName) this.nameCounts.set(c.name, (this.nameCounts.get(c.name) ?? 0) + 1)
-      const prefix = o?.isError ? errorPrefix(o.content) : null
+      const failed = o?.isError === true
+      this.failedNames.push(failed ? c.name : null)
+      if (failed) {
+        this.failureCounts.set(c.name, (this.failureCounts.get(c.name) ?? 0) + 1)
+        batchFailed.push(c.name)
+      }
+      const prefix = failed ? errorPrefix(o?.content) : null
       const key = prefix ? `${c.name}${ERR_KEY_SEP}${prefix}` : null
       this.errKeys.push(key)
       if (key) {
@@ -259,17 +251,14 @@ export class LoopGuard {
     }
     if (this.sigs.length > this.window) {
       const drop = this.sigs.length - this.window
-      const droppedSigs = this.sigs.splice(0, drop)
-      const droppedCounted = this.counted.splice(0, drop)
+      this.sigs.splice(0, drop)
       this.hist.splice(0, drop)
       const droppedErr = this.errKeys.splice(0, drop)
-      for (let d = 0; d < droppedSigs.length; d++) {
-        if (!droppedCounted[d]) continue
-        const sig = droppedSigs[d]
-        const name = sig.slice(0, sig.indexOf(':'))
-        const n = (this.nameCounts.get(name) ?? 0) - 1
-        if (n <= 0) this.nameCounts.delete(name)
-        else this.nameCounts.set(name, n)
+      for (const name of this.failedNames.splice(0, drop)) {
+        if (!name) continue
+        const n = (this.failureCounts.get(name) ?? 0) - 1
+        if (n <= 0) this.failureCounts.delete(name)
+        else this.failureCounts.set(name, n)
       }
       for (const key of droppedErr) {
         if (!key) continue
@@ -365,11 +354,16 @@ export class LoopGuard {
       }
     }
 
-    for (const [name, n] of this.nameCounts)
-      if (n >= (WRITE_TOOLS.has(name) ? WRITE_TOOL_LIMIT : READ_TOOL_LIMIT)) {
+    for (const name of new Set(batchFailed)) {
+      const n = this.failureCounts.get(name) ?? 0
+      if (n >= FAILURE_LIMIT) {
         this.reset()
-        return this.penalize(`استُدعيت ${name} ${n} مرة دون نتيجة جديدة.`)
+        return this.penalize(
+          `الأداة ${name} فشلت ${n} مرات في آخر الاستدعاءات بأخطاء مختلفة. ` +
+            `نصوص الأخطاء تذكر السبب في كل مرة؛ البدائل المتاحة: أداة أخرى تصل إلى الحالة نفسها، أو تقسيم الخطوة، أو ask_user حين يكون العائق شيئاً لا يملكه إلا المستخدم (تسجيل دخول، مفتاح، إذن، ملف).`
+        )
       }
+    }
     return { warning: null }
   }
 
@@ -377,8 +371,8 @@ export class LoopGuard {
     this.sigs.length = 0
     this.hist.length = 0
     this.errKeys.length = 0
-    this.counted.length = 0
-    this.nameCounts.clear()
+    this.failedNames.length = 0
+    this.failureCounts.clear()
     this.errCounts.clear()
   }
 

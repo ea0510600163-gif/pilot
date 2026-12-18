@@ -4,7 +4,6 @@ import { existsSync } from 'fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'path'
 import { learnApp, learnedApp } from '../agent/agentNotes'
-import { sleep } from '../util/index'
 import { externalUrlVerdict } from '../util/externalUrl'
 import { APP_ALIASES } from './appAliases'
 
@@ -165,17 +164,10 @@ async function startTarget(target: string, args: string[]): Promise<string | nul
 
 export async function launchApplication(
   appNameOrPath: string,
-  args: string[] = [],
-  minimizeStudioFirst = true,
-  minimizeStudio: () => void = () => {}
+  args: string[] = []
 ): Promise<{ ok: boolean; message: string }> {
   const raw = appNameOrPath.trim()
   if (!raw) return { ok: false, message: 'اسم التطبيق فارغ.' }
-
-  if (minimizeStudioFirst) {
-    minimizeStudio()
-    await sleep(80)
-  }
 
   const lower = raw.toLowerCase()
   const mapped = APP_ALIASES[lower] ?? raw

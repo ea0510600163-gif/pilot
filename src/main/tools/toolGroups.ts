@@ -17,7 +17,6 @@ export const TOOL_GROUPS: Record<string, Group> = {
   site: { tools: ['site_audit', 'site_tokens'], purpose: 'website design tokens (.agent/site.json) edited live in the Workbench Website pane and a static audit of a real HTML file' },
   app: { tools: ['app_targets', 'app_config'], purpose: 'per-platform app evidence tiers and the .agent/app.json configuration shown in the Workbench App pane' },
   publish: { tools: ['publish_site'], purpose: "publishing a static site folder to a permanent public URL on the user's GitHub Pages" },
-  agents: { tools: ['spawn_agent', 'send_message', 'task_output', 'task_stop'], purpose: 'sub-agents with their own context windows, in the foreground or background' },
   sessions: { tools: ['list_sessions', 'read_session', 'send_to_session', 'wait_sessions'], purpose: 'reading and messaging other chat sessions' },
   workflows: { tools: ['create_workflow', 'amend_workflow', 'fill_workflow_hole', 'get_workflow_run', 'list_workflow_runs', 'resume_workflow_run', 'stop_workflow', 'resolve_workflow_question', 'save_workflow', 'list_saved_workflows', 'eval_workflow_snippet'], purpose: 'dynamic workflow scripts running in the background' },
   cron: { tools: ['cron_create', 'cron_list', 'cron_run_now', 'cron_delete'], purpose: 'scheduled tasks: cron_create stores a prompt that runs in a fresh studio session on a schedule (every N minutes, daily at HH:MM, or once at an ISO time) while the app is open; cron_list shows jobs and next runs; cron_run_now runs one immediately; cron_delete removes it' },
@@ -27,13 +26,13 @@ export const TOOL_GROUPS: Record<string, Group> = {
 }
 
 const SKILL_GROUP: Record<string, string> = {
+  'computer-control': 'desktop',
   'video-montage-pro': 'montage',
   'image-studio-pro': 'image',
   'game-3d-pro': 'game',
   'interactive-website': 'site',
   'app-builder': 'app',
   'dynamic-workflows': 'workflows',
-  'innovation-engine': 'agents',
   'skill-creator': 'skills'
 }
 
@@ -76,13 +75,17 @@ export function selectTools(tools: Tool[], active: Set<string>): Tool[] {
 export function toolGroupsSection(connected: IntegrationId[], active: Set<string>): string {
   const lines = Object.entries(TOOL_GROUPS).map(([g, def]) => `- ${g}${active.has(g) ? ' (loaded)' : ''}: ${def.purpose} — ${def.tools.join(', ')}`)
   for (const id of connected) lines.push(`- ${id}${active.has(id) ? ' (loaded)' : ''}: tools of the connected ${PLATFORMS[id]?.name.en ?? id} platform (${id}_* names)`)
-  return `# TOOL GROUPS\nEach request carries the core tools. The specialised groups below join the tool list from the next step onward once load_tools names them, and stay loaded for the rest of the conversation; a group is also loaded automatically when its skill is active or one of its tools has already been used. A tool from an unloaded group still runs when called by its exact name with valid input.\n${lines.join('\n')}`
+  return `# TOOL GROUPS\nEvery request carries the core tools with their full schemas. The specialised groups below are listed by name only: a tool of a group not marked (loaded) has no parameter schema in the request yet. load_tools brings one or more groups in with their full schemas from the next step onward, and they stay loaded for the rest of the conversation; a group is also loaded when its skill is active, when the user's message selects that skill or connector, or after any of its tools has been called once. A call to an unloaded tool still reaches it by exact name, but without the schema its arguments are guesses and are rejected with the expected shape.\n${lines.join('\n')}`
 }
+
+const GROUP_GUIDE = Object.entries(TOOL_GROUPS)
+  .map(([g, def]) => `${g} (${def.purpose})`)
+  .join('; ')
 
 export const loadToolsTool: Tool = {
   name: 'load_tools',
   parallel: true,
-  description: 'Load one or more specialised tool groups (listed in the TOOL GROUPS section: desktop, montage, game, site, app, publish, agents, sessions, workflows, worktrees, plan, skills, or a connected platform id) so their full tool schemas are available from the next step onward. Returns the tool names that became available.',
+  description: `Load specialised tool groups so their full schemas join the tool list from the next step onward. Groups: ${GROUP_GUIDE}; or the id of a connected platform listed in the TOOL GROUPS section. Returns the tool names that became available.`,
   schema: schema({ groups: { type: 'array', items: { type: 'string' }, minItems: 1 } }, ['groups']),
   async run(input) {
     const asked = (input.groups as string[]).map((g) => g.trim()).filter(Boolean)

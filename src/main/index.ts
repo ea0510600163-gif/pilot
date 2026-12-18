@@ -184,7 +184,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false
+      backgroundThrottling: false,
+      autoplayPolicy: 'no-user-gesture-required'
     }
   })
   setWindow(win)
@@ -202,6 +203,11 @@ function createWindow() {
   win.on('maximize', () => broadcastMax(true))
   win.on('unmaximize', () => broadcastMax(false))
   const syncDesktopHud = () => desktopController.broadcast()
+  const syncStudio = () => floatingHud.syncStudio()
+  win.on('move', syncStudio)
+  win.on('resize', syncStudio)
+  win.on('show', syncDesktopHud)
+  win.on('hide', syncStudio)
   win.on('focus', syncDesktopHud)
   win.on('blur', syncDesktopHud)
   win.on('minimize', syncDesktopHud)

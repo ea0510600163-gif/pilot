@@ -38,7 +38,6 @@ function applyMotion(motion: HudMotion) {
   root.style.setProperty('--pet-center', motion.centerX + 'px')
   root.style.setProperty('--pet-lean', motion.lean + 'deg')
   root.style.setProperty('--pet-speed', String(motion.speed))
-  root.style.setProperty('--pet-look-x', String(motion.look.x))
   root.style.setProperty('--pet-face', String(motion.face ?? (motion.look.x < 0 ? -1 : 1)))
 }
 
@@ -50,21 +49,26 @@ export default function HudOverlay() {
   const dragging = useRef(false)
   const dragFrame = useRef(0)
   const dragPending = useRef<{ x: number; y: number } | null>(null)
-  const motionLive = useRef(false)
   const lastSignal = useRef<string | null>(null)
-  const [shownPose, setShownPose] = useState<RobotPoseName>('hero')
-  const [fadingPose, setFadingPose] = useState<RobotPoseName | null>(null)
   useEffect(() => {
     let live = true
     let received = false
+    let holdUntil = 0
+    let pending = 0
     const apply = (value: HudPayload) => {
-      if (!motionLive.current) applyMotion(value)
+      applyMotion(value)
       document.documentElement.lang = value.lang
       document.documentElement.dir = value.lang === 'ar' ? 'rtl' : 'ltr'
+      window.clearTimeout(pending)
+      const now = performance.now()
+      if (!value.desktopActive && value.status === 'acting' && value.toolId) holdUntil = now + 420
+      else if (!value.desktopActive && value.status === 'thinking' && now < holdUntil) {
+        pending = window.setTimeout(() => setPayload(value), holdUntil - now)
+        return
+      } else holdUntil = 0
       setPayload(value)
     }
     const applyTouchMotion = (value: HudMotion) => {
-      motionLive.current = true
       applyMotion(value)
       if (value.touchId) setTouch({ id: value.touchId, verified: value.touchVerified })
     }
@@ -76,7 +80,7 @@ export default function HudOverlay() {
         void hud.payload().then(value => { if (live && !received && value) apply(value) }).catch(() => undefined)
       }, 1000)
     })
-    return () => { live = false; off(); offMotion() }
+    return () => { live = false; window.clearTimeout(pending); off(); offMotion() }
   }, [])
   const ready = !!payload
   useLayoutEffect(() => {
@@ -159,19 +163,36 @@ export default function HudOverlay() {
           actionPose: ['computer', 'progress'].includes(payload.tool ?? '') || !payload.tool ? payload.action?.pose : undefined,
           toolCat: metaNow?.cat
         })
+  const [shown, setShown] = useState<RobotPoseName>('hero')
   useEffect(() => {
-    if (pose === shownPose) return
-    setFadingPose(shownPose)
-    setShownPose(pose)
-    const timer = window.setTimeout(() => setFadingPose(null), 200)
-    return () => window.clearTimeout(timer)
-  }, [pose, shownPose])
+    if (pose === shown) return
+    let current = true
+    const image = new Image()
+    image.src = ROBOT_POSE_IMAGES[pose]
+    void image.decode().then(() => {
+      if (current) setShown(pose)
+    }).catch(error => {
+      if (current) console.warn('Pilot pose unavailable', pose, error)
+    })
+    return () => { current = false }
+  }, [pose, shown])
+  useEffect(() => {
+    const images = (['pointer', 'pen', 'keyboard', 'thinking'] as const).map(name => {
+      const img = new Image()
+      img.decoding = 'async'
+      img.src = ROBOT_POSE_IMAGES[name]
+      return img
+    })
+    return () => images.forEach(img => img.removeAttribute('src'))
+  }, [])
 
   if (!payload) return null
   const { lang, status, action, expanded } = payload
   const t = (ar: string, en: string) => L(lang, ar, en)
   const statusLabel = statusMeta(status, lang).label
-  const contact = robotContact(pose)
+  const pulse = action?.id || (status === 'acting' && payload.toolId)
+  const contact = robotContact(shown)
+  const anchor = contact ? { '--tip-x': contact.x + 'px', '--tip-y': contact.y + 'px' } as CSSProperties : undefined
   const paused = status === 'paused'
   const takeover = status === 'takeover'
   const controls = [
@@ -191,7 +212,7 @@ export default function HudOverlay() {
     dragging.current = false
     void hud.dragEnd()
   }
-  return <main className="desktop-pet" data-status={status} data-enter={payload.enter || undefined} data-pose={pose}>
+  return <main className="desktop-pet" data-status={status} data-enter={payload.enter || undefined} data-pose={shown} style={anchor}>
     <div ref={panel} className="pet-panel">
       {expanded && <nav className="pet-glass pet-menu" aria-label={t('أدوات الروبوت', 'Robot controls')}>
         {controls.map(({ action: command, icon: Icon, label, disabled }) => {
@@ -215,7 +236,7 @@ export default function HudOverlay() {
     <div className="pet-body">
       <button className="pet-gear" aria-expanded={expanded} title={t('أدوات الروبوت', 'Robot controls')}
         aria-label={t('أدوات الروبوت', 'Robot controls')} onClick={() => void hud.setExpanded(!expanded)}><Settings /></button>
-      <button className="pet-toggle" aria-label={t('اسحب الروبوت', 'Drag robot')} title={statusLabel}
+      <button className="pet-toggle" aria-label={t('اسحب الروبوت', 'Drag robot')} title={status === 'acting' && metaNow ? metaNow.label : statusLabel}
         onPointerDown={e => {
           if (e.button !== 0) return
           dragging.current = true
@@ -235,22 +256,22 @@ export default function HudOverlay() {
         onPointerUp={release} onLostPointerCapture={release} onPointerCancel={release}>
         <span className="pet-aura" />
         <span className="pet-reticle" />
-        {action && <span key={action.id ?? `${action.kind}|${action.pose}`} className="pet-pulse" />}
+        {pulse && <span key={pulse} className="pet-pulse" />}
         {touch && contact && (
           <span
             key={touch.id}
             className="pet-touch"
-            style={{ '--tip-x': contact.x + 'px', '--tip-y': contact.y + 'px' } as CSSProperties}
             data-verified={touch.verified === false ? 'false' : touch.verified ? 'true' : undefined}
             onAnimationEnd={() => setTouch(null)}
           />
         )}
-        {pose === 'camera' && <span key={`flash|${action?.kind}|${action?.pose}`} className="pet-flash" />}
+        {shown === 'camera' && <span key={action?.id} className="pet-flash" />}
         <span className="pet-underglow" />
-        <span className="pet-sprite-wrap"><span className="pet-tilt">
-          {fadingPose && <img className="pet-sprite pet-sprite-old" data-directional={ROBOT_DIRECTIONAL.has(fadingPose)} draggable={false} alt="" src={ROBOT_POSE_IMAGES[fadingPose]} />}
-          <img className="pet-sprite" data-directional={ROBOT_DIRECTIONAL.has(shownPose)} draggable={false} alt="" src={ROBOT_POSE_IMAGES[shownPose]} />
-        </span></span>
+        <span className="pet-sprite-wrap" data-directional={ROBOT_DIRECTIONAL.has(shown)}>
+          <span className="pet-tilt">
+            <img className="pet-sprite" key={shown} src={ROBOT_POSE_IMAGES[shown]} draggable={false} alt="" />
+          </span>
+        </span>
       </button>
     </div>
   </main>

@@ -14,7 +14,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') {
       const code = [
-        "export const app = { getPath: () => process.env.NT_DB_TEST_DIR }",
+        "export const app = { getPath: () => process.env.NT_DB_TEST_DIR, getPreferredSystemLanguages: () => ['ar-SA', 'en-US'], getLocale: () => 'ar' }",
         "export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(String(s)), decryptString: (b) => Buffer.from(b).toString() }",
         "export const BrowserWindow = class {}",
         "export const WebContentsView = class {}",
@@ -62,10 +62,10 @@ const { projectTools } = await import(ROOT + '/src/main/tools/project.ts')
 const { executeTool } = await import(ROOT + '/src/main/agent/toolExecutor.ts')
 const { runShell } = await import(ROOT + '/src/main/tools/psScript.ts')
 
-const settings = { workspaceRoot: proj, permissionMode: 'ask', maxOutputTokens: 64000, persona: '', studioPrompt: '', agentPrompt: '' }
+const settings = { workspaceRoot: proj, permissionMode: 'ask', maxOutputTokens: 64000, persona: '', studioPrompt: '', agentPrompt: '', maxSteps: 400, maxRunMs: 7_200_000, maxTotalStepsAcrossResumes: 4000, commandTimeoutSec: 600 }
 const model = { id: 'test-model', tools: true, vision: true, contextWindow: 128000 }
 const project = { id: 'p1', slug: 't', name: 'T', description: '', stack: '', dir: proj, createdAt: 0, updatedAt: 0 }
-const input = { settings, project, plan: [], model, mode: 'studio', display: { logical: { w: 800, h: 600 }, physical: { w: 800, h: 600 } }, integrations: null }
+const input = { settings, project, plan: [], model, mode: 'studio', display: { logical: { w: 800, h: 600 }, physical: { w: 800, h: 600 }, displays: 1 }, integrations: null }
 
 test('assemblePrompt: المقاطع الثابتة أولاً والميتا قبل ذيل المستخدم دائماً أخيراً', () => {
   const out = assemblePrompt([
@@ -98,6 +98,28 @@ test('buildSystemSections: وضع التحكم يحمّل مهارة التحك�
   assert.ok(assembled.indexOf('You are the desktop operator') < skill)
   assert.match(assembled, /Background first/)
   assert.match(assembled, /find_text/)
+})
+
+test('البيئة تصف الصدفة الفعلية ومجلدات المستخدم ولغة ويندوز وحدود الجولة في الوضعين، ووضع التحكم يحمل بصمة الجهاز', async () => {
+  for (const mode of ['studio', 'agent']) {
+    const assembled = assemblePrompt(await buildSystemSections({ ...input, mode }))
+    assert.match(assembled, /run_command shell: (PowerShell 7|Windows PowerShell 5\.1)/)
+    assert.match(assembled, /fresh process/)
+    assert.match(assembled, /User folders .*desktop: /)
+    assert.match(assembled, /Windows display languages.*ar-SA/)
+    assert.match(assembled, /one run takes up to 400 model steps and 120 minutes/)
+    assert.match(assembled, /# DEVICE/)
+    assert.doesNotMatch(assembled, /in a terminal|Hooks may intercept/)
+  }
+})
+
+test('الاستوديو مع مجموعة سطح المكتب المحمّلة يحمل مهارة التحكم ونظام الإحداثيات وعدد الشاشات', async () => {
+  const plain = assemblePrompt(await buildSystemSections(input))
+  assert.equal(plain.includes('# DESKTOP CONTROL SKILL'), false)
+  const loaded = assemblePrompt(await buildSystemSections({ ...input, display: { ...input.display, displays: 2 }, toolGroups: { active: new Set(['desktop']), connected: [] } }))
+  assert.ok(loaded.includes('# DESKTOP CONTROL SKILL'))
+  assert.match(loaded, /Display coordinate system/)
+  assert.match(loaded, /2 displays/)
 })
 
 test('AGENTS.md المتغير أثناء الجلسة يُعلن أنه يستبدل النسخة الأولى', async () => {

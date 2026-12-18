@@ -152,3 +152,23 @@ test('HTTP 402 «can only afford N» يعيد الطلب مرة واحدة بم�
     server.close()
   }
 })
+
+test('الوكلاء الفرعيون وأداة الاقتراحات ضمن الأدوات الأساسية في كل محادثة جديدة', () => {
+  const names = selectTools(ALL_TOOLS, activeToolGroups([user('مرحبا')], 'studio', 'plan')).map((t) => t.name)
+  for (const core of ['spawn_agent', 'send_message', 'task_output', 'task_stop', 'suggest_next']) assert.ok(names.includes(core), core)
+})
+
+test('مهارة التحكم بالكمبيوتر المحددة في الرسالة تحمّل مجموعة سطح المكتب، ووصف load_tools يشرح كل مجموعة', () => {
+  const groups = activeToolGroups([user(`${formatComposerRefs(['computer-control'], [])}\nافتح الآلة الحاسبة`)], 'studio', 'ask')
+  assert.ok(groups.has('desktop'))
+  assert.match(loadToolsTool.description, /desktop \(real mouse\/keyboard control/)
+})
+
+test('suggest_next: يقبل حتى ثلاث خطوات ويرفض القائمة الفارغة', async () => {
+  const tool = getTool('suggest_next')
+  const okRun = await tool.run({ suggestions: [{ label: 'انشره', prompt: 'انشر الموقع' }, { label: 'اختبره', prompt: 'اختبر كل الصفحات' }] }, {})
+  assert.equal(okRun.isError ?? false, false)
+  assert.match(okRun.content, /2 buttons/)
+  const bad = await tool.run({ suggestions: [{ label: ' ', prompt: '' }] }, {})
+  assert.equal(bad.isError, true)
+})

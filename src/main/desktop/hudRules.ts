@@ -14,6 +14,25 @@ export const PET_WIDTH = 136
 export const PET_HEIGHT = 148
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
+export function studioPetArea(bounds: Rect): Rect {
+  const inset = Math.min(48, Math.max(0, bounds.height - PET_HEIGHT))
+  return { ...bounds, y: bounds.y + inset, height: bounds.height - inset }
+}
+
+export function studioPetPosition(work: Rect, anchor: HudPoint): HudPoint {
+  return {
+    x: work.x + PET_WIDTH / 2 + Math.max(0, work.width - PET_WIDTH) * anchor.x,
+    y: work.y + PET_HEIGHT / 2 + Math.max(0, work.height - PET_HEIGHT) * anchor.y
+  }
+}
+
+export function studioPetAnchor(work: Rect, point: HudPoint): HudPoint {
+  return {
+    x: clamp((point.x - work.x - PET_WIDTH / 2) / Math.max(1, work.width - PET_WIDTH), 0, 1),
+    y: clamp((point.y - work.y - PET_HEIGHT / 2) / Math.max(1, work.height - PET_HEIGHT), 0, 1)
+  }
+}
+
 export function hudLayout(work: Rect, point: HudPoint, panel: number, reach = false) {
   const ww = Math.max(0, work.width)
   const wh = Math.max(0, work.height)
@@ -48,12 +67,21 @@ const SYSTEM_CURSOR_KINDS: ReadonlySet<string> = new Set([
   'left_click_drag', 'drag', 'left_mouse_down', 'left_mouse_up', 'scroll'
 ])
 
-export const GLIDE_MIN_MS = 70
+export function flightPoint(from: HudPoint, to: HudPoint, progress: number, arc: number): HudPoint {
+  const t = clamp(progress, 0, 1)
+  const k = t * t * (3 - 2 * t)
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const bend = arc * 4 * k * (1 - k) * Math.min(.095, 34 / Math.max(1, Math.hypot(dx, dy)))
+  return { x: from.x + dx * k - dy * bend, y: from.y + dy * k + dx * bend }
+}
+
+export const GLIDE_MIN_MS = 60
 
 export function virtualGlideMs(fromX: number, fromY: number, toX: number, toY: number): number {
   const dist = Math.hypot(toX - fromX, toY - fromY)
   if (!(dist > 0)) return GLIDE_MIN_MS
-  return Math.round(Math.min(200, Math.max(GLIDE_MIN_MS, 60 + dist * 0.12)))
+  return Math.round(Math.min(148, Math.max(GLIDE_MIN_MS, 54 + dist * 0.088)))
 }
 
 export function actionUsesSystemCursor(kind: string, hasTarget: boolean): boolean {

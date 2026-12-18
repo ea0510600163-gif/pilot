@@ -146,7 +146,7 @@ test('كل صفحات الموقع تحمل عنوانًا ووصفًا وكان
     assert.match(body, /<title>[^<]{6,}<\/title>/, page)
     assert.match(body, /<meta name="description" content="[^"]{40,}"/, page)
     assert.match(body, /<link rel="canonical" href="https:\/\/ea0510600163-gif\.github\.io\/pilot-billing\//, page)
-    assert.match(body, /<meta property="og:image" content="https:\/\/ea0510600163-gif\.github\.io\/pilot-billing\/assets\/hero\.jpg">/, page)
+    assert.match(body, /<meta property="og:image" content="https:\/\/ea0510600163-gif\.github\.io\/pilot-billing\/assets\/pilot-windows\.png">/, page)
     assert.match(body, /<meta name="twitter:card" content="summary_large_image">/, page)
     for (const [, src] of body.matchAll(/<script type="module" src="\.\/([\w.-]+\.js)/g)) assert.ok(existsSync(join(BILLING, src)), page + ' -> ' + src)
     for (const [, href] of body.matchAll(/<link rel="stylesheet" href="\.\/([\w.-]+\.css)/g)) assert.ok(existsSync(join(BILLING, href)), page + ' -> ' + href)
@@ -199,4 +199,29 @@ test('بناء Cloudflare Pages: لا noindex عام، ولا مسارات githu
   }
   assert.match(readFileSync(join(output, 'sign-in.js'), 'utf8'), /'\.\/sign-in'/u)
   assert.match(readFileSync(join(output, '_redirects'), 'utf8'), /\/index\.html \/ 301/)
+})
+
+test('annual checkout retains the chosen cycle and verifies the email before navigating', () => {
+  const plans = read('app.js')
+  const login = read('sign-in.js')
+  assert.match(plans, /signIn\.searchParams\.set\('period', period\)/)
+  assert.match(login, /plan: wantedPlan, period, lang/)
+  assert.match(login, /new URLSearchParams\(\{ plan, period \}\)/)
+  assert.match(plans, /hash\.get\('period'\) === 'year'/)
+  assert.match(plans, /if \(plans\.length && !yearlyReady\) period = 'month'/)
+  assert.doesNotMatch(plans, /autoCheckout/)
+  assert.match(plans, /saved\.email !== account\.email/)
+  assert.match(read('account.js'), /\/functions\/v1\/billing-wallet/)
+  assert.match(read('account.html'), /id="account-refresh"/)
+})
+
+test('plan economics include payment fees once per transaction and all yearly credits', async () => {
+  const { scenarios } = await import('../../scripts/pricing.mjs')
+  const rows = scenarios()
+  assert.equal(rows.length, 18)
+  const annual = rows.filter(row => row.plan === 'Pro' && row.months === 12)
+  assert.equal(annual[0].credits, 72000)
+  assert.equal(annual[0].fullCost, '64.224000')
+  assert.deepEqual(annual.map(row => row.profit100), ['8.070320', '7.583584', '-5.480000'])
+  assert.equal(rows.filter(row => Number(row.profit100) < 0).length, 1)
 })

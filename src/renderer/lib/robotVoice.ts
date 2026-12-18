@@ -1,17 +1,17 @@
 import type { Lang, RobotVoiceEvent as VoiceEvent } from '@shared/types'
 
 const FILES = import.meta.glob('../assets/voice/*/*.mp3', { eager: true, query: '?url', import: 'default' }) as Record<string, string>
-const URGENT: ReadonlySet<VoiceEvent> = new Set(['ask', 'error', 'done'])
-const COOLDOWN_MS: Record<VoiceEvent, number> = { start: 60_000, working: 75_000, looking: 50_000, done: 20_000, ask: 8_000, error: 20_000, paused: 15_000, takeover: 15_000 }
+const URGENT: ReadonlySet<VoiceEvent> = new Set(['ask', 'error', 'done', 'paused', 'takeover'])
+const COOLDOWN_MS: Record<Exclude<VoiceEvent, 'start'>, number> = { working: 75_000, looking: 50_000, done: 20_000, ask: 8_000, error: 20_000, paused: 15_000, takeover: 15_000 }
 const GAP_MS = 9000
-const LINK_CUE_EVENTS: ReadonlySet<VoiceEvent> = new Set(['start', 'working', 'looking'])
+const LINK_CUE_EVENTS: ReadonlySet<VoiceEvent> = new Set(['working', 'looking'])
 const LINK_CUE_LEAD_MS = 190
 let cueContext: AudioContext | null = null
 
 function linkCue(): number {
   cueContext ??= new AudioContext()
   const ctx = cueContext
-  void ctx.resume()
+  void ctx.resume().catch((error: unknown) => console.warn('robot voice cue failed', error))
   const t = ctx.currentTime
   const gain = ctx.createGain()
   gain.gain.setValueAtTime(0.0001, t)
@@ -29,12 +29,11 @@ function linkCue(): number {
 const VOLUME = 0.7
 
 interface Clip {
-  url: string
   audio: HTMLAudioElement
-  busy: boolean
 }
 
-const pool = new Map<string, Clip[]>()
+const pool = new Map<string, Clip>()
+let lead: number | undefined
 let current: Clip | null = null
 let endedAt = 0
 const lastAt = new Map<VoiceEvent, number>()
@@ -50,71 +49,70 @@ function makeClip(url: string): Clip {
   audio.preload = 'auto'
   audio.volume = VOLUME
   audio.src = url
-  return { url, audio, busy: false }
+  return { audio }
 }
 
-function clipsFor(url: string): Clip[] {
-  let list = pool.get(url)
-  if (!list) {
-    list = [makeClip(url)]
-    pool.set(url, list)
-  }
-  return list
+function clipFor(url: string): Clip {
+  const saved = pool.get(url)
+  if (saved) return saved
+  const clip = makeClip(url)
+  pool.set(url, clip)
+  return clip
 }
 
 export function warmVoice(lang: Lang): void {
-  const prefix = `../assets/voice/${lang}/`
-  for (const path of Object.keys(FILES)) {
-    if (path.startsWith(prefix)) clipsFor(FILES[path])
+  for (const event of ['start', 'ask', 'done'] as const) {
+    const first = variants(lang, event)[0]
+    if (first) clipFor(first)
   }
 }
 
-function stopCurrent(): void {
+export function stopVoice(): void {
+  window.clearTimeout(lead)
   if (!current) return
   current.audio.pause()
-  try { current.audio.currentTime = 0 } catch {}
-  current.busy = false
+  current.audio.onended = null
   current = null
 }
 
-export function speak(event: VoiceEvent, lang: Lang): void {
+export async function speak(event: VoiceEvent, lang: Lang): Promise<boolean> {
   const now = Date.now()
-  if (now - (lastAt.get(event) ?? -Infinity) < COOLDOWN_MS[event]) return
+  const start = event === 'start'
   const urgent = URGENT.has(event)
-  if (current && current.busy) {
-    if (!urgent) return
-    stopCurrent()
-  } else if (!urgent && now - endedAt < GAP_MS) return
+  if (!start && now - (lastAt.get(event) ?? -Infinity) < COOLDOWN_MS[event]) return false
+  if (!start && !urgent && (current || now - endedAt < GAP_MS)) return false
   const options = variants(lang, event)
-  if (!options.length) return
+  if (!options.length) return false
   const fresh = options.filter((url) => url !== lastUrl.get(event))
   const urls = fresh.length ? fresh : options
-  const url = urls[Math.floor(Math.random() * urls.length)]
-  const list = clipsFor(url)
-  let clip = list.find((item) => !item.busy)
-  if (!clip) {
-    clip = makeClip(url)
-    list.push(clip)
-  }
-  clip.busy = true
+  const url = start ? options[0] : urls[Math.floor(Math.random() * urls.length)]
+  if (current) stopVoice()
+  const clip = clipFor(url)
   current = clip
-  lastAt.set(event, now)
-  lastUrl.set(event, url)
   const { audio } = clip
-  try { audio.currentTime = 0 } catch {}
+  audio.currentTime = 0
   audio.onended = () => {
     endedAt = Date.now()
-    clip.busy = false
     if (current === clip) current = null
   }
-  const play = () => {
-    if (current !== clip) return
-    void audio.play().catch((error: unknown) => {
+  const play = async () => {
+    if (current !== clip) return false
+    try {
+      await audio.play()
+      if (!start) {
+        lastAt.set(event, now)
+        lastUrl.set(event, url)
+      }
+      return true
+    } catch (error) {
       console.warn('robot voice playback failed', error)
-      clip.busy = false
       if (current === clip) current = null
-    })
+      return false
+    }
   }
-  if (LINK_CUE_EVENTS.has(event)) setTimeout(play, linkCue())
-  else play()
+  if (LINK_CUE_EVENTS.has(event)) {
+    lead = window.setTimeout(() => { void play() }, linkCue())
+    return false
+  }
+  return play()
 }

@@ -52,7 +52,7 @@ src/shared/              عقود مشتركة بين العمليتين (21 م�
   accountService.ts        ثوابت خدمة الحساب ونقطة Madar
   images.ts diff.ts        تحقق المرفقات وحساب الفروق
   trusted.ts               تمييز الصفحات المحلية (file/loopback/LAN) عن الويب العام
-  ask.ts                   حمولة إجابات ask_user وصياغتها وقائمة الأسئلة
+  ask.ts                   حمولة إجابات ask_user وصياغتها وقائمة الأسئلة، واقتراحات الخطوة التالية (suggest_next) وتحليلها
   montage.ts montageMusic.ts  عقود المونتاج والموسيقى المولّدة برمجياً
   appTargets.ts            أدلة اكتشاف المنصات ومعرّفات التطبيقات المشتركة
   gameScene.ts             عقد مشهد اللعبة: تحقق وتطبيع وتحليل نصي
@@ -76,7 +76,7 @@ src/main/
     persona.ts             شخصية المشغّل وقواعد سلوكه، تُحقن في كل وضع وكل وكيل فرعي
     context.ts             تقدير التوكن والتقليص والتلخيص
     session.ts             الجلسات والحفظ والاستئناف والإيقاف الشجري
-    loopGuard.ts           كشف التكرار (تنبيه لا منع)
+    loopGuard.ts           كشف التكرار والإخفاق المتكرر (تنبيه لا منع؛ النداءات الناجحة لا تُعدّ تكراراً)
     agentMemory.ts         ذاكرة الحالة والذاكرة الدائمة
     agentNotes.ts          تخزين الذاكرة الدائمة
     chatItems.ts           تحويل الرسائل إلى عناصر عرض
@@ -89,7 +89,7 @@ src/main/
     files.ts shell.ts psScript.ts processes.ts shellAdvice.ts system.ts
     browser.ts web.ts computer.ts upload.ts verify.ts imageMeta.ts
     project.ts memory.ts skills.ts subagent.ts worktree.ts publish.ts planMode.ts workflow.ts
-    toolGroups.ts          مجموعات الأدوات المؤجلة وأداة load_tools (الأساسية تُرسل دائماً والمتخصصة عند الحاجة)
+    toolGroups.ts          مجموعات الأدوات المؤجلة وأداة load_tools (الأساسية ومنها الوكلاء الفرعيون وsuggest_next تُرسل دائماً، والمتخصصة عند الحاجة)
     montage.ts game.ts site.ts app.ts  أدوات ورش الإنشاء الأربع (فيديو ولعبة وموقع وتطبيق)
   game/                    استوديو الألعاب: glb.ts (قراءة وحزم وفحص GLB) وlibrary.ts (مكتبة CC0 من Poly Haven وKayKit مع سجل .agent/assets.json)
                            وkaykitCatalog.json (يولّده scripts/build-kaykit-catalog.mjs) وkit.ts (نسخ المحرك والقالب) وserver.ts (خادم 127.0.0.1 لتشغيل اللعبة)
@@ -101,7 +101,7 @@ src/main/
     cuaKeys.ts             أوتار المفاتيح والنص الاصطناعي ومرجع التطبيق
     hudRules.ts hudConversation.ts  قواعد ظهور HUD ومحادثته (تخطيط ووضعيات وكلام)
     geometry.ts visualDiff.ts floatingHud.ts appLaunch.ts appAliases.ts
-                           floatingHud يُظهر الروبوت وإطار الحواف فقط أثناء التحكم الفعلي (engage عند أول أداة computer)
+                           floatingHud يثبّت الروبوت القابل للسحب داخل نافذة التطبيق لكل الأعمال، وينقله إلى سطح المكتب مع إطار الحواف أثناء التحكم الفعلي
   providers/               OpenAI / Anthropic / Responses + SSE والمحاولات
   integrations/            تكاملات MCP: hub (اتصال ودورة حياة وخوادم مخصصة واستيراد) وmcp وtools وtoolIndex وauth وgenericAuth وgumroadServer
   store/providerAccess.ts  إتاحة المزوّدين حسب اشتراك الحساب
@@ -111,7 +111,7 @@ src/main/
   preview/bounds.ts        احتواء الحدود ومنع القفزات
   preview/logins.ts        تثبيت جلسات الدخول
   publish/github.ts pages.ts  النشر على GitHub Pages واستبعاد الملفات الحساسة من الحزمة
-  env/                     fingerprint.ts وinstalledApps.ts لبصمة الجهاز والتطبيقات المثبتة
+  env/                     fingerprint.ts (بصمة الجهاز، مجلدات المستخدم الفعلية ولغات ويندوز، والتاريخ المحلي) وinstalledApps.ts للتطبيقات المثبتة
   util/index.ts            أدوات مشتركة: تنفيذ، مسارات، إلغاء، اقتطاع
   util/                    sensitive.ts وwebUrl.ts وexternalUrl.ts وopenExternal.ts: حساسية المسارات وسياسات الروابط
 
@@ -125,7 +125,7 @@ src/renderer/
   lib/groups.ts            تجميع المحادثة في أدوار ومجموعات
   lib/toolMeta.tsx         اسم وأيقونة وتصنيف كل أداة
   lib/i18n.tsx lang.ts theme.tsx  اللغة والسمة
-  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses وrobotVoice (جمل الروبوت الصوتية من assets/voice بلغة الواجهة بلا تداخل أو تكرار مزعج) وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
+  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses (عشرون ملف PNG شفافاً في assets/robot، لكل وضعية حركة في styles.css ونقطتا تماس الإصبع والقلم في robotContact) وrobotVoice (جمل الروبوت الصوتية من assets/voice بلغة الواجهة بلا تداخل أو تكرار مزعج) وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
   components/
     AccountGate.tsx AccountChip.tsx  بوابة تسجيل الدخول وشريحة الحساب
     Chat.tsx               هيكل المحادثة
@@ -153,8 +153,9 @@ src/renderer/
                            ConfirmDialog، DiffView، ThinkPill، PlanCard،
                            ProjectPicker، ExecutionFlow، settingsShared
 
-billing/                 موقع الفوترة والاشتراك الثابت
+billing/                 موقع الفوترة والاشتراك الثابت وصورة المشاركة assets/pilot-windows.png
 scripts/build-pages.mjs  تجهيز نسخة Cloudflare Pages للمعاينة في مجلد مستقل داخل dist
+supabase/migrations/20261218001102_anchored_yearly_credits.sql  مواعيد حصص الاشتراك السنوي حسب تاريخ الشراء
 supabase/migrations/20261217010000_pilot_windows_version.sql  رقم إصدار Windows لروابط التنزيل
 supabase/                خلفية الحساب والفوترة (26 ملفاً: 9 هجرات و7 دوال Edge و_shared)
 tests/                   register-hooks.mjs وhelpers/ (منها electronHooks.mjs: بديل electron للاختبارات) + حزمة الاختبار الكاملة (مونتاج ولعبة وموقع وتطبيق وفحوص حيّة)
@@ -279,7 +280,10 @@ npm run release      # بناء المثبّت ونشره على GitHub والت
 | خمسة أوضاع صلاحيات | بنمط العينة من الخطة إلى الوصول الكامل غير المسؤول؛ الافتراضي متوازن والكامل لمن يريد حرية النموذج كاملة. |
 | الرفض يُعاد نص نتيجة | النموذج يبدّل خطته دون كسر تسلسل الأدوات. |
 | الذيل الثابت (`# USER BRIEFING` أخيراً) | بقاء بادئة الـ prompt ثابتة يحافظ على التخزين المؤقت. |
-| مجموعات أدوات مؤجلة (`toolGroups.ts`) | مخطط كل الأدوات كان ~24K توكن في كل طلب؛ الأساسية تُرسل دائماً والمتخصصة تنضم بالمهارة أو الاستخدام أو `load_tools`، وأي أداة تبقى قابلة للتشغيل باسمها (لا حجب). |
+| مجموعات أدوات مؤجلة (`toolGroups.ts`) | مخطط كل الأدوات كان ~24K توكن في كل طلب؛ الأساسية تُرسل دائماً والمتخصصة تنضم بالمهارة أو الاستخدام أو `load_tools`، ووصف `load_tools` نفسه يشرح كل مجموعة، وأي أداة تبقى قابلة للتشغيل باسمها (لا حجب). |
+| البيئة الحقيقية في الدليل | الصدفة التي تنفّذ `run_command` فعلاً (`shellFacts` في `psScript.ts`)، ومجلدات المستخدم ولغات ويندوز وحدود الجولة وعدد الشاشات تُقرأ وقت التشغيل وتُعرض في الوضعين وللوكلاء الفرعيين؛ مسارات النظام من `windowsSystemPaths` لا من `C:\` مثبّت. |
+| إنهاء المهمة باقتراحات (`suggest_next`) | التحقق متناسب مع الطلب، والمتبقي الاختياري يُعرض أزراراً تحت الرد الأخير وتنتهي الجولة فوراً، والنقرة ترسل نص الاقتراح رسالةً من المستخدم. |
+| المعاينة جاهزة عند DOMContentLoaded | خط أو صورة أو ملف CDN بطيء لا يُفشل `preview_open`؛ النتيجة تذكر أن حدث load لم يكتمل. |
 | `batch` في سطح المكتب يلتقط لقطة نهائية | كل خطوة بلقطة تضاعف الزمن بلا فائدة للنموذج. |
 
 ---

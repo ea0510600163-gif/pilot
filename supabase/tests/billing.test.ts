@@ -233,6 +233,46 @@ Deno.test('wallet transaction grants once, reverses receipts and enforces owners
     assert.equal(cappedClaim.charged, 10)
     assert.equal(cappedClaim.unpaid, 40)
     assert.equal(await balance(overageBuyer), 70)
+    for (const file of [
+      '20261209130100_enable_checkout.sql',
+      '20261217030000_fair_usage_pricing.sql',
+      '20261217040000_plan_credit_value_and_yearly.sql',
+      '20261217050000_yearly_checkout_gate.sql',
+      '20261218001102_anchored_yearly_credits.sql'
+    ]) {
+      const sql = await Deno.readTextFile(new URL('../migrations/' + file, import.meta.url))
+      await db.exec(sql.split('create extension if not exists pg_cron;')[0])
+    }
+    await db.exec('update public.billing_products set yearly_checkout_enabled = true')
+    const catalog = await db.query<{ id: string; credits: number; yearly_price_usd_cents: number; gumroad_product_id: string }>(
+      'select c.*, p.gumroad_product_id from public.get_billing_catalog() c join public.plans p using (id) where c.checkout_available')
+    assert.deepEqual(catalog.rows.map(p => [p.id, p.credits, p.yearly_price_usd_cents]).sort(),
+      [['plus', 3000, 5750], ['pro', 6000, 8392], ['starter', 1000, 2870]])
+    for (const plan of catalog.rows) {
+      const annual = {
+        sale_id: 'annual-' + plan.id, subscription_id: 'sub-' + plan.id, product_id: plan.gumroad_product_id,
+        months: 12, amount_cents: plan.yearly_price_usd_cents, retained_cents: plan.yearly_price_usd_cents,
+        paid_at: new Date().toISOString(), observed_at: new Date().toISOString()
+      }
+      const before = await balance()
+      assert.equal((await apply(annual)).delta, plan.credits)
+      assert.equal((await apply(annual)).delta, 0)
+      await db.query("update public.gumroad_payments set paid_at = date_trunc('month', now()) - interval '2 months' where sale_id = $1", [annual.sale_id])
+      await db.exec('select public.release_yearly_credits(); select public.release_yearly_credits()')
+      assert.equal(await balance(), before + plan.credits * 3)
+      assert.equal((await apply({ ...annual, state: 'refunded', retained_cents: 0 })).delta, -plan.credits * 3)
+      assert.equal(await balance(), before)
+    }
+    const anchored = await Deno.readTextFile(new URL('../migrations/20261218001102_anchored_yearly_credits.sql', import.meta.url))
+    for (const [paid, asOf, expected] of [
+      ['2027-01-31', '2027-02-27', 1000], ['2027-01-31', '2027-02-28', 2000],
+      ['2028-01-31', '2028-02-29', 2000], ['2028-01-31', '2028-03-30', 2000],
+      ['2028-01-31', '2028-03-31', 3000], ['2028-01-31', '2030-01-31', 12000]
+    ]) {
+      await db.exec(anchored.replace('now()', "'" + asOf + "'::timestamptz"))
+      const due = await db.query<{ credits: number }>("select public.gumroad_credits_due(12000, 2870, 2870, 'paid', 12, $1) credits", [paid])
+      assert.equal(due.rows[0].credits, expected, String(asOf))
+    }
   } finally {
     await db.close()
   }

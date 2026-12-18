@@ -45,3 +45,24 @@ export function askAnswerSummary(answers: AskAnswer[], questions: AskQuestion[])
     })
     .join('\n')
 }
+
+export const NEXT_STEPS_TOOL = 'suggest_next'
+
+export interface NextStep {
+  label: string
+  prompt: string
+}
+
+export function nextStepsOf(input: unknown): NextStep[] {
+  const raw = input && typeof input === 'object' ? (input as { suggestions?: unknown }).suggestions : undefined
+  const out: NextStep[] = []
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (!item || typeof item !== 'object') continue
+    const o = item as Record<string, unknown>
+    const label = String(o.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    const prompt = String(o.prompt ?? '').trim().slice(0, 2000)
+    if (label && prompt && !out.some((s) => s.label === label)) out.push({ label, prompt })
+    if (out.length === 3) break
+  }
+  return out
+}

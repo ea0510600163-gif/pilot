@@ -124,7 +124,7 @@ interface State {
   regenerate(): Promise<void>
   stop(): Promise<void>
   resume(): Promise<void>
-  answer(askId: string, value: string, display?: string): Promise<void>
+  answer(askId: string, value: string): Promise<void>
   setTab(t: Tab): void
   focusTab(tab: Tab): void
   openFileInStage(path: string): void
@@ -752,10 +752,10 @@ export const useStore = create<State>((set, get) => ({
       get().notify(en() ? `Failed to resume work: ${e instanceof Error ? e.message : String(e)}` : `تعذّر استئناف العمل: ${e instanceof Error ? e.message : String(e)}`, 'error')
     }
   },
-  async answer(askId, value, display) {
+  async answer(askId, value) {
     const item = get().items.find((i) => i.kind === 'ask' && i.id === askId)
     if (!item || item.kind !== 'ask' || item.answered !== undefined) return
-    set((s) => ({ items: s.items.map((i) => (i.kind === 'ask' && i.id === askId ? { ...i, answered: display ?? value } : i)) }))
+    set((s) => ({ items: s.items.map((i) => (i.kind === 'ask' && i.id === askId ? { ...i, answered: value } : i)) }))
     try { await window.nt.agent.answer(askId, value) }
     catch (e) {
       set((s) => ({ items: s.items.map((i) => i.kind === 'ask' && i.id === askId ? { ...i, answered: undefined } : i) }))

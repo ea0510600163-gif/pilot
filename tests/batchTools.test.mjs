@@ -32,9 +32,11 @@ test('السحب متعدد النقاط موصول من المخطط إلى ا�
   assert.match(script, /RestoreIfStillAt\(xs\[xs\.Length - 1\]/)
 })
 
-test('الدليل يوجّه النموذج للدفعات الاحترافية السريعة', () => {
+test('وصف الدفعة يشرح الوضع السريع وتوقفها عند فشل الانتظار', () => {
   assert.match(read('src/main/agent/agentPrompt.ts'), /fast:true/)
-  assert.match(read('src/main/tools/computer.ts'), /strongly preferred/)
+  const tool = read('src/main/tools/computer.ts')
+  assert.match(tool, /fast:true skips robot glide/)
+  assert.match(tool, /Unmet waits and failed deliveries end the sequence/)
 })
 
 test('zoom سريع بلا مسح UIA متزامن ومعه خريطة ألوان بمراكز دقيقة', () => {

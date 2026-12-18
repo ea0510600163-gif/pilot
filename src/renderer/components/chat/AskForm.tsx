@@ -1,7 +1,7 @@
 import { Check, Plus, Send } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { AskQuestion, ChatItem } from '@shared/types'
-import { askAnswerPayload, askAnswerSummary } from '@shared/ask'
+import { askAnswerPayload, parseAskAnswers } from '@shared/ask'
 import { useStore } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
 
@@ -25,7 +25,9 @@ export default function AskForm({ item }: { item: AskItem }) {
     () => item.questions?.length ? item.questions : [{ id: 'q1', question: item.question, options: item.options?.map((label) => ({ label })) }],
     [item]
   )
-  const done = item.answered != null
+  const submitted = item.answered
+  const done = submitted != null
+  const responses = useMemo(() => submitted == null ? null : parseAskAnswers(submitted), [submitted])
   const draftOf = (id: string): Draft => drafts[id] ?? EMPTY
 
   const pick = (q: AskQuestion, label: string) => {
@@ -48,11 +50,11 @@ export default function AskForm({ item }: { item: AskItem }) {
   const ready = answeredCount === questions.length
 
   const submit = async () => {
-    if (!ready || busy) return
+    if (done || !ready || busy) return
     setBusy(true)
     const answers = questions.map((q) => ({ id: q.id, choices: draftOf(q.id).choices, note: draftOf(q.id).note }))
     try {
-      await answer(item.id, askAnswerPayload(answers), askAnswerSummary(answers, questions))
+      await answer(item.id, askAnswerPayload(answers))
     } finally {
       setBusy(false)
     }
@@ -61,16 +63,20 @@ export default function AskForm({ item }: { item: AskItem }) {
   return (
     <div className="ask-card rise" data-done={done} onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit() }}>
       <div className="ask-head">
-        <span className="ask-tag">{L(lang, 'أسئلة تحتاج قرارك', 'Decisions needed')}</span>
+        <span className="ask-tag">
+          {done && <Check size={13} aria-hidden="true" />}
+          {done ? L(lang, 'الإجابات المرسلة', 'Submitted answers') : L(lang, 'أسئلة تحتاج قرارك', 'Decisions needed')}
+        </span>
         <span className="ask-count num">{countLabel(questions.length, lang)}</span>
       </div>
-      {item.title && <p className="ask-title">{item.title}</p>}
+      {item.title && <p className="ask-title" dir="auto">{item.title}</p>}
 
-      {done ? (
-        <p className="ask-done">{item.answered || L(lang, 'لم تصل إجابة', 'No answer arrived')}</p>
+      {done && !responses ? (
+        <p className="ask-answer-text" dir="auto">{submitted || L(lang, 'لم تصل إجابة', 'No answer arrived')}</p>
       ) : (
         <>
           {questions.map((q, idx) => {
+            const response = responses?.find((entry) => entry.id === q.id)
             const d = draftOf(q.id)
             const showNote = notes[q.id] || d.note !== ''
             return (
@@ -78,60 +84,85 @@ export default function AskForm({ item }: { item: AskItem }) {
                 <div className="ask-q-head">
                   <span className="ask-q-num num">{idx + 1}</span>
                   <div className="min-w-0 flex-1">
-                    {q.header && <span className="ask-q-header">{q.header}</span>}
-                    <p className="ask-q-text">{q.question}</p>
+                    {q.header && <span className="ask-q-header" dir="auto">{q.header}</span>}
+                    <p className="ask-q-text" dir="auto">{q.question}</p>
                   </div>
                 </div>
-                {!!q.options?.length && (
-                  <div className="ask-opts" role={q.multi ? 'group' : 'radiogroup'} aria-label={q.question}>
-                    {q.options.map((o) => {
-                      const on = d.choices.includes(o.label)
-                      return (
-                        <button
-                          key={o.label}
-                          type="button"
-                          role={q.multi ? 'checkbox' : 'radio'}
-                          aria-checked={on}
-                          className="ask-opt"
-                          data-on={on}
-                          onClick={() => pick(q, o.label)}
-                        >
-                          <span className="ask-mark">{on && <Check size={10} strokeWidth={3.2} />}</span>
-                          <span className="min-w-0 flex-1">
-                            <span className="ask-opt-label">{o.label}</span>
-                            {o.description && <span className="ask-opt-desc">{o.description}</span>}
-                          </span>
-                        </button>
-                      )
-                    })}
+                {done ? (
+                  <div className="ask-response">
+                    {!!response?.choices.length && (
+                      <ul className="ask-choices" role="list">
+                        {response.choices.map((choice, index) => (
+                          <li key={index} dir="auto">
+                            <Check size={12} aria-hidden="true" />
+                            <span>{choice}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {response?.note && (
+                      <p className="ask-answer-text" dir="auto">{response.note}</p>
+                    )}
+                    {!response?.choices.length && !response?.note && (
+                      <p className="ask-answer-text">{L(lang, 'لم تصل إجابة', 'No answer arrived')}</p>
+                    )}
                   </div>
-                )}
-                {showNote ? (
-                  <textarea
-                    dir="auto"
-                    rows={2}
-                    className="ask-note"
-                    aria-label={L(lang, 'ملاحظة على هذا السؤال', 'Note on this question')}
-                    placeholder={L(lang, 'اكتب ملاحظتك أو إجابتك الحرة…', 'Write your note or a free answer…')}
-                    value={d.note}
-                    onChange={(e) => write(q.id, e.target.value)}
-                  />
                 ) : (
-                  <button type="button" className="ask-note-btn" onClick={() => setNotes((prev) => ({ ...prev, [q.id]: true }))}>
-                    <Plus size={11} strokeWidth={2.6} /> {L(lang, 'إضافة ملاحظة', 'Add a note')}
-                  </button>
+                  <>
+                    {!!q.options?.length && (
+                      <div className="ask-opts" role={q.multi ? 'group' : 'radiogroup'} aria-label={q.question}>
+                        {q.options.map((o) => {
+                          const on = d.choices.includes(o.label)
+                          return (
+                            <button
+                              key={o.label}
+                              type="button"
+                              role={q.multi ? 'checkbox' : 'radio'}
+                              aria-checked={on}
+                              className="ask-opt"
+                              data-on={on}
+                              onClick={() => pick(q, o.label)}
+                            >
+                              <span className="ask-mark">{on && <Check size={10} strokeWidth={3.2} />}</span>
+                              <span className="min-w-0 flex-1">
+                                <span className="ask-opt-label">{o.label}</span>
+                                {o.description && <span className="ask-opt-desc">{o.description}</span>}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                    {showNote ? (
+                      <textarea
+                        dir="auto"
+                        rows={2}
+                        className="ask-note"
+                        aria-label={L(lang, 'ملاحظة على هذا السؤال', 'Note on this question')}
+                        placeholder={L(lang, 'اكتب ملاحظتك أو إجابتك الحرة…', 'Write your note or a free answer…')}
+                        value={d.note}
+                        onChange={(e) => write(q.id, e.target.value)}
+                      />
+                    ) : (
+                      <button type="button" className="ask-note-btn" onClick={() => setNotes((prev) => ({ ...prev, [q.id]: true }))}>
+                        <Plus size={11} strokeWidth={2.6} /> {L(lang, 'إضافة ملاحظة', 'Add a note')}
+                      </button>
+                    )}
+                  </>
                 )}
               </section>
             )
           })}
-          <div className="ask-foot">
-            <span className="ask-progress">
-              <span className="num">{answeredCount}</span> / <span className="num">{questions.length}</span> {L(lang, 'مُجابة', 'answered')}
-            </span>
-            <button type="button" className="btn btn-brass" disabled={!ready || busy} onClick={() => void submit()}>
-              <Send size={13} /> {questions.length > 1 ? L(lang, 'إرسال الإجابات', 'Send answers') : L(lang, 'إرسال الإجابة', 'Send answer')}
-            </button>
-          </div>
+          {!done && (
+            <div className="ask-foot">
+              <span className="ask-progress">
+                <span className="num">{answeredCount}</span> / <span className="num">{questions.length}</span> {L(lang, 'مُجابة', 'answered')}
+              </span>
+              <button type="button" className="btn btn-brass" disabled={!ready || busy} onClick={() => void submit()}>
+                <Send size={13} /> {questions.length > 1 ? L(lang, 'إرسال الإجابات', 'Send answers') : L(lang, 'إرسال الإجابة', 'Send answer')}
+              </button>
+            </div>
+          )}
         </>
       )}
     </div>

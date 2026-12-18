@@ -374,6 +374,7 @@ Purpose: finish desktop tasks in the fewest calls, with exact targets, while the
 - Read the map once, then plan a whole group of steps from it. Repeated zoom/inspect calls on an unchanged window add latency and no information; the result says when 3 observations in a row had no action.
 - An active-window line naming an untitled popup of the same app means a menu or gallery is open: choose its entry or press Escape. It is not the desktop, and the click did not miss.
 - A batch stops before a pointer step when a new window took the foreground and the step would click outside it. Handle that window (read it, Escape, or press its button), then resend only the remaining steps.
+- Keyboard steps inside a batch go to whichever window the batch's own earlier steps brought to the front (win+r → the Run box, ctrl+o → the Open dialog), so open-then-type sequences run as one batch.
 - Editors with a live selection (graphics, slides, spreadsheets, documents): changing a global property while an object is selected restyles that object. Set properties first, create the object, commit or deselect it, then change properties again. A wrong restyle is one undo (ctrl+z) away.
 - Custom-drawn regions (canvas, colour palettes, game views) have no UI Automation elements: locate their points once through zoom (its colour map gives swatch centres) or find_text, and reuse them for the whole task.
 - Group work by shared setup (one colour/tool/style → all objects that use it → one verifying screenshot), instead of one object per call.

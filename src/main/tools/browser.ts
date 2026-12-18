@@ -229,7 +229,7 @@ export const browserTools: Tool[] = [
       const logs = preview.getLogs()
       const errs = logs.console.filter((c) => c.level === 'error')
       return r.ok
-        ? ok(`فُتحت المعاينة: ${preview.state.url} — «${preview.state.title || 'بلا عنوان'}»${errs.length ? `\n⚠ أخطاء Console (${errs.length}):\n${errs.slice(0, 5).map((e) => '  ' + e.text).join('\n')}` : '\n✓ لا أخطاء Console'}${logs.network.length ? `\n⚠ أخطاء شبكة:\n  ${logs.network.slice(0, 5).join('\n  ')}` : ''}`)
+        ? ok(`فُتحت المعاينة: ${preview.state.url} — «${preview.state.title || 'بلا عنوان'}»${r.partial ? `\n${r.message}` : ''}${errs.length ? `\n⚠ أخطاء Console (${errs.length}):\n${errs.slice(0, 5).map((e) => '  ' + e.text).join('\n')}` : '\n✓ لا أخطاء Console'}${logs.network.length ? `\n⚠ أخطاء شبكة:\n  ${logs.network.slice(0, 5).join('\n  ')}` : ''}`)
         : fail(`فشل التحميل: ${r.message}. إن كان هذا خادمك فقد فشل الإقلاع — اقرأ read_process_output.`)
     }
   },

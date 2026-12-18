@@ -104,28 +104,24 @@ export interface ExecResult {
   stderr: string
 }
 
+export function windowsSystemPaths(): { temp: string; cmd: string; powershell: string; pwsh: string[] } {
+  const root = process.env.SystemRoot || process.env.windir || ''
+  const programDirs = [...new Set([process.env.ProgramW6432, process.env.ProgramFiles].filter((d): d is string => !!d))]
+  return {
+    temp: root ? join(root, 'Temp') : '',
+    cmd: root ? join(root, 'System32', 'cmd.exe') : '',
+    powershell: root ? join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '',
+    pwsh: programDirs.flatMap((d) => [join(d, 'PowerShell', '7', 'pwsh.exe'), join(d, 'PowerShell', '7-preview', 'pwsh.exe')])
+  }
+}
+
 function resolveWinCmd(cmd: string): string {
   if (process.platform !== 'win32') return cmd
   if (/^[A-Za-z]:[\\/]/.test(cmd) || cmd.startsWith('\\\\')) return cmd
-  if (cmd === 'git') return cmd
-  const candidates: Record<string, string> = {
-    powershell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    'powershell.exe': 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    pwsh: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
-    'pwsh.exe': 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
-    cmd: 'C:\\Windows\\System32\\cmd.exe',
-    'cmd.exe': 'C:\\Windows\\System32\\cmd.exe',
-    node: 'node',
-    npm: 'npm',
-    npx: 'npx'
-  }
-  const low = cmd.toLowerCase()
-  if (candidates[low]) {
-    try {
-      if (existsSync(candidates[low])) return candidates[low]
-    } catch {}
-  }
-  return cmd
+  const sys = windowsSystemPaths()
+  const low = cmd.toLowerCase().replace(/\.exe$/, '')
+  const candidates = low === 'powershell' ? [sys.powershell] : low === 'pwsh' ? sys.pwsh : low === 'cmd' ? [sys.cmd] : []
+  return candidates.find((p) => p && existsSync(p)) ?? cmd
 }
 
 export function exec(

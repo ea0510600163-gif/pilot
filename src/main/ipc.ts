@@ -515,6 +515,9 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     send('agent:event', { t: 'notice', sessionId: target.id, level: 'warn', text: tr('أوقفتَ التحكم بالكمبيوتر.', 'You stopped computer control.') })
   })
 
+  h('computer:voiceStarted', (_e, playbackId: number, playing: boolean) => {
+    if (Number.isSafeInteger(playbackId) && typeof playing === 'boolean') floatingHud.voiceStarted(playbackId, playing)
+  })
   h('computer:state', () => desktopController.snapshot())
   h('computer:control', (_e, action: ComputerControlAction, sessionId?: string) => desktopController.control(action, sessionId))
 

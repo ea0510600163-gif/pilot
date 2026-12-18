@@ -22,6 +22,7 @@ const LEVELS = ['debug', 'info', 'warn', 'error'] as const
 const deadLogged = new WeakSet<object>()
 const SETTLE_QUIET_MS = 90
 const SETTLE_MAX_MS = 4000
+const LOAD_GRACE_MS = 3000
 
 const KEYMAP: Record<string, string> = {
   ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Esc: 'Escape', Return: 'Enter', ' ': 'Space', Space: 'Space'
@@ -524,7 +525,7 @@ class PreviewManager {
     await new Promise<void>((res) => setTimeout(res, 120))
   }
 
-  async load(url: string, timeoutMs = 25000, signal?: AbortSignal): Promise<{ ok: boolean; message: string }> {
+  async load(url: string, timeoutMs = 25000, signal?: AbortSignal): Promise<{ ok: boolean; message: string; partial?: boolean }> {
     if (signal?.aborted) return { ok: false, message: 'أُلغي فتح المعاينة: أوقفتَ العملية قبل أن يبدأ التحميل.' }
     let loadable = false
     try {
@@ -539,34 +540,55 @@ class PreviewManager {
     send('ui:focus', 'preview')
     const wc = v.webContents
     this.touch()
-    const r = await new Promise<{ ok: boolean; message: string }>((resolve) => {
+    const partialNote = `the page's document is parsed and its scripts ran (DOMContentLoaded), but the window load event had not fired ${Math.round(LOAD_GRACE_MS / 1000)}s later: a subresource such as a web font, image or CDN file is still downloading. The page is open and interactive; the network lines below name failed requests.`
+    const r = await new Promise<{ ok: boolean; message: string; partial?: boolean }>((resolve) => {
       let done = false
+      let committed = false
+      let grace: ReturnType<typeof setTimeout> | undefined
       const onAbort = () => {
         try { if (!wc.isDestroyed()) wc.stop() } catch {}
         fin({ ok: false, message: 'أُلغي تحميل المعاينة: أوقفتَ العملية أثناء التحميل.' })
       }
-      const fin = (r: { ok: boolean; message: string }) => {
+      const fin = (r: { ok: boolean; message: string; partial?: boolean }) => {
         if (done) return
         done = true
         clearTimeout(timer)
+        clearTimeout(grace)
         try {
           wc.removeListener('did-finish-load', onFinish)
           wc.removeListener('did-fail-load', onFail)
+          wc.removeListener('dom-ready', onDomReady)
+          wc.removeListener('did-navigate', onCommit)
         } catch {}
         signal?.removeEventListener('abort', onAbort)
         resolve(r)
       }
       const onFinish = () => fin({ ok: true, message: 'تم التحميل' })
+      const onCommit = () => {
+        committed = true
+      }
+      const onDomReady = () => {
+        clearTimeout(grace)
+        grace = setTimeout(() => fin({ ok: true, partial: true, message: partialNote }), LOAD_GRACE_MS)
+      }
       const onFail = (_e: unknown, code: number, desc: string, _u: string, isMain: boolean) => {
         if (isMain && code !== -3) fin({ ok: false, message: `${desc} (${code})` })
       }
       const timer = setTimeout(() => {
         let loading = false
         try { loading = !wc.isDestroyed() && wc.isLoading() } catch { loading = false }
-        fin({ ok: !loading, message: 'انتهت مهلة التحميل' })
+        const waited = Math.round(timeoutMs / 1000)
+        fin({
+          ok: !loading,
+          message: committed
+            ? `the document arrived but its parsing was still blocked after ${waited}s by a synchronous script or stylesheet that had not finished downloading`
+            : `the main document did not arrive within ${waited}s`
+        })
       }, timeoutMs)
       wc.on('did-finish-load', onFinish)
       wc.on('did-fail-load', onFail)
+      wc.on('dom-ready', onDomReady)
+      wc.on('did-navigate', onCommit)
       signal?.addEventListener('abort', onAbort, { once: true })
       wc.loadURL(url).catch(() => {})
     })

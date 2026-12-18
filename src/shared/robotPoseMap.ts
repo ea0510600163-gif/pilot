@@ -8,6 +8,8 @@ export const ROBOT_ACTION_POSE: Record<string, RobotPoseName> = {
   invoke_element: 'pointer',
   set_value: 'pointer',
   wait_for: 'search',
+  verify_state: 'checklist',
+  set_window_frame: 'monitor',
   cursor_position: 'pointer',
   zoom: 'search',
   find_text: 'search',

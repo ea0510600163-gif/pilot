@@ -1,5 +1,5 @@
 import { refreshInstaller } from './config.js?v=109'
-import { siteLanguage } from './site-language.js?v=5'
+import { siteLanguage } from './site-language.js?v=6'
 import './effects.js?v=2'
 
 siteLanguage({

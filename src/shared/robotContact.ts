@@ -1,6 +1,6 @@
 const tips: Readonly<Partial<Record<string, { x: number; y: number }>>> = {
-  pointer: { x: -42, y: -29 },
-  pen: { x: -13, y: 7 }
+  pointer: { x: -53, y: -36 },
+  pen: { x: -52, y: 54 }
 }
 
 export function robotContact(pose: string) {

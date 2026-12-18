@@ -1,5 +1,5 @@
-import { bearerFetch, clearBrowserSession, restoreSession, storeBrowserSession } from './auth-flow.js?v=1'
-import { siteLanguage } from './site-language.js?v=5'
+import { bearerFetch, clearBrowserSession, clearSessionIfUnchanged, readBrowserSession, SESSION_STORE, restoreSession, storeBrowserSession } from './auth-flow.js?v=2'
+import { siteLanguage } from './site-language.js?v=6'
 import './effects.js?v=2'
 
 const copy = {
@@ -20,7 +20,12 @@ const copy = {
   available: ['الرصيد المتاح', 'Available credits'],
   reserved: ['المحجوز مؤقتًا', 'Reserved'],
   planLabel: ['الباقة', 'Plan'],
-  renewLabel: ['موعد التجديد', 'Renews on'],
+  renewLabel: ['نهاية الفترة', 'Period ends'],
+  refresh: ['تحديث الرصيد', 'Refresh balance'],
+  adjustment: ['رصيد مستحق بعد استرجاع دفعة', 'Credit adjustment after a payment reversal'],
+  pending: ['دفعة قيد المطابقة. حدّث الرصيد بعد قليل ولا تدفع مجددًا.', 'A payment is still being matched. Refresh shortly and avoid paying again.'],
+  paidHint: ['دفعت للتو؟ تأكد أن بريد الإيصال يطابق حسابك ثم حدّث الرصيد قبل إعادة الشراء.', 'Just paid? Match your receipt email to this account and refresh before buying again.'],
+  stEnded: ['انتهى الاشتراك', 'Subscription ended'],
   history: ['آخر الحركات', 'Recent activity'],
   noHistory: ['لا توجد حركات على الرصيد بعد.', 'No balance activity yet.'],
   freePlan: ['مجاني', 'Free'],
@@ -28,7 +33,7 @@ const copy = {
   stNone: ['لا يوجد اشتراك نشط', 'No active subscription'],
   stActive: ['اشتراك نشط', 'Active subscription'],
   stPastDue: ['تأخرت دفعة الاشتراك', 'Subscription payment failed'],
-  stCancelled: ['ملغى — يبقى الرصيد حتى نهاية الفترة', 'Cancelled — access lasts until the period ends'],
+  stCancelled: ['توقف التجديد', 'Renewal cancelled'],
   stRefunded: ['مسترجع', 'Refunded'],
   stDisputed: ['قيد النزاع', 'Disputed'],
   manage: ['إدارة الاشتراك في Gumroad', 'Manage subscription in Gumroad'],
@@ -116,8 +121,15 @@ function render() {
   email.textContent = session.email
   email.title = session.email
   avatar.textContent = (session.email.match(/[a-z0-9]/i) ?? ['P'])[0]
-  state.textContent = profile.lifetime_access ? msg('lifetime') : msg('st' + (profile.subscription_status === 'none' ? 'None' : profile.subscription_status === 'active' ? 'Active' : profile.subscription_status === 'past_due' ? 'PastDue' : profile.subscription_status === 'cancelled' ? 'Cancelled' : profile.subscription_status === 'refunded' ? 'Refunded' : 'Disputed'))
-  available.textContent = number(Math.max(profile.credits - profile.reserved, 0))
+  const expired = profile.current_period_end && Date.parse(profile.current_period_end) <= Date.now()
+  const statusLabel = { none: 'stNone', active: 'stActive', past_due: 'stPastDue', cancelled: 'stCancelled', refunded: 'stRefunded', disputed: 'stDisputed' }[profile.subscription_status]
+  state.textContent = profile.lifetime_access ? msg('lifetime') : msg(expired && ['active', 'cancelled'].includes(profile.subscription_status) ? 'stEnded' : statusLabel)
+  available.textContent = profile.lifetime_access ? '∞' : number(profile.available)
+  announce(profile.payment_status === 'sync_incomplete' ? 'pending' : profile.plan_id === 'free' ? 'paidHint' : '')
+  if (profile.credits < 0) {
+    note.hidden = false
+    note.textContent = msg('adjustment') + ' · ' + number(Math.abs(profile.credits))
+  }
   reserved.textContent = number(profile.reserved)
   plan.textContent = planName(profile.plan_id)
   renewal.textContent = profile.current_period_end && profile.subscription_status !== 'none' ? date(profile.current_period_end) : '—'
@@ -175,6 +187,7 @@ async function removeAccount() {
 
 async function load() {
   showLoading('loading')
+  confirmInput.value = ''
   let saved
   try {
     saved = await restoreSession(localStorage)
@@ -192,19 +205,16 @@ async function load() {
       showLoading('sessionExpired')
       return
     }
-    const [profileResponse, ledgerResponse] = await Promise.all([
-      bearerFetch('/rest/v1/profiles?select=credits,reserved,plan_id,subscription_status,current_period_end,lifetime_access&user_id=eq.' + encodeURIComponent(session.id), session.access_token),
-      bearerFetch('/rest/v1/credit_ledger?select=delta,reason,balance_after,created_at&user_id=eq.' + encodeURIComponent(session.id) + '&order=created_at.desc&limit=8', session.access_token)
-    ])
+    const profileResponse = await bearerFetch('/functions/v1/billing-wallet', session.access_token, { method: 'POST', body: '{}' })
+    const ledgerResponse = await bearerFetch('/rest/v1/credit_ledger?select=delta,reason,balance_after,created_at&user_id=eq.' + encodeURIComponent(session.id) + '&order=created_at.desc&limit=8', session.access_token)
     if (profileResponse.status === 401 || ledgerResponse.status === 401) {
-      clearBrowserSession(localStorage)
+      clearSessionIfUnchanged(localStorage, session)
       showLoading('sessionExpired')
       return
     }
     if (!profileResponse.ok || !ledgerResponse.ok) throw new Error('account')
-    const rows = await profileResponse.json()
-    if (!Array.isArray(rows) || !rows.length) throw new Error('account')
-    profile = rows[0]
+    profile = await profileResponse.json()
+    if (!Number.isSafeInteger(profile?.available) || !Number.isSafeInteger(profile.reserved) || !profile.plan_id) throw new Error('account')
     const recent = await ledgerResponse.json()
     entries = Array.isArray(recent) ? recent : []
   } catch {
@@ -221,4 +231,7 @@ signOut.addEventListener('click', () => { void signOutNow() })
 confirmInput.addEventListener('input', () => { deleteButton.disabled = confirmInput.value !== 'DELETE' })
 deleteButton.addEventListener('click', () => { if (confirmInput.value === 'DELETE') void removeAccount() })
 document.getElementById('account-retry').addEventListener('click', () => { void load() })
+document.getElementById('account-refresh').addEventListener('click', () => { void load() })
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload() })
+window.addEventListener('storage', event => { if (event.key === SESSION_STORE && (!event.newValue || readBrowserSession(localStorage)?.id !== session?.id)) location.reload() })
 void load()

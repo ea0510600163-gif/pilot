@@ -44,7 +44,7 @@ export const ROBOT_POSE_IMAGES: Record<RobotPoseName, string> = {
   alert: alertImg
 }
 
-export const ROBOT_DIRECTIONAL: ReadonlySet<RobotPoseName> = new Set(['pointer', 'pen', 'thinking', 'monitor', 'book'])
+export const ROBOT_DIRECTIONAL: ReadonlySet<RobotPoseName> = new Set(['pointer', 'pen', 'search', 'thinking', 'monitor', 'book', 'wrench'])
 
 const STATUS_POSES: ReadonlySet<string> = new Set(['done', 'pause', 'alert'])
 

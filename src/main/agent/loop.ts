@@ -17,7 +17,7 @@ import { db } from '../store/db'
 import { readGlobalMemory } from '../store/globalMemory'
 import { allTools, getTool, toSchemas } from '../tools/registry'
 import { integrationTools } from '../integrations/tools'
-import { activeToolGroups, selectTools } from '../tools/toolGroups'
+import { activeToolGroups, groupOfTool, selectTools } from '../tools/toolGroups'
 import type { ToolContext, ToolResult } from '../tools/types'
 import { abortError, clip, errMsg, isAbort, resolvePath, uid } from '../util/index'
 import { checkpoint, logToolCallTrimmed, touchProject } from '../workspace/projects'
@@ -28,6 +28,7 @@ import { longTermSection, recordTaskOutcome } from './agentNotes'
 import { pickModelRef } from './modelRef'
 import { buildSystemPrompt } from './prompt'
 import { parseComposerRefs } from '@shared/composerRefs'
+import { NEXT_STEPS_TOOL } from '@shared/ask'
 import { Session, anyOtherAgentRunning, isDefaultSessionTitle, isRewindLocked } from './session'
 import { addCost } from '../providers/cost'
 import { promoteReasoningAnswer } from './chatItems'
@@ -148,7 +149,7 @@ function clipInput(v: unknown, max = 1200, depth = 0): unknown {
 
 const SOFT_SHRINK_RATIO = 0.5
 
-async function runOne(s: Session, use: Extract<Block, { type: 'tool_use' }>, ctx: ToolContext): Promise<ToolResult> {
+async function runOne(s: Session, use: Extract<Block, { type: 'tool_use' }>, ctx: ToolContext, offered: ReadonlySet<string>): Promise<ToolResult> {
   const tool = getTool(use.name)
   const connector = integrationToolEntry(use.name)
   const started = Date.now()
@@ -158,6 +159,8 @@ async function runOne(s: Session, use: Extract<Block, { type: 'tool_use' }>, ctx
   else if (connector && !isConnectorEnabled(s.integrations, connector.platform)) res = { content: `الموصل «${PLATFORMS[connector.platform]?.name.ar ?? connector.platform}» غير مفعّل في هذه المحادثة. فعّله من قائمة الموصلات في صندوق الكتابة ثم أعد المحاولة.`, isError: true }
   else if (!tool) res = { content: `الأداة "${use.name}" غير متاحة. المتاح: ${allTools(s.integrations).map((t) => t.name).join(', ')}`, isError: true }
   else res = await executeTool(tool, use.input, ctx, use.id)
+  const group = res.isError && tool && !offered.has(use.name) ? groupOfTool(use.name) : null
+  if (group) res = { ...res, content: `${res.content}\n[${use.name} belongs to the «${group}» tool group, whose schemas were not in this request; they are in the tool list from the next step.]` }
   const cap = tool?.maxOutputChars ?? LIMITS.toolOutputChars
   res = { ...res, content: redact(clip(res.content, cap)) }
   const denied = res.content === DENIED || res.content === PLAN_DENIED || res.content === RULE_DENIED || res.content === PLAN_EXIT_DENIED
@@ -178,12 +181,12 @@ async function runOne(s: Session, use: Extract<Block, { type: 'tool_use' }>, ctx
 }
 
 const PARALLEL_FILE_MUTATIONS = new Set(['write_file', 'edit_file', 'make_dir'])
-async function execTools(s: Session, calls: Extract<Block, { type: 'tool_use' }>[], ctx: ToolContext): Promise<Map<string, ToolResult>> {
+async function execTools(s: Session, calls: Extract<Block, { type: 'tool_use' }>[], ctx: ToolContext, offered: ReadonlySet<string>): Promise<Map<string, ToolResult>> {
   const out = new Map<string, ToolResult>()
   const isReadPar = (c: (typeof calls)[number]) => !!getTool(c.name)?.parallel
   const isFileMut = (c: (typeof calls)[number]) => PARALLEL_FILE_MUTATIONS.has(c.name)
   const runBatch = async (list: typeof calls) => {
-    for (let k = 0; k < list.length; k += 8) await Promise.all(list.slice(k, k + 8).map(async (c) => out.set(c.id, await runOne(s, c, ctx))))
+    for (let k = 0; k < list.length; k += 8) await Promise.all(list.slice(k, k + 8).map(async (c) => out.set(c.id, await runOne(s, c, ctx, offered))))
   }
 
   let i = 0
@@ -213,11 +216,11 @@ async function execTools(s: Session, calls: Extract<Block, { type: 'tool_use' }>
         await runBatch(calls.slice(i, j))
         i = j
       } else {
-        out.set(calls[i].id, await runOne(s, calls[i], ctx))
+        out.set(calls[i].id, await runOne(s, calls[i], ctx, offered))
         i++
       }
     } else {
-      out.set(calls[i].id, await runOne(s, calls[i], ctx))
+      out.set(calls[i].id, await runOne(s, calls[i], ctx, offered))
       i++
     }
   }
@@ -307,7 +310,6 @@ async function llmTurn(s: Session, a: Active, system: string, schemas: ToolSchem
                 onToolStart: (id, name) => {
                   committed = true
                   emit({ t: 'tool_pending', sessionId: s.id, callId: id, name })
-                  if (name === 'computer') desktopController.engage(s.id)
                 }
               }
             )
@@ -445,11 +447,8 @@ function truncationAdvice(times: number): string {
     : base
 }
 
-function toolCallBudgetReminder(count: number): string {
-  return [
-    `This turn has already made ${count} tool calls.`,
-    'Do not keep calling tools reflexively. Use the gathered results to choose a different next step, summarize the blocker, or ask the user for guidance if you are stuck.'
-  ].join('\n')
+function toolCallBudgetReminder(step: number, maxSteps: number, count: number): string {
+  return `Run budget: step ${step} of ${maxSteps} in this run, ${count} tool calls so far. At step ${maxSteps} the run pauses with the work saved; what is finished by then is what the user sees.`
 }
 
 class RunBudgetStop extends Error {
@@ -627,26 +626,10 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       const blocks: Block[] = []
       if (opts.userText) blocks.push({ type: 'text', text: opts.userText })
       for (const im of images) blocks.push({ type: 'image', mediaType: im.mediaType, data: im.data })
-      if (s.mode === 'agent' && !images.length) {
-        try {
-          const initShot = await desktopController.screenshot(true)
-          blocks.push({ type: 'text', text: shotStateText(initShot), context: true })
-          if (active.current.model.vision) blocks.push({ type: 'image', mediaType: initShot.mediaType, data: initShot.data, context: true })
-        } catch (e) {
-          log.warn('تعذّر التقاط لقطة سطح المكتب عند بدء الجلسة', errMsg(e))
-        }
-      }
       persistPush(s, [{ role: 'user', origin: 'human', content: blocks, at: Date.now() }])
     } else if (s.mode === 'agent') {
       const digest = s.memory ? actionsDigest(s.memory) : ''
-      const blocks: Block[] = [{ type: 'text', text: `[استئناف العمل]\n${digest ? `${digest}\n` : ''}حالة الشاشة الحالية في النص والصورة التاليين إن وُجدا.` }]
-      try {
-        const shot = await desktopController.screenshot(true)
-        blocks.push({ type: 'text', text: shotStateText(shot), context: true })
-        if (active.current.model.vision) blocks.push({ type: 'image', mediaType: shot.mediaType, data: shot.data, context: true })
-      } catch (e) {
-        log.warn('تعذّر التقاط لقطة سطح المكتب عند الاستئناف', errMsg(e))
-      }
+      const blocks: Block[] = [{ type: 'text', text: `[استئناف العمل]${digest ? `\n${digest}` : ''}` }]
       persistPush(s, [{ role: 'user', origin: 'system', content: blocks, at: Date.now() }])
     } else s.save()
 
@@ -805,7 +788,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
 
       const assistantMsg: Msg = { role: 'assistant', content: result.content }
       persistPush(s, [assistantMsg])
-      const results = await execTools(s, uses, ctx)
+      const results = await execTools(s, uses, ctx, new Set(toolSchemas.map((t) => t.name)))
       const blocks: Block[] = uses.map((u) => {
         if (broken.some((b) => b.id === u.id))
           return {
@@ -825,7 +808,7 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       toolCallsTotal += uses.length
       if (!budgetWarned && settings.maxSteps > 0 && step >= Math.ceil(settings.maxSteps * 0.8)) {
         budgetWarned = true
-        blocks.push({ type: 'text', text: toolCallBudgetReminder(toolCallsTotal) })
+        blocks.push({ type: 'text', text: toolCallBudgetReminder(step, settings.maxSteps, toolCallsTotal) })
       }
 
       if (s.mode === 'agent' && s.memory) {
@@ -861,6 +844,11 @@ export async function runAgent(s: Session, opts: RunOptions): Promise<void> {
       if (dropped || shrunk || trimmed) db().msgReplace(s.id, persistableAll(s.messages))
       if (s.project) touchProject(s.project.id)
       if (signal.aborted) throw abortError()
+      if (!s.pending.length && uses.some((u) => u.name === NEXT_STEPS_TOOL && results.has(u.id) && !results.get(u.id)?.isError)) {
+        planOpenAtEnd = s.plan.some((t) => t.status !== 'done')
+        reason = 'done'
+        break
+      }
     }
   } catch (e) {
     if (e instanceof RunBudgetStop) {

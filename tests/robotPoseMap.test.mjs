@@ -13,9 +13,7 @@ test('كل قيم خريطتي الوضعيات أسماء وضعيات صالح
 
 test('كل إجراءات أداة الكمبيوتر لها وضعية في الخريطة المشتركة', () => {
   const src = readFileSync(new URL('../src/main/tools/computer.ts', import.meta.url), 'utf8')
-  const start = src.indexOf('enum: [', src.indexOf('action: {'))
-  const end = src.indexOf(']', start)
-  const actions = [...src.slice(start, end).matchAll(/'([a-z_]+)'/g)].map((m) => m[1])
+  const actions = [...src.split('const ACTIONS = [')[1].split(']')[0].matchAll(/'([a-z_]+)'/g)].map(m => m[1])
   assert.ok(actions.length >= 36, `عدد الإجراءات ${actions.length}`)
   for (const act of actions) assert.ok(act in ROBOT_ACTION_POSE, `إجراء بلا وضعية: ${act}`)
 })

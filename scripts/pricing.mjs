@@ -1,48 +1,43 @@
-const fees = {
-  gumroadRate: 0.10,
-  gumroadFixed: 0.50,
-  cardRate: 0.029,
-  cardFixed: 0.30,
-  taxOnCard: 0.20,
-  openRouterFunding: 0.055
-}
-
 const plans = [
-  { id: 'starter', price: 2.99, credits: 1000, targetCost: 1.90, yearlyDiscount: 0.20 },
-  { id: 'plus', price: 5.99, credits: 3000, targetCost: 4.20, yearlyDiscount: 0.20 },
-  { id: 'pro', price: 9.99, credits: 6000, targetCost: 7.50, yearlyDiscount: 0.30 }
+  ['Starter', 299, 2870, 1000, 696],
+  ['Plus', 599, 5750, 3000, 864],
+  ['Pro', 999, 8392, 6000, 892]
 ]
 
-const trialUsd = 0.02
+const channelRates = [
+  ['Direct', 1290, 800000],
+  ['Direct + 20% tax on card base', 1348, 800000],
+  ['Discover', 3000, 0]
+]
 
-const paymentFees = (price) =>
-  price * fees.gumroadRate + fees.gumroadFixed + price * (1 + fees.taxOnCard) * fees.cardRate + fees.cardFixed
+const usd = micros => (micros / 1_000_000).toFixed(6)
+const percent = (part, total) => (100 * part / total).toFixed(2) + '%'
 
-const floorTo = (value, step) => Math.floor(value / step) * step
-const usd = (value) => '$' + value.toFixed(2)
+export function scenarios() {
+  return plans.flatMap(([plan, monthly, annual, credits, micros]) =>
+    [1, 12].flatMap(months => channelRates.map(([channel, bps, fixed]) => {
+      const cents = months === 1 ? monthly : annual
+      const gross = cents * 10000
+      const fees = cents * bps + fixed
+      const cost = credits * months * micros
+      const full = gross - fees - cost
+      return {
+        plan, months, channel, credits: credits * months, price: usd(gross), fees: usd(fees),
+        fullCost: usd(cost), profit50: usd(gross - fees - cost / 2),
+        profit75: usd(gross - fees - cost * 3 / 4), profit100: usd(full),
+        margin100: percent(full, gross), breakEven: usd(Math.ceil((cost + fixed) / (10000 - bps)) * 10000),
+        priceFor20Percent: usd(Math.ceil((cost + fixed) / (8000 - bps)) * 10000)
+      }
+    })))
+}
 
-const rows = plans.map((plan) => {
-  const creditUsd = floorTo((plan.targetCost - paymentFees(plan.price)) / plan.credits, 1e-6)
-  const usage = creditUsd * plan.credits
-  const total = usage + paymentFees(plan.price)
-  const yearlyPrice = Math.round(plan.price * 12 * (1 - plan.yearlyDiscount) * 100) / 100
-  const yearlyTotal = usage * 12 + paymentFees(yearlyPrice)
-  return {
-    plan: plan.id,
-    creditUsd: creditUsd.toFixed(6),
-    openRouterPerCredit: (creditUsd / (1 + fees.openRouterFunding)).toFixed(9),
-    customerUsage: usd(usage),
-    fees: usd(paymentFees(plan.price)),
-    totalCost: usd(total),
-    profit: usd(plan.price - total),
-    yearlyPrice: usd(yearlyPrice),
-    yearlyTotalCost: usd(yearlyTotal),
-    yearlyProfit: usd(yearlyPrice - yearlyTotal)
+if (import.meta.main) {
+  const rows = scenarios()
+  if (process.argv.includes('--csv')) {
+    console.log(Object.keys(rows[0]).join(','))
+    for (const row of rows) console.log(Object.values(row).join(','))
+  } else {
+    console.table(rows)
+    console.log('USD before fixed costs, refunds and payout costs. Trial allocation per eligible account:', usd(28 * 696))
   }
-})
-
-const starterCredit = Number(rows[0].creditUsd)
-const trialCredits = Math.floor(trialUsd / starterCredit)
-
-console.table(rows)
-console.log('trial credits:', trialCredits, 'cost', '$' + (trialCredits * starterCredit).toFixed(4))
+}

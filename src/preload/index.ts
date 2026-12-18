@@ -97,6 +97,7 @@ const api: NtApi = {
     state: () => inv('preview:state')
   },
   computer: {
+    voiceStarted: (playbackId, playing) => inv('computer:voiceStarted', playbackId, playing),
     state: () => inv('computer:state'),
     control: (action, sessionId) => inv('computer:control', action, sessionId)
   },

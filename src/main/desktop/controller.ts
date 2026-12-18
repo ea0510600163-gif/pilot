@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { clipboard, desktopCapturer, globalShortcut, nativeImage, screen, shell } from 'electron'
 import type {
   ComputerActionTrace,
@@ -164,6 +165,8 @@ export interface ComputerStepInput {
   app?: string
   url?: string
   args?: string[]
+  maximize?: boolean
+  minimize_studio?: boolean
   window_id?: number
   frame_id?: string
   strategy?: CuaStrategy
@@ -262,7 +265,12 @@ const KILL_SWITCH = 'Control+Alt+Escape'
 type OcrBox = { text: string; x1: number; y1: number; x2: number; y2: number; exact?: boolean }
 type OcrHit = { text: string; exact: boolean; cx: number; cy: number; x1: number; y1: number; x2: number; y2: number }
 
-const OBSERVATION_ACTIONS: ReadonlySet<string> = new Set(['screenshot', 'inspect_ui', 'zoom', 'get_app_state'])
+export function desktopFailure(summary: string): boolean {
+  return summary.startsWith('توقفت الدفعة') || /\[code=[A-Z_]+ actionSent=(?:true|false|unknown) retry=\w+\]/.test(summary)
+}
+
+const OBSERVATION_ACTIONS: ReadonlySet<string> = new Set(['screenshot', 'inspect_ui', 'ui_map', 'verify_state', 'wait_for', 'zoom', 'cursor_position', 'get_app_state', 'list_apps'])
+const BATCH_KEYBOARD_STEPS: ReadonlySet<string> = new Set(['type', 'key', 'hold_key', 'paste'])
 
 class DesktopController {
   state: ComputerState = {
@@ -299,9 +307,9 @@ class DesktopController {
   private prevFp: FrameFingerprint | null = null
   private cycleGuard = new ActionCycleGuard()
   private lastZoom: ZoomPlan | null = null
+  private lastZoomSignature: string | null = null
   private uiCacheAt = 0
   private uiCacheEls: Win32UiElement[] = []
-  private uiRefresh: Promise<void> | null = null
   private uiScanEpoch = 0
   private uiRefs = new Map<string, UiRefSnapshot>()
   private lastInspect: { title: string; sigs: Map<string, string> } | null = null
@@ -320,7 +328,6 @@ class DesktopController {
   private originPhysX = 0
   private originPhysY = 0
   private actionChain: Promise<unknown> = Promise.resolve()
-  private actionDepth = 0
   private lastBroadcastAt = 0
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null
   private uiInspectError: string | null = null
@@ -341,12 +348,13 @@ class DesktopController {
     return 'سطح المكتب يتحكم به جلسة أخرى تعمل الآن؛ انتظر انتهاءها أو أوقفها قبل استخدام أدوات سطح المكتب.'
   }
 
-  engage(sessionId: string) {
-    if (!this.ownsSession(sessionId) || this.engaged) return
+  async engage(sessionId: string): Promise<boolean> {
+    if (!this.ownsSession(sessionId) || this.engaged) return false
     this.engaged = true
     this.armKillSwitch(true)
     this.broadcast()
-    floatingHud.announce('start')
+    await floatingHud.announce('start')
+    return this.ownsSession(sessionId) && this.engaged
   }
 
   private armKillSwitch(on: boolean) {
@@ -388,10 +396,14 @@ class DesktopController {
     this.observed = false
     this.lastShot = null
     this.lastZoom = null
+    this.lastZoomSignature = null
     this.uiScanEpoch++
     this.uiRefs.clear()
     this.lastInspect = null
     this.uiCacheAt = 0
+    this.uiCacheEls = []
+    this.prevFp = null
+    this.replayGuard = new RequestReplayGuard()
     this.snapshotCache.clear()
     this.observations.clear()
     this.latestObservationKey = null
@@ -491,8 +503,8 @@ class DesktopController {
     }
   }
 
-  displayFacts(): { logical: Size; physical: Size } {
-    return { logical: { ...this.logical }, physical: this.screenSize() }
+  displayFacts(): { logical: Size; physical: Size; displays: number } {
+    return { logical: { ...this.logical }, physical: this.screenSize(), displays: screen.getAllDisplays().length }
   }
 
   private applyOriginPhys(x: number, y: number) {
@@ -979,6 +991,7 @@ class DesktopController {
   }
 
   async screenshot(countStat = true): Promise<DesktopShot> {
+    this.lastZoomSignature = null
     try {
       const cursorInfo = await win32Worker.call<any>('cursor')
       if (cursorInfo && cursorInfo.screenW && cursorInfo.screenH) {
@@ -1098,17 +1111,7 @@ class DesktopController {
   classifyElementPose(kind: string, lx: number, ly: number): RobotPoseName | undefined {
     const clickKinds = ['left_click', 'click', 'double_click', 'triple_click', 'right_click', 'middle_click']
     if (!clickKinds.includes(kind)) return undefined
-    if (Date.now() - this.uiCacheAt > 4000 && !this.uiRefresh) {
-      this.uiRefresh = this.inspectUiElements(35)
-        .then((els) => {
-          this.uiCacheEls = els
-          this.uiCacheAt = Date.now()
-        })
-        .catch(() => {})
-        .finally(() => {
-          this.uiRefresh = null
-        })
-    }
+    if (Date.now() - this.uiCacheAt > 4000) return undefined
     const inside = this.uiCacheEls.filter((e) => lx >= e.x && lx <= e.x + e.width && ly >= e.y && ly <= e.y + e.height)
     if (!inside.length) return undefined
     inside.sort((a, b) => a.width * a.height - b.width * b.height)
@@ -1134,27 +1137,25 @@ class DesktopController {
   } | null> {
     const q = String(query ?? '').trim()
     if (!q) return null
-    try {
-      const res = await uiWorker.call<{ element?: (Win32HitResult & Win32UiElement) | null }>('findTarget', { query: q })
-      const el = res?.element
-      if (!el || typeof el.cx !== 'number' || typeof el.cy !== 'number') return null
-      const logPt = this.toLogical(el.cx, el.cy)
-      return {
-        physX: el.cx,
-        physY: el.cy,
-        clampedX: logPt.x,
-        clampedY: logPt.y,
-        nx: logPt.nx,
-        ny: logPt.ny,
-        role: el.role || 'Control',
-        name: el.name || q,
-        invoke: el.invoke,
-        setValue: el.setValue,
-        readOnly: el.readOnly,
-        enabled: el.enabled
-      }
-    } catch {
-      return null
+    const state = await this.physicalElementState(q)
+    if ((state.matches ?? 0) > 1) throw new Error(`تطابق الاسم «${q}» مع أكثر من عنصر. يميّز inspect_ui العناصر بمراجع مستقلة. ${cuaErrorLine('AMBIGUOUS_ELEMENT', false)}`)
+    const el = state.element
+    if (!el || !state.found) return null
+    if (el.enabled === false || el.offscreen) throw new Error(`العنصر «${q}» غير متاح. ${cuaErrorLine('ELEMENT_DISABLED', false)}`)
+    const logPt = this.toLogical(el.cx, el.cy)
+    return {
+      physX: el.cx,
+      physY: el.cy,
+      clampedX: logPt.x,
+      clampedY: logPt.y,
+      nx: logPt.nx,
+      ny: logPt.ny,
+      role: el.role || 'Control',
+      name: el.name || q,
+      invoke: el.invoke,
+      setValue: el.setValue,
+      readOnly: el.readOnly,
+      enabled: el.enabled
     }
   }
 
@@ -1286,7 +1287,7 @@ class DesktopController {
             code: 'APP_NOT_FOUND'
           }
         }
-        const launched = await this.launchApplication(found.app.target_path, [], false)
+        const launched = await launchApplication(found.app.target_path)
         if (!launched.ok) {
           return {
             error: `capture_app: launching ${JSON.stringify(found.app.name)} failed: ${launched.message} ${cuaErrorLine('LAUNCH_FAILED', false)}`,
@@ -1354,12 +1355,13 @@ class DesktopController {
     hwnd: number,
     pid: number,
     windowTitle: string,
-    maxItems: number
+    maxItems: number,
+    timeoutMs = 12000
   ): Promise<{ obs: Observation; snapshot: AxSnapshotLike }> {
     const res = await uiWorker.call<{ elements?: Win32UiElement[]; activeTitle?: string }>(
       'captureTree',
-      { hwnd, maxItems },
-      15000
+      { hwnd, maxItems, timeoutMs },
+      timeoutMs + 3000
     )
     const raw = Array.isArray(res?.elements) ? res.elements : []
     interface FlexNode extends AxNode {
@@ -1509,9 +1511,10 @@ class DesktopController {
     pid: number,
     windowTitle: string,
     maxItems: number,
-    disableDiffing: boolean
+    disableDiffing: boolean,
+    timeoutMs?: number
   ): Promise<{ obs: Observation; text: string }> {
-    const { obs } = await this.captureObservation(hwnd, pid, windowTitle, maxItems)
+    const { obs } = await this.captureObservation(hwnd, pid, windowTitle, maxItems, timeoutMs)
     const cached = this.snapshotCache.get(pid, obs.snapshot.window)
     const diff = cached ? diffAxSnapshots(cached.snapshot, obs.snapshot) : null
     let mode: 'full' | 'delta' | 'no_change' = 'full'
@@ -1570,7 +1573,7 @@ class DesktopController {
   async resolveElementForInput(input: ComputerStepInput): Promise<ResolvedElement | { error: string; code: string }> {
     if (input.element_ref) {
       const resolvedRef = await this.resolveRef(String(input.element_ref))
-      if ('error' in resolvedRef) return { error: resolvedRef.error, code: 'STALE_STATE' }
+      if ('error' in resolvedRef) return { error: resolvedRef.error + ' ' + cuaErrorLine('STALE_STATE', false), code: 'STALE_STATE' }
       const snap = resolvedRef.snap
       const phys = snap.physCx != null && snap.physCy != null ? { physX: snap.physCx, physY: snap.physCy } : this.toPhysical(snap.cx, snap.cy)
       const log = this.toLogical(phys.physX, phys.physY)
@@ -1831,7 +1834,7 @@ class DesktopController {
     }
   }
 
-  async elementState(query: string, expected?: { physX: number; physY: number }, budgetMs?: number): Promise<Win32ElementState> {
+  private async physicalElementState(query: string, expected?: { physX: number; physY: number }, budgetMs?: number): Promise<Win32ElementState> {
     const res = await uiWorker.call<{ state?: Win32ElementState | string }>(
       'elementState',
       {
@@ -1843,8 +1846,12 @@ class DesktopController {
       budgetMs === undefined ? 8000 : Math.max(4000, Math.min(8000, Math.round(budgetMs) + 1000))
     )
     const st = typeof res?.state === 'string' ? (JSON.parse(res.state) as Win32ElementState) : res?.state
-    if (!st) return { found: false, status: 'timeout' }
-    if (typeof st.found !== 'boolean') return { found: false, status: st.status ?? 'timeout' }
+    if (typeof st?.found !== 'boolean') throw new Error(`UIA ${st?.status ?? 'invalid response'} ${cuaErrorLine('UIA_TIMEOUT', false)}`)
+    return st
+  }
+
+  async elementState(query: string, expected?: { physX: number; physY: number }, budgetMs?: number): Promise<Win32ElementState> {
+    const st = await this.physicalElementState(query, expected, budgetMs)
     if (st.element && typeof st.element.cx === 'number') {
       const c = this.toLogical(st.element.cx, st.element.cy)
       const tl = this.toLogical(st.element.x ?? st.element.cx, st.element.y ?? st.element.cy)
@@ -1895,7 +1902,7 @@ class DesktopController {
       return { error: `المرجع «${ref}» يخص نافذة «${snap.windowTitle}» بينما النافذة النشطة الآن «${active}». لم يُنفَّذ شيء على العنصر البديل. ركّز النافذة الأصلية أو نفّذ inspect_ui من جديد.` }
     if (snap.hwnd && snap.hwnd > 0 && snap.pid && snap.pid > 0) {
       const ctx = await this.windowContext(snap.hwnd)
-      if (!ctx || ctx.pid !== snap.pid)
+      if (!ctx?.focused || ctx.pid !== snap.pid)
         return { error: `المرجع «${ref}» أصبح قديماً: النافذة الأصلية (pid ${snap.pid}) لم تعد موجودة بنفس الهوية. لم يُنفَّذ شيء. نفّذ inspect_ui من جديد.` }
     }
     return { snap }
@@ -1958,6 +1965,13 @@ class DesktopController {
     await win32Worker.call('type', { text, delayMs: 0, clear }, Math.max(12000, text.length * 25 + 6000))
   }
 
+  private async focusSignature(hwnd: number, role: string, name: string, cx: number, cy: number): Promise<void> {
+    const res = await uiWorker.call<{ result?: string | { focused: boolean } }>('focusBySignature', { hwnd, role, name, cx, cy }, 8000)
+    if (!res.result || !this.parseWorkerResult<{ focused: boolean }>(res.result).focused) {
+      throw new Error('Could not confirm input focus. ' + cuaErrorLine('ELEMENT_UNAVAILABLE', false))
+    }
+  }
+
   async focusUiTarget(query: string): Promise<boolean> {
     try {
       const res = await uiWorker.call<any>('focusTarget', { query })
@@ -1968,10 +1982,7 @@ class DesktopController {
     }
   }
 
-  async zoomShot(region?: number[]): Promise<{ image: Awaited<ReturnType<DesktopController['screenshot']>>; note: string }> {
-    if (!Array.isArray(region) || region.length < 4 || region.slice(0, 4).some((v) => isNaN(Number(v)))) {
-      throw new Error('zoom يتطلب region: [x1, y1, x2, y2] بإحداثيات اللقطة (الزاوية العليا اليسرى ثم السفلى اليمنى).')
-    }
+  private async captureZoomFrame(): Promise<Electron.NativeImage> {
     const cur = await win32Worker.call<any>('cursor').catch(() => null)
     if (cur?.screenW && cur?.screenH) {
       this.applyScreenSize(cur.screenW, cur.screenH)
@@ -1982,24 +1993,29 @@ class DesktopController {
       this.state.activeWindowTitle = String(cur.activeTitle ?? this.state.activeWindowTitle)
       this.state.activeWindowProcess = String(cur.activeProc ?? this.state.activeWindowProcess)
     }
-    const scr = this.screenSize()
-    const plan = planZoom(region, this.logical, scr)
-    this.lastZoom = plan
+    const { w, h } = this.screenSize()
+    return nativeImage.createFromBitmap(await this.captureBgra(w, h), { width: w, height: h })
+  }
 
-    const full = nativeImage.createFromBitmap(await this.captureBgra(scr.w, scr.h), { width: scr.w, height: scr.h })
-    const fs = full.getSize()
-    const kx = fs.width / scr.w
-    const ky = fs.height / scr.h
-    const crop = {
-      x: Math.max(0, Math.min(fs.width - 1, Math.round(plan.crop.x * kx))),
-      y: Math.max(0, Math.min(fs.height - 1, Math.round(plan.crop.y * ky))),
-      width: Math.max(1, Math.round(plan.crop.width * kx)),
-      height: Math.max(1, Math.round(plan.crop.height * ky))
+  private async zoomShot(region?: number[], sharedFrame?: Electron.NativeImage): Promise<{ image: DesktopShot; note: string }> {
+    if (!Array.isArray(region) || region.length < 4 || region.slice(0, 4).some((v) => isNaN(Number(v)))) {
+      throw new Error('zoom يتطلب region: [x1, y1, x2, y2] بإحداثيات اللقطة (الزاوية العليا اليسرى ثم السفلى اليمنى).')
     }
-    crop.width = Math.min(crop.width, fs.width - crop.x)
-    crop.height = Math.min(crop.height, fs.height - crop.y)
-    const img = full.crop(crop).resize({ width: plan.out.w, height: plan.out.h, quality: 'best' })
+    const full = sharedFrame ?? await this.captureZoomFrame()
+    const { width, height } = full.getSize()
+    const plan = planZoom(region, this.logical, { w: width, h: height })
+    this.lastZoom = plan
+    const crop = plan.crop
+    const cropped = full.crop(crop)
+    const bitmap = cropped.toBitmap()
+    const signature = sharedFrame ? null : createHash('sha256')
+      .update(JSON.stringify([plan, this.state.activeWindowTitle, this.state.activeWindowProcess]))
+      .update(bitmap)
+      .digest('hex')
+    const unchanged = signature !== null && signature === this.lastZoomSignature
+    this.lastZoomSignature = signature
     this.lastShot = null
+    this.prevFp = null
     this.observed = true
 
     const [x1, y1, x2, y2] = plan.region
@@ -2011,11 +2027,10 @@ class DesktopController {
     const uiLines = inRegion.length
       ? '\n🎯 عناصر قابلة للنقر مباشرة داخل هذه المنطقة (من آخر مسح UIA، استعمل إحداثيات الشاشة الكاملة هذه مباشرة):\n' +
         inRegion.slice(0, 12).map((u) => `  • [${u.role}] «${u.name || 'عنصر'}» ← انقر مباشرة عند coordinate: [${u.cx}, ${u.cy}]`).join('\n')
-      : '\n🎯 لا عناصر UIA مخزنة لهذه المنطقة — نفّذ inspect_ui مرة واحدة عند الحاجة بدل إعادة zoom.'
+      : ''
 
     let colorLines = ''
     try {
-      const bmp = Buffer.from(full.toBitmap())
       const cols = 16
       const rows = Math.max(6, Math.min(16, Math.round((16 * crop.height) / Math.max(1, crop.width))))
       const codes = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -2028,13 +2043,12 @@ class DesktopController {
         let cnt = 0
         for (let dy = -1; dy <= 1; dy++) {
           for (let dx = -1; dx <= 1; dx++) {
-            const sx = Math.round(px + dx)
-            const sy = Math.round(py + dy)
-            if (sx < 0 || sy < 0 || sx >= fs.width || sy >= fs.height) continue
-            const off = (sy * fs.width + sx) * 4
-            b += bmp[off] ?? 0
-            g += bmp[off + 1] ?? 0
-            r += bmp[off + 2] ?? 0
+            const sx = Math.max(0, Math.min(crop.width - 1, Math.round(px + dx) - crop.x))
+            const sy = Math.max(0, Math.min(crop.height - 1, Math.round(py + dy) - crop.y))
+            const off = (sy * crop.width + sx) * 4
+            b += bitmap[off] ?? 0
+            g += bitmap[off + 1] ?? 0
+            r += bitmap[off + 2] ?? 0
             cnt++
           }
         }
@@ -2085,12 +2099,12 @@ class DesktopController {
 
     const note =
       `🔍 تكبير المنطقة [${x1}, ${y1}, ${x2}, ${y2}] (مركزها في الشاشة الكاملة: [${cxMid}, ${cyMid}]).\n` +
-      `انقر مباشرة بإحداثيات الشاشة الكاملة (${this.logical.w}×${this.logical.h}) بدون إعادة zoom مرة أخرى!${uiLines}${colorLines}`
+      `إحداثيات الشاشة الكاملة للمنطقة (${this.logical.w}×${this.logical.h}).${uiLines}${colorLines}`
 
     return {
       image: {
         mediaType: 'image/jpeg',
-        data: img.toJPEG(88).toString('base64'),
+        data: unchanged ? '' : cropped.resize({ width: plan.out.w, height: plan.out.h, quality: 'best' }).toJPEG(88).toString('base64'),
         width: plan.out.w,
         height: plan.out.h,
         cursorX: this.state.cursor.x,
@@ -2099,7 +2113,7 @@ class DesktopController {
         handY: this.state.hand.y,
         activeTitle: this.state.activeWindowTitle,
         activeProc: this.state.activeWindowProcess,
-        unchanged: false
+        unchanged
       },
       note
     }
@@ -2109,8 +2123,9 @@ class DesktopController {
     const regions = regionsRaw.filter((r) => Array.isArray(r) && r.length >= 4).slice(0, 6)
     if (regions.length < 2) throw new Error('zoom متعدد المناطق يتطلب regions: [[x1,y1,x2,y2],...] بمنطقتين على الأقل.')
     const parts: { note: string; img: Electron.NativeImage; region: number[] }[] = []
+    const frame = await this.captureZoomFrame()
     for (const region of regions) {
-      const z = await this.zoomShot(region)
+      const z = await this.zoomShot(region, frame)
       const decoded = nativeImage.createFromBuffer(Buffer.from(z.image.data, 'base64'))
       parts.push({ note: z.note, img: decoded.resize({ width: 640, quality: 'good' }), region })
     }
@@ -2167,8 +2182,7 @@ class DesktopController {
     capture = true,
     opts?: { requestId?: string }
   ): Promise<{ summary: string; shot: DesktopShot }> {
-    const nested = this.actionDepth > 0
-    if (!nested && opts?.requestId && this.replayGuard.checkAndMark(opts.requestId)) {
+    if (opts?.requestId && this.replayGuard.checkAndMark(opts.requestId)) {
       throw new Error(
         `طلب سطح مكتب مكرر مرفوض: أُرسل هذا النداء من قبل (requestId=${opts.requestId}) ولن يُعاد إرسال أثره. خذ screenshot جديدة وراقب الحالة قبل أي خطوة تالية. action_sent=false ${cuaErrorLine('STALE_STATE', false)}`
       )
@@ -2180,20 +2194,16 @@ class DesktopController {
         throw new Error('تغيّر التحكم أثناء انتظار الاستئناف (أوقف المستخدم التنفيذ أو استلمه) — لم يُنفَّذ هذا الإجراء بإحداثيات قديمة. خذ screenshot جديدة ثم أعد التخطيط.')
       }
       if (signal?.aborted) throw abortError()
-      if (!nested && this.engaged) floatingHud.announce(OBSERVATION_ACTIONS.has(String(input.action ?? '').trim().toLowerCase()) ? 'looking' : 'working')
-      this.actionDepth++
+      if (this.engaged) floatingHud.announce(OBSERVATION_ACTIONS.has(String(input.action ?? '').trim().toLowerCase()) ? 'looking' : 'working')
       try {
         return await this.runComputerAction(input, signal, capture)
       } catch (e) {
         await this.releaseHeldButtons()
         throw e
-      } finally {
-        this.actionDepth--
       }
     }
-    if (nested) return run()
     const next = this.actionChain.then(run, run)
-    this.actionChain = next.catch(() => {})
+    this.actionChain = next
     return next
   }
 
@@ -2227,6 +2237,7 @@ class DesktopController {
     let execMs = 0
     let directVerified: boolean | undefined
     const kind = String(input.action || '').trim().toLowerCase()
+    if (kind !== 'zoom' || !capture) this.lastZoomSignature = null
     if (input.pose !== undefined && !ROBOT_POSES.includes(input.pose)) throw new Error('وضعية الروبوت غير معروفة.')
     if (input.thought) this.setThought(String(input.thought))
     this.setStatus('acting')
@@ -2235,7 +2246,8 @@ class DesktopController {
       this.setPose(input.pose, kind, { hasTarget: hasTargetHint })
     }
 
-    if ((kind === 'batch' || Array.isArray(input.steps)) && Array.isArray(input.steps) && input.steps.length > 0) {
+    if (kind === 'batch') {
+      if (!input.steps?.length) throw new Error('batch requires steps. ' + cuaErrorLine('INVALID_APP', false))
       const stepSummaries: string[] = []
       let lastRes: { summary: string; shot: DesktopShot } | null = null
       const rawSteps = input.steps
@@ -2258,15 +2270,26 @@ class DesktopController {
           const delayMs = Math.max(0, Math.min(60000, Number(sub.delay_ms ?? 0) || 0))
           if (delayMs > 0) await sleep(delayMs, signal)
           this.assertControl(batchEpoch, signal)
-          const repeats = Math.max(1, Math.min(20, Math.round(Number(sub.repeat ?? 1)) || 1))
+          const subKind = String(sub.action).trim().toLowerCase()
+          const repeats = subKind === 'repeat_click' ? 1 : Math.max(1, Math.min(20, Math.round(Number(sub.repeat ?? 1)) || 1))
           const gapMs = Math.max(0, Math.min(5000, Number(sub.repeat_gap_ms ?? 0) || 0))
           for (let iter = 0; iter < repeats; iter++) {
             if (iter > 0 && gapMs > 0) await sleep(gapMs, signal)
             this.assertControl(batchEpoch, signal)
             const isLastOverall = index === steps.length - 1 && iter === repeats - 1
-            const subKind = String(sub.action || '').trim().toLowerCase()
             try {
+              if ((index || iter) && !sub.window && !sub.app_ref && !sub.frame_id && !sub.window_id && !sub.from_zoom &&
+                  (sub.coordinate || sub.x != null || sub.start_coordinate || sub.path) && POINTER_ACTIONS.has(subKind)) {
+                const title = await this.foregroundTitle()
+                if (title && title !== knownTitle) {
+                  const blocking = await this.foregroundBlocksStep(sub, title)
+                  if (blocking) throw new Error(`ظهرت نافذة جديدة «${blocking.title}» والخطوة خارج حدودها. لم يُرسل الإدخال. ${cuaErrorLine('STALE_STATE', false)}`)
+                  knownTitle = title
+                }
+                this.assertControl(batchEpoch, signal)
+              }
               if (subKind === 'open_app' || subKind === 'open_url') {
+                this.setPose(sub.pose ?? input.pose, subKind)
                 let summary: string
                 if (subKind === 'open_url') {
                   const url = String(sub.url ?? '').trim()
@@ -2279,36 +2302,30 @@ class DesktopController {
                   const appName = String(sub.app ?? '').trim()
                   if (!appName) throw new Error('حدّد اسم البرنامج أو مساره في حقل app.')
                   const appArgs = Array.isArray(sub.args) ? sub.args.map(String) : []
-                  const launched = await launchApplication(appName, appArgs, true, () => this.minimizeStudio())
-                  if (!launched.ok) throw new Error(launched.message)
-                  summary = launched.message
+                  const opened = await this.openApp(appName, appArgs, sub.maximize === true, sub.minimize_studio !== false)
+                  if (!opened.ok) throw new Error(opened.message)
+                  if (!opened.focus.ok && !isLastOverall) throw new Error(opened.message)
+                  knownTitle = opened.focus.ok ? opened.focus.activeTitle : ''
+                  summary = opened.message
                 }
                 lastRes = { summary, shot: await this.capturedShot(false, isLastOverall) }
                 continue
               }
-              lastRes = await this.executeComputerAction(
-                { ...sub, pose: sub.pose ?? input.pose, steps: undefined, fast: sub.fast ?? input.fast },
+              if ((index || iter) && BATCH_KEYBOARD_STEPS.has(subKind)) {
+                const title = await this.foregroundTitle()
+                if (title) {
+                  this.state.activeWindowTitle = title
+                  knownTitle = title
+                }
+                this.assertControl(batchEpoch, signal)
+              }
+              lastRes = await this.runComputerAction(
+                { ...sub, repeat: subKind === 'repeat_click' ? sub.repeat : undefined, pose: sub.pose ?? input.pose, steps: undefined, fast: sub.fast ?? input.fast },
                 signal,
                 isLastOverall
               )
-              if (lastRes.summary.includes('actionSent=')) {
-                throw new Error(lastRes.summary)
-              }
-              const nowTitle = lastRes.shot.activeTitle
-              const nextSub = iter === repeats - 1 ? steps[index + 1] : undefined
-              if (nextSub && nowTitle && nowTitle !== knownTitle) {
-                const blocking = await this.foregroundBlocksStep(nextSub, nowTitle)
-                if (blocking) {
-                  stepSummaries.push(lastRes.summary.split(' | ')[0] || sub.action)
-                  return {
-                    summary:
-                      `توقفت الدفعة بعد ${index + 1} من ${steps.length} خطوة${truncatedNote}: ظهرت نافذة جديدة في المقدمة «${blocking.title}» (${blocking.process}) والخطوة التالية تنقر خارج حدودها، فكانت ستُصيب نافذة محجوبة. لم تُنفَّذ الخطوات المتبقية. ` +
-                      `اقرأ اللقطة: تعامل مع النافذة الجديدة (إغلاق بـ Escape أو الضغط على زرها) ثم أعد إرسال المتبقي (${stepSummaries.join(' ← ')}).`,
-                    shot: lastRes.shot
-                  }
-                }
-              }
-              if (nowTitle && subKind !== 'screenshot') knownTitle = nowTitle
+              if (desktopFailure(lastRes.summary)) throw new Error(lastRes.summary)
+              if (subKind === 'screenshot' || sub.window) knownTitle = this.state.activeWindowTitle
             } catch (e) {
               if (signal?.aborted) throw abortError()
               throw new Error(
@@ -2905,21 +2922,17 @@ class DesktopController {
       const probe = async (): Promise<VerifySnapshot> => {
         const elements = new Map<string, VerifySnapshot['elements'] extends Map<string, infer V> ? V : never>()
         for (const name of elementNames) {
-          try {
-            const st = await this.elementState(name, undefined, 2000)
-            elements.set(name, {
+          const st = await this.elementState(name, undefined, Math.min(timeoutMs, 2000))
+          elements.set(name, {
               found: st.found === true && st.stale !== true,
               enabled: st.element?.enabled,
               offscreen: st.element?.offscreen,
               value: st.element?.value ?? null
-            })
-          } catch {
-            elements.set(name, { found: false })
-          }
+          })
         }
         return { windowTitle: await this.foregroundTitle(), elements }
       }
-      const res = await waitForVerifyStable(probe, verdict.predicates, { timeoutMs, stableSamples, pollMs: 200, signal })
+      const res = await waitForVerifyStable(probe, verdict.predicates, { timeoutMs, stableSamples, pollMs: 120, signal, sleep: ms => sleep(ms, signal) })
       const shot = await this.capturedShot(false, capture)
       if (!res.met) {
         return {
@@ -2959,9 +2972,8 @@ class DesktopController {
             this.boundAppRef = { pid: resolved.pid, window_id: resolved.hwnd }
           }
         } else {
-          const wins = await this.listWindows().catch(() => [] as Win32WindowInfo[])
-          const fg = this.foregroundHwndFromWindows(wins)
-          if (fg) {
+          const fg = await this.windowContext(0)
+          if (fg?.focused) {
             hwnd = fg.hwnd
             pid = fg.pid
             wtitle = fg.title
@@ -2972,47 +2984,55 @@ class DesktopController {
           return { summary: bindError, shot }
         }
         if (hwnd > 0) {
+          const scanStart = Date.now()
+          this.uiScanEpoch++
+          this.uiRefs.clear()
+          this.uiCacheAt = 0
+          this.uiCacheEls = []
+          let observed: Awaited<ReturnType<DesktopController['observeWindow']>>
           try {
-            const scanStartNew = Date.now()
-            const observedNew = await this.observeWindow(hwnd, pid, wtitle, 600, input.disable_diffing === true)
-            if (observedNew.obs.elements.length > 0) {
-              findMs = Date.now() - scanStartNew
-              this.uiScanEpoch++
-              this.uiRefs.clear()
-              for (const el of observedNew.obs.elements) {
-                const ref = `e${this.uiScanEpoch}-${el.index + 1}`
-                el.ref = ref
-                this.uiRefs.set(ref, {
-                  epoch: this.uiScanEpoch,
-                  windowTitle: wtitle,
-                  name: el.title,
-                  role: el.role,
-                  cx: el.lx,
-                  cy: el.ly,
-                  at: Date.now(),
-                  physCx: el.physCx,
-                  physCy: el.physCy,
-                  hwnd,
-                  pid,
-                  index: el.index,
-                  actions: el.actions,
-                  value: el.value,
-                  hasMenu: el.hasMenu
-                })
-              }
-              const shotNew = await this.capturedShot(false, capture)
-              return {
-                summary:
-                  `🎯 get_app_state «${shotNew.activeTitle || wtitle}» window_id=${hwnd} pid=${pid} (بإحداثيات الشاشة ${shotNew.width}×${shotNew.height}). للنقر استعمل logical:[x,y] فقط — هي نفس فضاء اللقطة؛ phys بكسلات فيزيائية للمرجع ولا تُستعمل في النقر، ولا يوجد أي انعكاس: واجهات RTL ترتّب الأدوات من اليمين لكن الإحداثيات حقيقية. ` +
-                  `element_index يخاطب أحدث ملاحظة لهذه النافذة؛ مرجع العنصر (مثل e${this.uiScanEpoch}-3) صالح لهذا الفحص وهذه النافذة فقط. ⏱ فحص=${findMs}ms\n${observedNew.text}`,
-                shot: shotNew
-              }
+            observed = await this.observeWindow(hwnd, pid, wtitle, 600, input.disable_diffing === true, 3000)
+          } catch (e) {
+            const shot = await this.capturedShot(false, capture)
+            return {
+              summary: `تعذّر فحص UIA لنافذة «${wtitle}» (${errMsg(e)}). اللقطة تعرض حالة الشاشة الحالية. ${cuaErrorLine(/timeout/i.test(errMsg(e)) ? 'UIA_TIMEOUT' : 'UIA_UNAVAILABLE', false)}`,
+              shot
             }
-          } catch {}
+          }
+          for (const el of observed.obs.elements) {
+            const ref = `e${this.uiScanEpoch}-${el.index + 1}`
+            el.ref = ref
+            this.uiRefs.set(ref, {
+              epoch: this.uiScanEpoch,
+              windowTitle: wtitle,
+              name: el.title,
+              role: el.role,
+              cx: el.lx,
+              cy: el.ly,
+              at: Date.now(),
+              physCx: el.physCx,
+              physCy: el.physCy,
+              hwnd,
+              pid,
+              index: el.index,
+              actions: el.actions,
+              value: el.value,
+              hasMenu: el.hasMenu
+            })
+          }
+          findMs = Date.now() - scanStart
+          const shot = await this.capturedShot(false, capture)
+          const empty = observed.obs.elements.length === 0 ? '\nلم يعرض UIA عناصر لهذه النافذة. اللقطة تعرض الواجهة المرئية.' : ''
+          return {
+            summary: `🎯 inspect_ui «${wtitle}» window_id=${hwnd} pid=${pid} (لقطة الشاشة ${shot.width}×${shot.height}). إحداثيات logical تطابق فضاء اللقطة وphys بالبكسلات الفيزيائية. ⏱ فحص=${findMs}ms\n${observed.text}${empty}`,
+            shot
+          }
         }
       }
       const scanStart = Date.now()
       const els = await this.inspectUiElements(45)
+      this.uiCacheEls = els
+      this.uiCacheAt = Date.now()
       findMs = Date.now() - scanStart
       this.uiScanEpoch++
       this.uiRefs.clear()
@@ -3051,7 +3071,9 @@ class DesktopController {
         else if (e.setValue) parts.push('value(readonly)')
         return parts.length ? ` [${parts.join(', ')}]` : ''
       }
-      const formatted = withRefs.length
+      const formatted = this.uiInspectError
+        ? `تعذّر فحص UIA (${this.uiInspectError}). اللقطة تعرض حالة الشاشة الحالية.`
+        : withRefs.length
         ? withRefs.map((e) => `${e.ref ? `[${e.ref}]` : '[—]'} ${e.role} «${e.name || 'بلا عنوان'}» ← coordinate: [${e.cx}, ${e.cy}] (${e.width}×${e.height})${caps(e)}`).join('\n')
         : '(لم تُكتشف عناصر UIA قياسية في هذه النافذة — اعتمد على الإحداثيات البصرية المباشرة من اللقطة)'
       const dupNames = new Map<string, number>()
@@ -3082,8 +3104,7 @@ class DesktopController {
           `🎯 الخريطة الهندسية للعناصر التفاعلية في «${activeWindowLabel(shot.activeTitle, this.state.activeWindowProcess)}» (${withRefs.length} عنصر — بإحداثيات الشاشة ${shot.width}×${shot.height}). ` +
           `مرجع العنصر (مثل e${this.uiScanEpoch}-3) صالح لهذا الفحص وهذه النافذة فقط. ⏱ فحص=${findMs}ms\n${formatted}` +
           diffNote +
-          (dupNote.length ? `\n⚠ أسماء مكررة (ميّزها بالمرجع أو الإحداثيات): ${dupNote.map((n) => `«${n}»`).join('، ')}` : '') +
-          (this.uiInspectError ? `\n⚠ تعذّر الاتصال بعامل عناصر الواجهة (${this.uiInspectError}) — قد تكون القائمة فارغة لعطل اتصال لا لغياب عناصر؛ جرّب screenshot أو inspect_ui لاحقاً.` : ''),
+          (dupNote.length ? `\n⚠ أسماء مكررة (ميّزها بالمرجع أو الإحداثيات): ${dupNote.map((n) => `«${n}»`).join('، ')}` : ''),
         shot
       }
     }
@@ -3093,7 +3114,11 @@ class DesktopController {
     const rawStartX = input.start_coordinate?.[0] ?? input.start_x
     const rawStartY = input.start_coordinate?.[1] ?? input.start_y
 
+    if (input.from_zoom && !this.lastZoom) throw new Error('No current zoom crop. ' + cuaErrorLine('STALE_STATE', false))
     if (input.from_zoom && this.lastZoom && rawX != null && rawY != null) {
+      if (rawX < 0 || rawY < 0 || rawX >= this.lastZoom.out.w || rawY >= this.lastZoom.out.h) {
+        throw new Error('Point outside zoom crop. ' + cuaErrorLine('STALE_STATE', false))
+      }
       const mapped = mapZoomPointToLogical(Number(rawX), Number(rawY), this.lastZoom)
       rawX = mapped.x
       rawY = mapped.y
@@ -3126,7 +3151,7 @@ class DesktopController {
     let target = hasXY ? this.toPhysical(Number(rawX), Number(rawY)) : null
 
     const DIRECT_KINDS = ['invoke_element', 'set_value', 'wait_for']
-    if (input.target && String(input.target).trim() && !DIRECT_KINDS.includes(kind)) {
+    if (input.target && String(input.target).trim() && !DIRECT_KINDS.includes(kind) && !(input.strategy === 'a11y' && (kind === 'scroll' || kind.includes('click')))) {
       const findStart = Date.now()
       const uiTarget = await this.findUiTarget(String(input.target))
       findMs = Date.now() - findStart
@@ -3157,7 +3182,7 @@ class DesktopController {
         const shot = await this.capturedShot(false, capture)
         return {
           summary:
-            `لم يُعثر على عنصر واجهة باسم «${String(input.target).trim()}» في النافذة «${this.state.activeWindowTitle || 'سطح المكتب'}».\n` +
+            `لم يُعثر على عنصر واجهة باسم «${String(input.target).trim()}» ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)} في النافذة «${this.state.activeWindowTitle || 'سطح المكتب'}».\n` +
             (near.length
               ? `العناصر التفاعلية المتاحة فعلياً الآن:\n` +
                 near.map((n) => `  • ${n}`).join('\n') +
@@ -3242,13 +3267,14 @@ class DesktopController {
     })
     const beforeFp = this.frameFp
 
+    this.assertControl(actionEpoch, signal)
     const gate = this.cycleGuard.preflight(kind, target?.clampedX, target?.clampedY, sig)
     if (gate.blocked && POINTER_ACTIONS.has(kind)) {
       const where = describeAction(kind, target?.clampedX, target?.clampedY)
       log.warn(`[loop-guard] تكرر «${where}» في ${gate.unchangedRepeats} محاولات بلا تغيير مرئي`)
     }
 
-    if (!target && ['left_click', 'click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'left_mouse_down', 'left_mouse_up', 'scroll'].includes(kind)) {
+    if (!target && !input.element_ref && input.element_index == null && ['left_click', 'click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'left_mouse_down', 'left_mouse_up', 'scroll'].includes(kind)) {
       try {
         const cur = await win32Worker.call<any>('cursor')
         if (cur && typeof cur.x === 'number' && typeof cur.y === 'number') {
@@ -3269,7 +3295,7 @@ class DesktopController {
         this.setPose(classified, kind, { hasTarget: true })
       }
       glideMs = virtualGlideMs(this.state.hand.x, this.state.hand.y, target.clampedX, target.clampedY)
-      if (kind !== 'left_click_drag' && kind !== 'drag') {
+      if (kind !== 'left_click_drag' && kind !== 'drag' && !input.frame_id) {
         const trackDur = input.fast ? 80 : kind === 'left_mouse_down' || kind === 'left_mouse_up' ? GLIDE_MIN_MS : glideMs
         glideSyncMs = trackDur
         floatingHud.trackToPhysical(target.physX, target.physY, this.state.screenWidth, this.state.screenHeight, trackDur, pendingPose ?? input.pose ?? (ROBOT_ACTION_POSE[kind] === 'keyboard' ? 'pointer' : ''), kind)
@@ -3289,9 +3315,9 @@ class DesktopController {
         if ('error' in resolvedRef) {
           const shot = await this.capturedShot(false, capture)
           recordTrace(resolvedRef.error, null, input.pose ?? 'search', { method: 'none', usesSystemCursor: false })
-          return { summary: resolvedRef.error, shot }
+          return { summary: resolvedRef.error + ' ' + cuaErrorLine('STALE_STATE', false), shot }
         }
-        query = resolvedRef.snap.name
+        query = resolvedRef.snap.name.trim()
         const phys = this.toPhysical(resolvedRef.snap.cx, resolvedRef.snap.cy)
         expectedPhys = { physX: phys.physX, physY: phys.physY }
         handPoint = { x: phys.clampedX, y: phys.clampedY, nx: phys.nx, ny: phys.ny }
@@ -3337,10 +3363,6 @@ class DesktopController {
             workerErr = (e as Error).message
             break
           }
-          if (lastState.status === 'timeout') {
-            workerErr = 'انتهت مهلة عامل UIA أثناء فحص الحالة'
-            break
-          }
           const el = lastState.element
           const stale = lastState.stale === true
           met =
@@ -3352,7 +3374,7 @@ class DesktopController {
           if (met) break
           const remain = timeoutMs - (Date.now() - waitStart)
           if (remain <= 0) break
-          await sleep(Math.min(200, remain), signal)
+          await sleep(Math.min(Date.now() - waitStart < 500 ? 75 : 200, remain), signal)
         }
         findMs = Date.now() - waitStart
         const el = lastState?.element
@@ -3376,7 +3398,7 @@ class DesktopController {
           { method: 'none', usesSystemCursor: false, verified: met, point: handPoint }
         )
         return {
-          summary: `⏳ انتظار «${query}» (شرط: ${cond}): ${met ? 'تحقق الشرط' : 'لم يتحقق الشرط خلال المهلة'} بعد ${findMs}ms. آخر حالة مرصودة: ${lastText}. | يد الروبوت: (${this.state.hand.x}, ${this.state.hand.y}) | مؤشر النظام لم يتحرك بفعل هذا الانتظار.`,
+          summary: `⏳ انتظار «${query}» (شرط: ${cond}): ${met ? 'تحقق الشرط' : 'لم يتحقق الشرط خلال المهلة'} بعد ${findMs}ms. آخر حالة مرصودة: ${lastText}. | يد الروبوت: (${this.state.hand.x}, ${this.state.hand.y}) | مؤشر النظام لم يتحرك بفعل هذا الانتظار.${met ? '' : ' ' + cuaErrorLine(workerErr ? 'UIA_TIMEOUT' : 'VERIFY_MISMATCH', false)}`,
           shot
         }
       }
@@ -3409,16 +3431,13 @@ class DesktopController {
           const winsEv = await this.listWindows().catch(() => [] as Win32WindowInfo[])
           elHwnd = winsEv.find((w) => w.focused)?.hwnd ?? 0
         }
-        if (elHwnd > 0 && elPhysCx >= 0) {
-          try {
-            await uiWorker.call('focusBySignature', { hwnd: elHwnd, role: elRole, name: query, cx: elPhysCx, cy: elPhysCy }, 8000)
-          } catch {}
-        } else {
-          await this.focusUiTarget(query).catch(() => false)
-        }
         const doEventSet = async () => {
+          if (elHwnd > 0 && elPhysCx >= 0) await this.focusSignature(elHwnd, elRole, query, elPhysCx, elPhysCy)
+          else if (!await this.focusUiTarget(query)) throw new Error('Field not focused. ' + cuaErrorLine('ELEMENT_UNAVAILABLE', false))
+          this.assertControl(actionEpoch, signal)
           await win32Worker.call('key', { key: 'ctrl+a', holdMs: 25 })
           await sleep(75, signal)
+          this.assertControl(actionEpoch, signal)
           if (setText.length > 0) {
             await this.workerType(setText, false)
           } else {
@@ -3632,6 +3651,10 @@ class DesktopController {
         }
       }
       if (frame) {
+        if ((precise && (precise.hwnd !== frame.hwnd || precise.pid !== frame.pid)) ||
+            (hasXY && (Number(rawX) < 0 || Number(rawY) < 0 || Number(rawX) >= frame.rasterW || Number(rawY) >= frame.rasterH))) {
+          throw new Error('Window or point does not match frame. ' + cuaErrorLine('STALE_STATE', false))
+        }
         const valid = await this.validateFrame(frame)
         if (!valid.ok) {
           const shot = await this.capturedShot(false, capture)
@@ -3711,7 +3734,7 @@ class DesktopController {
       }
       const hasElementAddress =
         typeof input.element_index === 'number' || !!input.element_ref || (strategy === 'a11y' && !!input.target)
-      if (clickKinds.has(kind) && hasElementAddress && !input.fast) {
+      if (clickKinds.has(kind) && hasElementAddress) {
         const button =
           kind === 'right_click' ? 'right' : kind === 'middle_click' ? 'middle' : 'left'
         const count = kind === 'double_click' ? 2 : kind === 'triple_click' ? 3 : 1
@@ -3721,9 +3744,11 @@ class DesktopController {
           return { summary: resolvedEl.error, shot }
         }
         precise = { hwnd: resolvedEl.hwnd, pid: resolvedEl.pid }
-        floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, 260, input.pose ?? 'pointer', kind)
-        await sleep(virtualGlideMs(this.state.hand.x, this.state.hand.y, resolvedEl.logCx, resolvedEl.logCy), signal)
+        const duration = input.fast ? GLIDE_MIN_MS : virtualGlideMs(this.state.hand.x, this.state.hand.y, resolvedEl.logCx, resolvedEl.logCy)
+        floatingHud.trackToPhysical(resolvedEl.physCx, resolvedEl.physCy, this.state.screenWidth, this.state.screenHeight, duration, input.pose ?? 'pointer', kind)
+        if (!input.fast) await sleep(duration, signal)
         this.assertControl(actionEpoch, signal)
+        const point = { x: resolvedEl.logCx, y: resolvedEl.logCy, nx: resolvedEl.logCx / this.logical.w, ny: resolvedEl.logCy / this.logical.h }
         const modifiersNorm = normalizeModifiers(input.modifiers, kind)
         if (!modifiersNorm.ok) {
           const shot = await this.capturedShot(false, capture)
@@ -3747,7 +3772,6 @@ class DesktopController {
             const probePlacement = async () => {
               try {
                 const st = await this.elementState(resolvedEl.name, { physX: clickPhysX, physY: clickPhysY })
-                if (st.status === 'timeout') return
                 if (!st.found || (st.matches ?? 0) > 1) {
                   probeResult.refused = st.found
                     ? `click: element «${resolvedEl.name}» is ambiguous in its window right now; nothing was clicked. Re-observe with get_app_state or inspect_ui and act on an element index. ${cuaErrorLine('AMBIGUOUS_APP', false)}`
@@ -3766,7 +3790,9 @@ class DesktopController {
                     clickPhysY = refreshed.physY
                   }
                 }
-              } catch {}
+              } catch (error) {
+                probeResult.refused = String(error) + ' ' + cuaErrorLine('ELEMENT_UNAVAILABLE', false)
+              }
             }
             await this.foregroundKeyed(resolvedEl.hwnd, 'click', probePlacement)
             if (probeResult.refused) {
@@ -3781,7 +3807,7 @@ class DesktopController {
             return { summary: `click: could not place the system cursor at element «${resolvedEl.name}» (${resolvedEl.logCx}, ${resolvedEl.logCy}), so nothing was clicked — the user may be moving the mouse right now. delivery=${JSON.stringify(fgClick.delivery)} ${cuaErrorLine('ELEMENT_UNAVAILABLE', false)}`, shot }
           }
           floatingHud.emitTouch(execId)
-          recordTrace(`نقر فيزيائي عند عنصر «${resolvedEl.name}»`, null, input.pose ?? 'pointer')
+          recordTrace(`نقر فيزيائي عند عنصر «${resolvedEl.name}»`, null, input.pose ?? 'pointer', { point })
           const base = `نُقر (${button} ×${count}) عند العنصر «${resolvedEl.name}» [${resolvedEl.role}] عند (${resolvedEl.logCx}, ${resolvedEl.logCy}) عبر foreground SendInput.${fgClick.interfered ? ' ⚠ حرّك المستخدم الماوس أثناء النقر فقد يخطئ الموضع.' : ''} delivery=${JSON.stringify(fgClick.delivery)}`
           return { summary: await this.appendReturnState(base, input), shot }
         }
@@ -3795,7 +3821,7 @@ class DesktopController {
           }
         }
         floatingHud.emitTouch(execId)
-        recordTrace(`تفعيل العنصر «${resolvedEl.name}» عبر UIA دون مؤشر النظام`, null, input.pose ?? 'pointer', { method: 'uia-invoke', usesSystemCursor: false })
+        recordTrace(`تفعيل العنصر «${resolvedEl.name}» عبر UIA دون مؤشر النظام`, null, input.pose ?? 'pointer', { method: 'uia-invoke', usesSystemCursor: false, point })
         const base = `فُعّل العنصر «${resolvedEl.name}» [${resolvedEl.role}] عند (${resolvedEl.logCx}, ${resolvedEl.logCy}) عبر مسار AX دون مؤشر النظام. delivery=${JSON.stringify(pressed.delivery)}`
         return { summary: await this.appendReturnState(base, input), shot }
       }
@@ -4009,7 +4035,7 @@ class DesktopController {
         }
       } else if (kind === 'scroll' && precise && strategy === 'event') {
         const ctx = await this.windowContext(precise.hwnd)
-        if (ctx && !ctx.focused) {
+        if (!ctx?.focused) {
           const shot = await this.capturedShot(false, capture)
           return {
             summary: `scroll: strategy=event requires the target window in the foreground; nothing was sent. ${cuaErrorLine('FOREGROUND_REQUIRED', false)}`,
@@ -4137,17 +4163,21 @@ class DesktopController {
           return { summary: await this.appendReturnState(base, input), shot }
         }
       }
-      if (kind === 'type' && input.text && precise && strategy !== 'event') {
+      if (kind === 'type' && input.text && (hasElementAddress || (precise && input.target))) {
         const txt = String(input.text)
         const textVerdict = validateSyntheticText(txt, 'type')
-        let resolvedEl: ResolvedElement | null = null
-        if (hasElementAddress || input.target) {
-          const r = await this.resolveElementForInput(input)
-          if (!('error' in r)) resolvedEl = r
+        const resolvedEl = await this.resolveElementForInput(input)
+        if ('error' in resolvedEl) throw new Error(resolvedEl.error)
+        if (!resolvedEl.hwnd || (precise && precise.hwnd !== resolvedEl.hwnd)) {
+          throw new Error('Input field is not bound to the requested window. ' + cuaErrorLine('STALE_STATE', false))
+        }
+        precise = { hwnd: resolvedEl.hwnd, pid: resolvedEl.pid }
+        if (strategy === 'event' && !(await this.windowContext(precise.hwnd))?.focused) {
+          throw new Error('Input window is not focused. ' + cuaErrorLine('FOREGROUND_REQUIRED', false))
         }
         const classifiedType = await this.classifyWindow(precise.hwnd, 'text_input')
         const droppedType = classifiedType.delivery === 'dropped' || classifiedType.host === 'winui3_exempt'
-        if (resolvedEl && !droppedType && !input.clear && textVerdict.ok && txt.length <= 1024) {
+        if (strategy !== 'event' && resolvedEl.focused && !droppedType && !input.clear && !input.submit && textVerdict.ok && txt.length <= 1024) {
           let beforeValue: string | null = resolvedEl.value
           if (typeof beforeValue !== 'string') {
             try {
@@ -4167,7 +4197,7 @@ class DesktopController {
             'postChar',
             { hwnd: precise.hwnd, text: txt },
             Math.max(8000, txt.length * 20 + 4000)
-          ).catch(() => null)
+          )
           const parsed = res?.result ? this.parseWorkerResult<{ ok?: boolean; error?: string }>(res.result) : null
           if (parsed?.ok) {
             await sleep(120, signal)
@@ -4195,26 +4225,30 @@ class DesktopController {
               return { summary: await this.appendReturnState(base, input), shot }
             }
           }
+          const shot = await this.shotAfterAction(capture)
+          return {
+            summary: 'Background typing was not confirmed. No duplicate input was sent. ' + cuaErrorLine('INPUT_UNCONFIRMED', 'unknown'),
+            shot
+          }
         }
-        if (resolvedEl && !textVerdict.ok && !textVerdict.error?.includes('exceeds')) {
+        if (!textVerdict.ok && !textVerdict.error?.includes('exceeds')) {
           const shot = await this.shotAfterAction(capture)
           return {
             summary: `type: ${textVerdict.error ?? 'invalid synthetic text'} nothing was typed. ${cuaErrorLine('INVALID_APP', false)}`,
             shot
           }
         }
-        if (resolvedEl) {
+        {
           await this.foregroundKeyed(precise.hwnd, 'type', async () => {
-            try {
-              await uiWorker.call('focusBySignature', { hwnd: resolvedEl.hwnd, role: resolvedEl.role, name: resolvedEl.name, cx: resolvedEl.physCx, cy: resolvedEl.physCy }, 8000)
-            } catch {}
+            await this.focusSignature(resolvedEl.hwnd, resolvedEl.role, resolvedEl.name, resolvedEl.physCx, resolvedEl.physCy)
+            this.assertControl(actionEpoch, signal)
             await this.workerType(txt, !!input.clear)
             if (input.submit) await win32Worker.call('key', { key: 'Return', holdMs: 25 })
           })
           const shot = await this.shotAfterAction(capture)
           floatingHud.emitTouch(execId)
           this.state.stats = { ...this.state.stats, chars: this.state.stats.chars + txt.length }
-          let delivery = appendAttempt(null, { path: 'post_message', dispatch_status: 'not_sent', reason: droppedType ? `droppable_${classifiedType.host}` : 'readback_unchanged' })
+          let delivery = appendAttempt(null, { path: 'post_message', dispatch_status: 'not_sent', reason: droppedType ? `droppable_${classifiedType.host}` : 'requires_focus' })
           delivery = appendAttempt(delivery, { path: 'foreground_send_input', dispatch_status: 'sent' })
           const base = `كُتب «${txt.slice(0, 60)}» في العنصر «${resolvedEl.name}» بعد تفعيل نافذته ثم استُعيد التركيز السابق. delivery=${JSON.stringify(finalizeDelivery(delivery))}`
           return { summary: await this.appendReturnState(base, input), shot }
@@ -4240,6 +4274,7 @@ class DesktopController {
     let summary = ''
     let lastHit: Win32HitResult | null = null
     let reuseLastShot = false
+    let incomplete = false
     let interferedNote = ''
 
     switch (kind) {
@@ -4392,6 +4427,7 @@ class DesktopController {
           })
         }
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + seqClicked }
+        incomplete = seqStopped
         summary = seqStopped
           ? `بدأ النقر الأيسر المتتابع وتوقف بعد ${seqClicked} من ${pts.length} نقاط بفاصل ${gap}ms: ${pts.map((p) => `[${Math.round(Number(p[0]))},${Math.round(Number(p[1]))}]`).join(' ← ')}`
           : `نُقر بالزر الأيسر عند ${pts.length} نقاط متتابعة في طلب واحد بفاصل ${gap}ms: ${pts.map((p) => `[${Math.round(Number(p[0]))},${Math.round(Number(p[1]))}]`).join(' ← ')}`
@@ -4462,7 +4498,7 @@ class DesktopController {
         if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر فقد يخطئ الموضع — افحص اللقطة قبل الكتابة التابعة.'
         floatingHud.emitTouch(execId)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 1 }
-        if (input.text != null && String(input.text).length > 0) {
+        if (!interferedNote && input.text != null && String(input.text).length > 0) {
           const txt = String(input.text)
           await sleep(35, signal)
           this.assertControl(actionEpoch, signal)
@@ -4538,7 +4574,7 @@ class DesktopController {
         floatingHud.emitTouch(execId)
         recordTrace(target ? `نقر ثلاثي عند (${target.clampedX}, ${target.clampedY})` : 'نقر ثلاثي', lastHit)
         this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 3 }
-        if (input.text != null && String(input.text).length > 0) {
+        if (!interferedNote && input.text != null && String(input.text).length > 0) {
           const txt = String(input.text)
           await sleep(25, signal)
           this.assertControl(actionEpoch, signal)
@@ -4828,7 +4864,7 @@ class DesktopController {
         }
         if (cancelled) {
           floatingHud.cancelTracking()
-          recordTrace(`أُلغي السحب قبل اكتماله وحُرّر زر الماوس الأيسر`)
+          recordTrace(`أُلغي السحب قبل اكتماله وحُرّر زر الماوس الأيسر`, null, undefined, { verified: false })
           summary = `توقف السحب قبل اكتماله (استلم المستخدم التحكم أو أُوقف الإجراء) وحُرّر زر الماوس؛ مؤشر نظام المستخدم عند (${this.state.cursor.x}, ${this.state.cursor.y}). افحص اللقطة قبل أي سحب جديد.`
           break
         }
@@ -4867,7 +4903,7 @@ class DesktopController {
             if (res?.placed === false) {
               throw new Error(`تعذّر التركيز بالنقر على الحقل عند (${target.clampedX}, ${target.clampedY}) — لم يُوضَع المؤشر هناك (ربما يحرّك المستخدم الماوس الآن)، لذلك لم يُكتب شيء حتى لا يذهب النص إلى مكان خاطئ.`)
             }
-            if (res?.interfered === true) interferedNote = ' ⚠ حرّك المستخدم الماوس أثناء النقر على الحقل.'
+            if (res?.interfered === true) throw new Error('تحرّك الماوس أثناء تحديد الحقل. لم تُرسل الكتابة.')
             floatingHud.emitTouch(execId)
             this.state.stats = { ...this.state.stats, clicks: this.state.stats.clicks + 1 }
             await sleep(35, signal)
@@ -4965,8 +5001,8 @@ class DesktopController {
     }
 
     execMs = Math.max(0, Date.now() - actionStartMs - findMs)
-    const settleMs = capture && !input.fast ? (kind === 'type' || kind === 'key' ? 75 : 60) : 0
-    await sleep(settleMs, signal)
+    const settleMs = capture && !input.fast && kind !== 'wait' && !(kind === 'mouse_move' && !this.leftButtonDown) ? (kind === 'type' || kind === 'key' ? 75 : 60) : 0
+    if (settleMs) await sleep(settleMs, signal)
     const shotStartMs = Date.now()
     const shot = reuseLastShot && !capture && this.lastShot ? this.lastShot : await this.shotAfterAction(capture)
     const shotMs = Date.now() - shotStartMs
@@ -5017,7 +5053,9 @@ class DesktopController {
       input
     )
     return {
-      summary: finalSummary,
+      summary: incomplete || lastTrace?.verified === false || interferedNote
+        ? finalSummary + ' ' + cuaErrorLine('INPUT_INCOMPLETE', 'unknown')
+        : finalSummary,
       shot
     }
   }
@@ -5027,7 +5065,7 @@ class DesktopController {
     return Array.isArray(res.windows) ? res.windows : []
   }
 
-  async focusWindow(query: string, maximize = false, minimizeStudioFirst = true): Promise<Win32FocusResult> {
+  async focusWindow(query: string, maximize = false, minimizeStudioFirst = true, exactProcess = false): Promise<Win32FocusResult> {
     if (minimizeStudioFirst) this.minimizeStudio()
     const res = await win32Worker.call<{
       ok: boolean
@@ -5035,7 +5073,7 @@ class DesktopController {
       focused: boolean
       activeTitle: string
       activeProc: string
-    }>('focusWindow', { query, maximize })
+    }>('focusWindow', { query, maximize, exactProcess })
     const result: Win32FocusResult = {
       ok: !!res.focused,
       found: !!res.found,
@@ -5045,18 +5083,6 @@ class DesktopController {
     }
     this.state.activeWindowTitle = result.activeTitle
     this.state.activeWindowProcess = result.activeProc
-    if (result.ok) {
-      if (!windowMatchesQuery(this.state.activeWindowTitle, this.state.activeWindowProcess, query)) {
-        this.broadcast()
-        return {
-          ok: false,
-          found: true,
-          focused: false,
-          activeTitle: this.state.activeWindowTitle,
-          activeProc: this.state.activeWindowProcess
-        }
-      }
-    }
     this.broadcast()
     return result
   }
@@ -5071,16 +5097,27 @@ class DesktopController {
     return last
   }
 
-  appQueryHint(appName: string): string {
-    return appQueryHint(appName)
-  }
-
-  async launchApplication(
-    appNameOrPath: string,
-    args: string[] = [],
-    minimizeStudioFirst = true
-  ): Promise<{ ok: boolean; message: string }> {
-    return launchApplication(appNameOrPath, args, minimizeStudioFirst, () => this.minimizeStudio())
+  async openApp(
+    appName: string,
+    args: string[],
+    maximize: boolean,
+    minimizeStudio: boolean
+  ): Promise<{ ok: false; message: string } | { ok: true; message: string; focus: Win32FocusResult }> {
+    const query = appQueryHint(appName)
+    if (minimizeStudio) this.minimizeStudio()
+    if (!args.length && !/^[a-z][a-z0-9+.-]+:/iu.test(query)) {
+      const existing = await this.focusWindow(query, maximize, false, true)
+      if (existing.ok) return { ok: true, message: `تم التركيز على نافذة مفتوحة: «${existing.activeTitle}»`, focus: existing }
+    }
+    const launched = await launchApplication(appName, args)
+    if (!launched.ok) return { ok: false, message: launched.message }
+    const focus = await this.ensureWindowFocus(query, maximize)
+    const detail = focus.ok
+      ? `تم التركيز الموثّق على «${focus.activeTitle}»`
+      : focus.found
+        ? `وُجدت نافذة «${appName}» وتعذّر تأكيد تركيزها. النافذة النشطة: «${focus.activeTitle}».`
+        : `لم تظهر بعد نافذة تطابق «${appName}». النافذة النشطة: «${focus.activeTitle}».`
+    return { ok: true, message: `${launched.message}. ${detail}`, focus }
   }
 
   snapshot(): ComputerState {

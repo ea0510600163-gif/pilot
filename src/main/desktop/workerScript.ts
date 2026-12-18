@@ -810,10 +810,10 @@ public class NtDesktopWin32 {
         return ForceForeground(hWnd);
     }
 
-    public static int FocusWindowByQuery(string query, bool maximize) {
+    public static int FocusWindowByQuery(string query, bool maximize, bool exactProcess) {
         string q = (query ?? "").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(q)) return 0;
-        if (q.EndsWith(".exe")) q = q.Substring(0, q.Length - 4);
+        if (q.EndsWith(".exe")) q = System.IO.Path.GetFileNameWithoutExtension(q);
         IntPtr found = IntPtr.Zero;
         int bestScore = 0;
         EnumWindows((hWnd, lParam) => {
@@ -831,9 +831,23 @@ public class NtDesktopWin32 {
             int score = 0;
             if (p == q) score = 100;
             else if ((q == "mspaint" && p == "paint") || (q == "paint" && p == "mspaint")) score = 100;
-            else if (p.Contains(q)) score = 80;
-            else if (t.StartsWith(q)) score = 70;
-            else if (t.Contains(q)) score = 60;
+            else if (p == "applicationframehost") {
+                EnumChildWindows(hWnd, (child, unused) => {
+                    uint childPid;
+                    GetWindowThreadProcessId(child, out childPid);
+                    try {
+                        using (Process process = Process.GetProcessById((int)childPid)) {
+                            string childName = process.ProcessName.ToLowerInvariant();
+                            if (childName == q || (q == "mspaint" && childName == "paint") || (q == "paint" && childName == "mspaint")) score = 100;
+                        }
+                    } catch (ArgumentException) { }
+                    return score < 100;
+                }, IntPtr.Zero);
+            }
+            if (exactProcess && score == 0) return true;
+            if (score == 0 && p.Contains(q)) score = 80;
+            if (score == 0 && t.StartsWith(q)) score = 70;
+            if (score == 0 && t.Contains(q)) score = 60;
             if (score > bestScore) {
                 bestScore = score;
                 found = hWnd;
@@ -952,7 +966,6 @@ public class NtDesktopWin32 {
         if (nl == q) return 100;
         if (nl.StartsWith(q)) return 85;
         if (nl.Contains(q)) return 70;
-        if (q.Contains(nl) && nl.Length >= 3) return 55;
         return 0;
     }
 
@@ -1065,7 +1078,7 @@ public class NtDesktopWin32 {
             cache.Add(AutomationElement.BoundingRectangleProperty);
             cache.Add(AutomationElement.IsOffscreenProperty);
             cache.Add(AutomationElement.IsEnabledProperty);
-            cache.TreeScope = TreeScope.Element | TreeScope.Descendants;
+            cache.TreeScope = TreeScope.Element;
 
             Condition cond = new OrCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
@@ -1128,106 +1141,13 @@ public class NtDesktopWin32 {
                 }
             }
             return "[" + string.Join(",", items.ToArray()) + "]";
-        } catch {
-            return "[]";
+        } catch (ElementNotAvailableException) {
+            return null;
         }
     }
 
     public static string InspectUiBounded(int maxItems, int timeoutMs, bool useRegion, int r1x, int r1y, int r2x, int r2y) {
-        return Bounded(() => InspectUiJson(maxItems, useRegion, r1x, r1y, r2x, r2y), timeoutMs) ?? "[]";
-    }
-
-    public static string FindTargetJson(string query) {
-        string q = (query ?? "").Trim().ToLowerInvariant();
-        if (string.IsNullOrEmpty(q)) return "null";
-        try {
-            IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero) return "null";
-            AutomationElement win = AutomationElement.FromHandle(fg);
-            if (win == null) return "null";
-
-            CacheRequest cache = new CacheRequest();
-            cache.Add(AutomationElement.NameProperty);
-            cache.Add(AutomationElement.ControlTypeProperty);
-            cache.Add(AutomationElement.BoundingRectangleProperty);
-            cache.Add(AutomationElement.IsOffscreenProperty);
-            cache.Add(AutomationElement.IsEnabledProperty);
-            cache.TreeScope = TreeScope.Element | TreeScope.Descendants;
-
-            Condition cond = new OrCondition(
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)
-            );
-
-            int vx = VirtualScreenX();
-            int vy = VirtualScreenY();
-            int vw = VirtualScreenWidth();
-            int vh = VirtualScreenHeight();
-            int bestScore = 0;
-            string bestJson = "null";
-
-            using (cache.Activate()) {
-                AutomationElementCollection els = win.FindAll(TreeScope.Descendants, cond);
-                if (els == null) return "null";
-                foreach (AutomationElement el in els) {
-                    try {
-                        if (el.Cached.IsOffscreen || !el.Cached.IsEnabled) continue;
-                        string name = (el.Cached.Name ?? "").Trim();
-                        if (string.IsNullOrEmpty(name)) continue;
-                        Rect r = el.Cached.BoundingRectangle;
-                        if (r.IsEmpty || double.IsInfinity(r.Left) || r.Width < 6 || r.Height < 6) continue;
-                        int rx = (int)Math.Round(r.Left);
-                        int ry = (int)Math.Round(r.Top);
-                        int rw = (int)Math.Round(r.Width);
-                        int rh = (int)Math.Round(r.Height);
-                        int cx = rx + rw / 2;
-                        int cy = ry + rh / 2;
-                        if (cx < vx || cy < vy || cx >= vx + vw || cy >= vy + vh) continue;
-
-                        string nl = name.ToLowerInvariant();
-                        int score = 0;
-                        if (nl == q) score = 100;
-                        else if (nl.StartsWith(q)) score = 85;
-                        else if (nl.Contains(q)) score = 70;
-                        else if (q.Contains(nl) && nl.Length >= 3) score = 55;
-                        if (score == 0) continue;
-
-                        string role = CleanRole(el.Cached.ControlType);
-                        if (role != "Text") score += 5;
-
-                        if (score > bestScore) {
-                            bestScore = score;
-                            bestJson = "{"
-                                + "\\"role\\":\\"" + EscJson(role) + "\\","
-                                + "\\"name\\":\\"" + EscJson(name.Length > 80 ? name.Substring(0, 80) : name) + "\\","
-                                + "\\"cx\\":" + cx + ","
-                                + "\\"cy\\":" + cy + ","
-                                + "\\"x\\":" + rx + ","
-                                + "\\"y\\":" + ry + ","
-                                + "\\"width\\":" + rw + ","
-                                + "\\"height\\":" + rh + ","
-                                + PatternsJson(el, el.Cached.IsEnabled)
-                                + "}";
-                        }
-                    } catch { continue; }
-                }
-            }
-            return bestJson;
-        } catch {
-            return "null";
-        }
-    }
-
-    public static string FindTargetBounded(string query, int timeoutMs) {
-        return Bounded(() => FindTargetJson(query), timeoutMs) ?? "null";
+        return Bounded(() => InspectUiJson(maxItems, useRegion, r1x, r1y, r2x, r2y), timeoutMs);
     }
 
     private static volatile bool directBusy = false;
@@ -1241,7 +1161,7 @@ public class NtDesktopWin32 {
             if (CenterMoved(el, expectedX, expectedY)) return "{\\"found\\":true,\\"stale\\":true,\\"matches\\":" + matches + ",\\"element\\":" + elJson + "}";
             return "{\\"found\\":true,\\"matches\\":" + matches + ",\\"element\\":" + elJson + "}";
         } catch {
-            return "{\\"found\\":false,\\"matches\\":0}";
+            return "{\\"status\\":\\"error\\"}";
         }
     }
 
@@ -1288,7 +1208,7 @@ public class NtDesktopWin32 {
                 try { return InvokeTargetJson(query, expectedX, expectedY); }
                 finally { directBusy = false; }
             }, timeoutMs);
-            if (boundedResult == null) { directBusy = false; return "{\\"status\\":\\"timeout\\"}"; }
+            if (boundedResult == null) { return "{\\"status\\":\\"timeout\\"}"; }
             return boundedResult;
         } catch {
             directBusy = false;
@@ -1342,7 +1262,7 @@ public class NtDesktopWin32 {
                 try { return SetValueTargetJson(query, text, expectedX, expectedY); }
                 finally { directBusy = false; }
             }, timeoutMs);
-            if (boundedResult == null) { directBusy = false; return "{\\"status\\":\\"timeout\\"}"; }
+            if (boundedResult == null) { return "{\\"status\\":\\"timeout\\"}"; }
             return boundedResult;
         } catch {
             directBusy = false;
@@ -1352,14 +1272,17 @@ public class NtDesktopWin32 {
 
     public static string FocusTargetJson(string query) {
         try {
-            AutomationElement el = FindBestByName(query);
-            if (el == null) return "null";
+            int matches; bool enabled;
+            AutomationElement el = FindBestByNameEx(query, true, out matches, out enabled);
+            if (el == null || matches != 1 || !enabled) return "null";
             string name = (el.Current.Name ?? "").Trim();
             string role = CleanRole(el.Current.ControlType);
             Rect r = el.Current.BoundingRectangle;
             bool focused = false;
-            try { el.SetFocus(); focused = true; } catch { focused = false; }
-            Thread.Sleep(25);
+            try {
+                if (!el.Current.HasKeyboardFocus) { el.SetFocus(); Thread.Sleep(25); }
+                focused = el.Current.HasKeyboardFocus;
+            } catch { focused = false; }
             int rx = (int)Math.Round(r.Left);
             int ry = (int)Math.Round(r.Top);
             int rw = (int)Math.Round(r.Width);
@@ -1396,70 +1319,6 @@ public class NtDesktopWin32 {
         }
     }
 
-    private static AutomationElement FindBestByName(string query) {
-        string q = (query ?? "").Trim().ToLowerInvariant();
-        if (q.Length == 0) return null;
-        IntPtr fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero) return null;
-        AutomationElement win = AutomationElement.FromHandle(fg);
-        if (win == null) return null;
-
-        CacheRequest cache = new CacheRequest();
-        cache.Add(AutomationElement.NameProperty);
-        cache.Add(AutomationElement.ControlTypeProperty);
-        cache.Add(AutomationElement.BoundingRectangleProperty);
-        cache.Add(AutomationElement.IsOffscreenProperty);
-        cache.Add(AutomationElement.IsEnabledProperty);
-        cache.TreeScope = TreeScope.Element | TreeScope.Descendants;
-
-        Condition cond = new OrCondition(
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)
-        );
-
-        int vx = VirtualScreenX();
-        int vy = VirtualScreenY();
-        int vw = VirtualScreenWidth();
-        int vh = VirtualScreenHeight();
-        AutomationElement best = null;
-        int bestScore = 0;
-
-        using (cache.Activate()) {
-            AutomationElementCollection els = win.FindAll(TreeScope.Descendants, cond);
-            if (els == null) return null;
-            foreach (AutomationElement el in els) {
-                try {
-                    if (el.Cached.IsOffscreen || !el.Cached.IsEnabled) continue;
-                    string name = (el.Cached.Name ?? "").Trim();
-                    if (name.Length == 0) continue;
-                    Rect r = el.Cached.BoundingRectangle;
-                    if (r.IsEmpty || double.IsInfinity(r.Left) || r.Width < 6 || r.Height < 6) continue;
-                    int cx = (int)Math.Round(r.Left) + (int)Math.Round(r.Width) / 2;
-                    int cy = (int)Math.Round(r.Top) + (int)Math.Round(r.Height) / 2;
-                    if (cx < vx || cy < vy || cx >= vx + vw || cy >= vy + vh) continue;
-                    string nl = name.ToLowerInvariant();
-                    int score = 0;
-                    if (nl == q) score = 100;
-                    else if (nl.StartsWith(q)) score = 85;
-                    else if (nl.Contains(q)) score = 70;
-                    else if (q.Contains(nl) && nl.Length >= 3) score = 55;
-                    if (score == 0) continue;
-                    if (CleanRole(el.Cached.ControlType) != "Text") score += 5;
-                    if (score > bestScore) { bestScore = score; best = el; }
-                } catch { continue; }
-            }
-        }
-        return best;
-    }
-
     private static AutomationElement RootFromHwnd(long hwnd) {
         try { return AutomationElement.FromHandle(new IntPtr(hwnd)); } catch { return null; }
     }
@@ -1477,7 +1336,9 @@ public class NtDesktopWin32 {
     }
 
     public static string WindowContextJson(long hwnd) {
-        IntPtr h = new IntPtr(hwnd);
+        IntPtr h = hwnd == 0 ? GetForegroundWindow() : new IntPtr(hwnd);
+        if (h == IntPtr.Zero) return "null";
+        hwnd = h.ToInt64();
         uint pid = 0;
         GetWindowThreadProcessId(h, out pid);
         RECT r;
@@ -1618,18 +1479,22 @@ public class NtDesktopWin32 {
         }
     }
 
-    public static string CaptureTreeJson(long hwnd, int maxItems) {
-        try {
-            AutomationElement root = RootFromHwnd(hwnd);
-            if (root == null) return "[]";
-            List<string> items = new List<string>();
-            WalkTree(root, 0, items, Math.Max(1, Math.Min(6000, maxItems)), VirtualScreenX(), VirtualScreenY(), VirtualScreenWidth(), VirtualScreenHeight());
-            return "[" + string.Join(",", items.ToArray()) + "]";
-        } catch { return "[]"; }
+    private static int treeBusy = 0;
+
+    private static string CaptureTreeJson(long hwnd, int maxItems) {
+        AutomationElement root = RootFromHwnd(hwnd);
+        if (root == null) return "[]";
+        List<string> items = new List<string>();
+        WalkTree(root, 0, items, Math.Max(1, Math.Min(6000, maxItems)), VirtualScreenX(), VirtualScreenY(), VirtualScreenWidth(), VirtualScreenHeight());
+        return "[" + string.Join(",", items.ToArray()) + "]";
     }
 
     public static string CaptureTreeBounded(long hwnd, int maxItems, int timeoutMs) {
-        return Bounded(() => CaptureTreeJson(hwnd, maxItems), timeoutMs) ?? "[]";
+        if (System.Threading.Interlocked.CompareExchange(ref treeBusy, 1, 0) != 0) return null;
+        return Bounded(() => {
+            try { return CaptureTreeJson(hwnd, maxItems); }
+            finally { System.Threading.Interlocked.Exchange(ref treeBusy, 0); }
+        }, timeoutMs);
     }
 
     private static AutomationElement FindBySignature(long hwnd, string role, string name, int cx, int cy, out int matches) {
@@ -1767,7 +1632,7 @@ public class NtDesktopWin32 {
                 try { return PatternCallJson(hwnd, role, name, cx, cy, rung); }
                 finally { directBusy = false; }
             }, timeoutMs);
-            if (boundedResult == null) { directBusy = false; return "{\\"result\\":\\"timeout\\"}"; }
+            if (boundedResult == null) { return "{\\"result\\":\\"timeout\\"}"; }
             return boundedResult;
         } catch {
             directBusy = false;
@@ -1818,8 +1683,10 @@ public class NtDesktopWin32 {
             AutomationElement el = FindBySignature(hwnd, role, name, cx, cy, out matches);
             if (el == null) return "{\\"focused\\":false,\\"status\\":\\"notfound\\"}";
             bool focused = false;
-            try { el.SetFocus(); focused = true; } catch { focused = false; }
-            Thread.Sleep(25);
+            try {
+                if (!el.Current.HasKeyboardFocus) { el.SetFocus(); Thread.Sleep(25); }
+                focused = el.Current.HasKeyboardFocus;
+            } catch { focused = false; }
             return "{\\"focused\\":" + (focused ? "true" : "false") + ",\\"status\\":\\"ok\\"}";
         } catch { return "{\\"focused\\":false,\\"status\\":\\"error\\"}"; }
     }
@@ -2014,7 +1881,7 @@ public class NtDesktopWin32 {
 }
 '@
 
-Add-Type -TypeDefinition $csharp -Language CSharp -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase
+Add-Type -ErrorAction Stop -TypeDefinition $csharp -Language CSharp -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase
 
 function Resolve-VkCode([string]$k) {
     $u = $k.Trim().ToLowerInvariant()
@@ -2353,7 +2220,7 @@ Write-Output '{"ready":true}'
                 Write-Output ("{""id"":$id,""ok"":true,""windows"":$jsonArr}")
             }
             "focusWindow" {
-                $r = [NtDesktopWin32]::FocusWindowByQuery([string]$req.query, [bool]$req.maximize)
+                $r = [NtDesktopWin32]::FocusWindowByQuery([string]$req.query, [bool]$req.maximize, [bool]$req.exactProcess)
                 $at = [NtDesktopWin32]::ActiveWindowTitle()
                 $ap = [NtDesktopWin32]::ActiveWindowProcess()
                 Write-Output (@{ id = $id; ok = $true; found = ($r -ne 0); focused = ($r -eq 1); activeTitle = $at; activeProc = $ap } | ConvertTo-Json -Compress)
@@ -2372,14 +2239,11 @@ Write-Output '{"ready":true}'
                 $r1y = if ($useR) { [int]$req.regionY1 } else { 0 }
                 $r2x = if ($useR) { [int]$req.regionX2 } else { 0 }
                 $r2y = if ($useR) { [int]$req.regionY2 } else { 0 }
-                $arr = [NtDesktopWin32]::InspectUiBounded($max, 6000, $useR, $r1x, $r1y, $r2x, $r2y)
+                $arr = [NtDesktopWin32]::InspectUiBounded($max, 2000, $useR, $r1x, $r1y, $r2x, $r2y)
+                if ($null -eq $arr -or $arr -eq "") { throw "UIA scan timeout or provider unavailable" }
                 $at = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowTitle())
                 $ap = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowProcess())
                 Write-Output ("{""id"":$id,""ok"":true,""activeTitle"":""$at"",""activeProc"":""$ap"",""elements"":$arr}")
-            }
-            "findTarget" {
-                $found = [NtDesktopWin32]::FindTargetBounded([string]$req.query, 3000)
-                Write-Output ("{""id"":$id,""ok"":true,""element"":$found}")
             }
             "focusTarget" {
                 $found = [NtDesktopWin32]::FocusTargetBounded([string]$req.query, 3000)
@@ -2431,7 +2295,9 @@ Write-Output '{"ready":true}'
             }
             "captureTree" {
                 $mx = if ($null -ne $req.maxItems) { [int]$req.maxItems } else { 600 }
-                $arr2 = [NtDesktopWin32]::CaptureTreeBounded([long]$req.hwnd, $mx, 12000)
+                $treeTimeout = if ($null -ne $req.timeoutMs) { [Math]::Max(250, [Math]::Min(12000, [int]$req.timeoutMs)) } else { 12000 }
+                $arr2 = [NtDesktopWin32]::CaptureTreeBounded([long]$req.hwnd, $mx, $treeTimeout)
+                if ($null -eq $arr2 -or $arr2 -eq "") { throw "UIA tree timeout or provider unavailable" }
                 $at2 = [NtDesktopWin32]::EscJson([NtDesktopWin32]::ActiveWindowTitle())
                 Write-Output ("{""id"":$id,""ok"":true,""activeTitle"":""$at2"",""elements"":$arr2}")
             }

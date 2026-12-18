@@ -17,6 +17,8 @@ import { abortError, clip, errMsg, isAbort, uid } from '../util/index'
 import { pickModelRef } from '../agent/modelRef'
 import { LoopGuard } from '../agent/loopGuard'
 import { OPERATOR_PERSONA } from '../agent/persona'
+import { cachedFingerprint, fingerprintText, localDateTime, userContextText } from '../env/fingerprint'
+import { shellFacts } from './psScript'
 import { shrinkOld } from '../agent/context'
 import { executeTool } from '../agent/toolExecutor'
 import { getSession, type Session } from '../agent/session'
@@ -95,7 +97,7 @@ export const EXECUTE_TOOLS = new Set([
   'skill_list'
 ])
 
-const CHILD_DISALLOWED = new Set(['enter_plan_mode', 'exit_plan_mode', 'spawn_agent', 'send_message', 'task_output', 'task_stop', 'create_workflow', 'amend_workflow', 'fill_workflow_hole', 'eval_workflow_snippet', 'get_workflow_run', 'list_workflow_runs', 'resume_workflow_run', 'stop_workflow', 'resolve_workflow_question', 'save_workflow', 'list_saved_workflows', 'send_to_session', 'wait_sessions', 'read_session', 'list_sessions', 'ask_user', 'create_project', 'open_project'])
+const CHILD_DISALLOWED = new Set(['enter_plan_mode', 'exit_plan_mode', 'spawn_agent', 'send_message', 'task_output', 'task_stop', 'create_workflow', 'amend_workflow', 'fill_workflow_hole', 'eval_workflow_snippet', 'get_workflow_run', 'list_workflow_runs', 'resume_workflow_run', 'stop_workflow', 'resolve_workflow_question', 'save_workflow', 'list_saved_workflows', 'send_to_session', 'wait_sessions', 'read_session', 'list_sessions', 'ask_user', 'suggest_next', 'create_project', 'open_project'])
 
 const RESERVED_AGENT_NAMES = new Set(['explore', 'general-purpose', 'execute'])
 
@@ -551,7 +553,7 @@ function buildSystem(def: AgentDef, ctx: ToolContext, extraPersona?: string, sys
   const persona = extraPersona?.trim()
   const parts = [systemOverride?.trim() ? systemOverride : def.systemPrompt || GENERAL_PROMPT, '', OPERATOR_PERSONA]
   if (persona) parts.push('', persona)
-  parts.push('', SUBAGENT_NOTES, '', `# ENVIRONMENT\nWorking directory: ${ctx.cwd()}\nWorkspace root: ${settings.workspaceRoot}`)
+  parts.push('', SUBAGENT_NOTES, '', ['# ENVIRONMENT', `Date: ${localDateTime()}`, `Working directory: ${ctx.cwd()}`, `Workspace root: ${settings.workspaceRoot}`, shellFacts(settings.commandTimeoutSec), userContextText(), `Device: ${fingerprintText(cachedFingerprint())}`].join('\n'))
   return parts.join('\n')
 }
 

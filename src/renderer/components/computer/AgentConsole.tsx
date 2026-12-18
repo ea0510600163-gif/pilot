@@ -23,10 +23,10 @@ export default function AgentConsole() {
   const takeover = computer.status === 'takeover'
   const busy = computer.status === 'thinking' || computer.status === 'acting' || computer.status === 'waiting'
   const active = busy || paused || takeover || (running && computer.status !== 'done' && computer.status !== 'error' && computer.status !== 'idle')
+  const pose = robotPose({ status: computer.status, actionKind: computer.lastAction?.kind, actionPose: computer.lastAction?.pose })
   const hasRun = active || computer.status === 'done' || computer.status === 'error' || computer.plan.length > 0 || computer.lastActions.length > 0
   const tone = (st.tone === 'brass' || st.tone === 'jade' || st.tone === 'coral' || st.tone === 'sky') ? st.tone : 'mute' as Tone
   const dotColor = tone === 'jade' ? 'var(--color-jade)' : tone === 'coral' ? 'var(--color-coral)' : tone === 'brass' ? 'var(--color-brass)' : tone === 'sky' ? 'var(--color-sky)' : 'var(--color-faint)'
-  const pose = robotPose({ status: computer.status, actionKind: computer.lastAction?.kind, actionPose: computer.lastAction?.pose })
   const [pending, setPending] = useState<string | null>(null)
   const finiteOrCenter = (v: number | undefined) => (typeof v === 'number' && Number.isFinite(v) ? v : 0.5)
   const nx = Math.max(0.03, Math.min(0.97, finiteOrCenter(computer.hand?.nx ?? computer.cursor.nx)))

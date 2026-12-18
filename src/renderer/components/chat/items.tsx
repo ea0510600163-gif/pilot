@@ -1,9 +1,9 @@
-import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, RefreshCw, Wallet } from 'lucide-react'
+import { AlertTriangle, Bot, Check, ChevronDown, CircleAlert, Copy, History, Info, RefreshCw, Sparkles, Wallet, X } from 'lucide-react'
 import { confirmAction } from '@/components/ConfirmDialog'
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatItem } from '@shared/types'
 import { Md } from '@/lib/md'
-import { flowOf, formatDuration, type Block } from '@/lib/groups'
+import { flowOf, formatDuration, type Block, type ToolItem } from '@/lib/groups'
 import { useStore } from '@/lib/store'
 import ExecutionFlow from '@/components/ExecutionFlow'
 import { MissionLive, MissionReport } from '@/components/chat/MissionBar'
@@ -12,6 +12,7 @@ import AskForm from '@/components/chat/AskForm'
 import { CATS, toolMeta } from '@/lib/toolMeta'
 import { L, useLang } from '@/lib/i18n'
 import { parseComposerRefs } from '@shared/composerRefs'
+import { nextStepsOf } from '@shared/ask'
 import { MessageRefChips } from '@/components/chat/ComposerKit'
 import { copyText } from '@/lib/clipboard'
 
@@ -224,7 +225,46 @@ export const MessageItem = memo(function MessageItem({ item, streaming, plain, r
   }
 })
 
-export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId }: { block: Extract<Block, { type: 'turn' }>; running: boolean; regenerableId: string | null }) {
+const dismissedNextSteps = new Set<string>()
+
+function NextSteps({ item }: { item: ToolItem }) {
+  const { lang } = useLang()
+  const send = useStore((s) => s.send)
+  const [hidden, setHidden] = useState(() => dismissedNextSteps.has(item.id))
+  const steps = useMemo(() => nextStepsOf(item.input), [item.input])
+  if (hidden || item.status !== 'ok' || !steps.length) return null
+  const close = () => {
+    dismissedNextSteps.add(item.id)
+    setHidden(true)
+  }
+  return (
+    <div className="next-steps rise" role="group" aria-label={L(lang, 'الخطوات التالية المقترحة', 'Suggested next steps')}>
+      <Sparkles size={14} strokeWidth={2} className="next-steps-icon" aria-hidden />
+      <div className="next-steps-list">
+        {steps.map((step, k) => (
+          <button
+            key={step.label}
+            type="button"
+            dir="auto"
+            title={step.prompt}
+            className={`btn next-step${k === 0 ? ' btn-brass' : ''}`}
+            onClick={() => {
+              close()
+              void send(step.prompt)
+            }}
+          >
+            {step.label}
+          </button>
+        ))}
+      </div>
+      <button type="button" className="next-steps-close" aria-label={L(lang, 'إخفاء الاقتراحات', 'Dismiss suggestions')} title={L(lang, 'ليس الآن', 'Not now')} onClick={close}>
+        <X size={14} />
+      </button>
+    </div>
+  )
+}
+
+export const TurnBlock = memo(function TurnBlock({ block, running, latest, regenerableId }: { block: Extract<Block, { type: 'turn' }>; running: boolean; latest: boolean; regenerableId: string | null }) {
   const { lang } = useLang()
   const [open, setOpen] = useState(false)
   const flow = useMemo(() => flowOf(block.work), [block.work])
@@ -240,7 +280,12 @@ export const TurnBlock = memo(function TurnBlock({ block, running, regenerableId
   const itemNode = (item: ChatItem, plain: boolean) => (
     <MessageItem item={item} plain={plain} streaming={running} regenerable={item.kind === 'assistant' && item.id === regenerableId} />
   )
-  const tail = block.tail ? itemNode(block.tail, false) : null
+  const tail = (
+    <>
+      {block.tail ? itemNode(block.tail, false) : null}
+      {latest && !running && block.next ? <NextSteps item={block.next} /> : null}
+    </>
+  )
 
   if (!hasExec) {
     return (

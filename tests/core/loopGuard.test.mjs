@@ -143,16 +143,27 @@ test('النافذة تُصفَّر بعد العقوبة فيلزمها خمس 
   assert.notEqual(g.check([call('scroll', { dy: 1 })]).warning, null)
 })
 
-/** الحدّ 24 للقراءة: grep أداة قراءة (24) — 23 لا تنبّه والـ24 ينبّه */
-test('سقف الأداة الواحدة 18 نداءً: 17 لا تنبّه والـ18 ينبّه', () => {
-  // grep أداة قراءة (READ_TOOL_LIMIT=24) — نحتاج 23+1، لكن الاختبار يثبت سقف الكتابة 18 عبر أداة كتابة
-  const low = new LoopGuard()
-  for (let i = 0; i < 17; i++) assert.equal(low.check([call('write_file', { path: `a${i}.ts` })]).warning, null)
-  const high = new LoopGuard()
-  for (let i = 0; i < 17; i++) assert.equal(high.check([call('write_file', { path: `a${i}.ts` })]).warning, null)
-  const v = high.check([call('write_file', { path: 'a17.ts' })])
+const failed = (c, text) => new Map([[c.id, { isError: true, content: text }]])
+const passed = (c) => new Map([[c.id, { isError: false, content: 'ok' }]])
+
+test('نداءات ناجحة كثيرة لأداة واحدة على ملفات مختلفة لا تنبّه (كتابة مشروع كامل)', () => {
+  const g = new LoopGuard()
+  for (let i = 0; i < 40; i++) {
+    const c = call('write_file', { path: `src/f${i}.ts` })
+    assert.equal(g.check([c], passed(c)).warning, null)
+  }
+})
+
+test('ستة إخفاقات لأداة واحدة بأخطاء مختلفة تنبّه: خمسة لا تنبّه والسادس ينبّه باسم الأداة', () => {
+  const g = new LoopGuard()
+  for (let i = 0; i < 5; i++) {
+    const c = call('run_command', { command: `cmd${i}` })
+    assert.equal(g.check([c], failed(c, `error variant ${i}`)).warning, null)
+  }
+  const c = call('run_command', { command: 'cmd5' })
+  const v = g.check([c], failed(c, 'error variant 5'))
   assert.notEqual(v.warning, null)
-  assert.match(String(v.warning), /write_file/)
+  assert.match(String(v.warning), /run_command/)
 })
 
 test('كل عقوبة تُنتج تنبيهاً مستقلاً', () => {
@@ -170,29 +181,36 @@ test('النداءات المتشابكة المختلفة لا تنبّه أب�
   }
 })
 
-/**
- * النداء الـ61 يُخرج الأقدم من نافذة الستين. لو لم يُنقص العدّ الاسمي عند
- * الإخراج لظهرت الأداة أكثر مما هي عليه داخل النافذة فعلاً.
- */
-test('النداء الـ41 يُخرج الأقدم من نافذة الأربعين بلا إفساد عدّ الأسماء', () => {
+/** الإخفاق الأقدم يخرج من نافذة الستين فلا يُحسب: 5 إخفاقات + 55 نداءً ناجحاً ثم إخفاق ⇒ يبقى العدّ 5 */
+test('الإخفاقات الخارجة من نافذة الستين لا تُحسب', () => {
   const g = new LoopGuard()
-  // النافذة الآن 60 (رُفعت من 40) — نستخدم write_file (سقف 18) لإثبات الإخراج
-  // 17 نداءً مختلفة للأداة T (تحت السقف 18)
-  for (let i = 0; i < 17; i++) assert.equal(g.check([call('write_file', { path: `a${i}.ts` })]).warning, null)
-  // 43 أداة مختلفة نداءً واحداً لكل: النافذة تصير 60 بالضبط
-  for (let i = 0; i < 43; i++) assert.equal(g.check([call(`U${i}`, { q: i })]).warning, null)
-  // نداء write_file إضافي: النافذة تتجاوز 60 فيُخرج أقدم بصمة (وهي لـ write_file) ⇒ عدّ write_file يعود 17
-  assert.equal(g.check([call('write_file', { path: 'a99.ts' })]).warning, null)
+  for (let i = 0; i < 5; i++) {
+    const c = call('run_command', { command: `a${i}` })
+    assert.equal(g.check([c], failed(c, `e${i}`)).warning, null)
+  }
+  for (let i = 0; i < 55; i++) {
+    const c = call(`U${i}`, { q: i })
+    assert.equal(g.check([c], passed(c)).warning, null)
+  }
+  const c = call('run_command', { command: 'a99' })
+  assert.equal(g.check([c], failed(c, 'e99')).warning, null)
 })
 
-/** المرآة: 42 حشوةً فقط (60 بصمة إجمالاً) ⇒ لا إخراج ⇒ عدّ T يبلغ 18 وينبّه */
-test('أربعون بصمة بالضبط تملأ النافذة فتُحسب كلها (الحدّ الأدنى 40)', () => {
+/** المرآة: 5 إخفاقات + 54 نداءً (59 بصمة) ثم إخفاق ⇒ لا إخراج ⇒ العدّ 6 وينبّه */
+test('الإخفاقات داخل النافذة كلها تُحسب حتى حافتها', () => {
   const g = new LoopGuard()
-  for (let i = 0; i < 17; i++) assert.equal(g.check([call('write_file', { path: `a${i}.ts` })]).warning, null)
-  for (let i = 0; i < 42; i++) assert.equal(g.check([call(`U${i}`, { q: i })]).warning, null)
-  const v = g.check([call('write_file', { path: 'a99.ts' })])
+  for (let i = 0; i < 5; i++) {
+    const c = call('run_command', { command: `a${i}` })
+    assert.equal(g.check([c], failed(c, `e${i}`)).warning, null)
+  }
+  for (let i = 0; i < 54; i++) {
+    const c = call(`U${i}`, { q: i })
+    assert.equal(g.check([c], passed(c)).warning, null)
+  }
+  const c = call('run_command', { command: 'a99' })
+  const v = g.check([c], failed(c, 'e99'))
   assert.notEqual(v.warning, null)
-  assert.match(String(v.warning), /write_file/)
+  assert.match(String(v.warning), /run_command/)
 })
 
 /* أهداف المتصفح: تناوب snapshot↔click على العنصر نفسه يُكتشف برسالة متصفح */

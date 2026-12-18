@@ -1,5 +1,5 @@
 import { refreshInstaller } from './config.js?v=109'
-import { siteLanguage } from './site-language.js?v=5'
+import { languageUrl, siteLanguage } from './site-language.js?v=6'
 import { fetchPlans, planDescriptions } from './catalog.js?v=1'
 import './effects.js?v=2'
 
@@ -44,14 +44,15 @@ const copy = {
   demoTask: ['أصلح خطأ البناء، راجع التغييرات، ثم افتح المعاينة.', 'Fix the build error, review the changes, then open the preview.'],
   composer: ['اطلب تعديلاً إضافياً', 'Ask for follow-up changes'],
   plansTitle: ['باقة لكل وتيرة عمل', 'Plans for every pace'],
-  plansBody: ['ادفع شهرياً أو وفّر حتى ٣٠٪ بالدفع السنوي. الرصيد يُخصم بالتكلفة الفعلية.', 'Pay monthly, or save up to 30% with yearly billing. Credits are charged at actual cost.'],
+  plansBody: ['ادفع شهرياً أو وفّر حتى ٣٠٪ بالدفع السنوي. يُضاف رصيدك كل شهر.', 'Pay monthly, or save up to 30% with yearly billing. Credits arrive each month.'],
   viewPlans: ['عرض الباقات ↗', 'View plans ↗'],
   pricesNote: ['الأسعار بالدولار الأمريكي، والضرائب إن وجدت تظهر عند الدفع.', 'Prices in USD. Taxes, if any, are shown at checkout.'],
-  popular: ['الأكثر طلباً', 'Popular'],
+  everyday: ['للعمل اليومي', 'Daily use'],
+  review: ['راجع الباقة', 'Review plan'],
   most: ['أعلى استخدام', 'Max usage'],
   perMonth: ['/ شهرياً', '/ month'],
   creditsMonth: ['كريدت شهرياً', 'credits / month'],
-  perk1: ['Pilot Lite و Pilot و Pilot Pro', 'Pilot Lite, Pilot and Pilot Pro'],
+  perk1: ['نموذج Pilot المدمج', 'Built-in Pilot model'],
   perk2: ['أضف مفاتيح مزوّديك الخاصة', 'Bring your own API keys'],
   perk3: ['ألغِ التجديد متى شئت', 'Cancel renewal anytime'],
   capEyebrow: ['الإمكانات', 'Capabilities'],
@@ -62,7 +63,7 @@ const copy = {
   control: ['معاينة حية وتحكم بالجهاز', 'Live preview & desktop control'],
   controlBody: ['شاهد النتيجة لحظة بلحظة، ودع Pilot يتحكم بالتطبيقات بموافقتك.', 'See results as they happen, and let Pilot drive apps with your approval.'],
   providers: ['Pilot أو نماذجك', 'Pilot or your own models'],
-  providersBody: ['استخدم نماذج Pilot المدمجة أو أضف مفتاحك الخاص.', 'Use the built-in Pilot models, or plug in your own API key.'],
+  providersBody: ['استخدم Pilot بالرصيد، أو أضف مفتاحك الخاص مع أي اشتراك مدفوع نشط.', 'Use Pilot with credits. Any active paid plan also lets you connect your own API key.'],
   downloadsTitle: ['كل التنزيلات', 'All downloads'],
   downloadsBody: ['مثبّتات Pilot على Windows.', 'Pilot installers for Windows.'],
   winRow: ['Windows 10/11 (64-bit)', 'Windows 10/11 (64-bit)'],
@@ -74,7 +75,7 @@ const copy = {
   faq3: ['كيف أبدأ أول مشروع؟', 'How do I start my first project?'],
   faq3Body: ['افتح مجلداً فارغاً واطلب: «ابنِ صفحة مقهى فيها قائمة وزر تواصل، ثم اعرض المعاينة».', 'Open an empty folder and ask: “Build a café page with a menu and a contact button, then show me the preview.”'],
   faq4: ['هل أحتاج مفاتيح نماذج خاصة؟', 'Do I need my own model keys?'],
-  faq4Body: ['لا. سجّل الدخول لتحصل على رصيد تجربة مجاني، أو اختر باقة من $2.99 شهرياً. وتقدر تضيف مفتاحك متى شئت.', 'No. Sign in for free trial credits, or pick a plan from $2.99/month. You can add your own key any time.'],
+  faq4Body: ['لا. للحسابات المؤهلة 28 كريدت للتجربة ضمن الحد اليومي. إضافة مفتاحك الخاص متاحة مع أي اشتراك مدفوع يبدأ من 2.99 دولار شهريًا.', 'No. Eligible accounts can try Pilot with 28 welcome credits, subject to a daily limit. Connecting your own API key requires a paid plan, starting at $2.99 per month.'],
   faq5: ['هل يبني موقعاً أو تطبيقاً كاملاً؟', 'Can it build a complete site or app?'],
   faq5Body: ['نعم. صِف ما تريد، ويكتب Pilot الملفات ويشغّل البناء والاختبارات ثم يعرض معاينة تعدّل عليها.', 'Yes. Describe it, and Pilot writes the files, runs the build and tests, then shows a live preview you can refine.'],
   faq6: ['كيف أتحكم فيما يفعله Pilot؟', 'How do I control what Pilot can do?'],
@@ -105,7 +106,7 @@ function renderTiers() {
     card.dataset.top = String(plan.id === 'pro')
     const kicker = node('p', 'tier-kicker')
     kicker.append(node('span', '', 'Pilot'))
-    if (plan.id === 'plus') kicker.append(node('em', '', text('popular')))
+    if (plan.id === 'plus') kicker.append(node('em', '', text('everyday')))
     if (plan.id === 'pro') kicker.append(node('em', '', text('most')))
     const cost = node('p', 'tier-price')
     const value = node('b', '', price(plan.price_usd_cents))
@@ -115,6 +116,12 @@ function renderTiers() {
     perks.append(node('li', '', number(plan.credits) + ' ' + text('creditsMonth')), ...['perk1', 'perk2', 'perk3'].map((key) => node('li', '', text(key))))
     const description = planDescriptions[plan.id]?.[document.documentElement.lang === 'ar' ? 0 : 1] ?? ''
     card.append(kicker, node('h3', '', plan.name), node('p', 'tier-desc', description), cost, perks)
+    const review = node('a', 'button ' + (plan.id === 'plus' ? 'primary' : 'secondary'), text('review'))
+    const link = languageUrl(new URL('./plans.html', location.href), document.documentElement.lang)
+    link.hash = new URLSearchParams({ plan: plan.id }).toString()
+    review.href = link.href
+    review.setAttribute('aria-label', text('review') + ' ' + plan.name)
+    card.append(review)
     return card
   }))
   tiers.setAttribute('aria-busy', 'false')

@@ -120,3 +120,14 @@ test('أثناء العمل: الدور الأخير حيّ وما قبله سا
   assert.equal(blocks[1].live, true)
   assert.equal(turns(items, false).filter((b) => b.type === 'turn' && b.live).length, 0)
 })
+
+test('اقتراحات suggest_next تخرج من طيّ العمل إلى أسفل الدور ويبقى الجواب النهائي ذيلاً', () => {
+  const next = { kind: 'tool', id: 'n1', name: 'suggest_next', input: { suggestions: [{ label: 'اختبر الأقسام', prompt: 'اختبر كل الأقسام' }] }, status: 'ok', ms: 1, task: 't1', taskText: 'مهمة t1' }
+  const blocks = turns([user('u1'), tool('t1', 't1'), note('a1', 't1'), next])
+  const turn = blocks[1]
+  assert.equal(turn.type, 'turn')
+  assert.equal(turn.next?.id, 'n1')
+  assert.equal(turn.tail?.id, 'a1')
+  const rows = turn.work.flatMap((s) => (s.type === 'group' ? s.rows : []))
+  assert.equal(rows.some((r) => r.type === 'tool' && r.item.name === 'suggest_next'), false)
+})

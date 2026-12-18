@@ -75,6 +75,7 @@ export interface AccountState {
 export interface AccountWallet {
   plan_id: string
   subscription_status: string
+  payment_status?: string
   credits: number
   reserved: number
   available: number
@@ -197,6 +198,7 @@ export interface NtApi {
     state(): Promise<PreviewState>
   }
   computer: {
+    voiceStarted(playbackId: number, playing: boolean): Promise<void>
     state(): Promise<ComputerState>
     control(action: ComputerControlAction, sessionId?: string): Promise<ComputerState>
   }

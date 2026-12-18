@@ -1,4 +1,5 @@
 import type { ChatItem } from '@shared/types'
+import { NEXT_STEPS_TOOL } from '@shared/ask'
 import { isEnglish } from './lang'
 
 export type ToolItem = Extract<ChatItem, { kind: 'tool' }>
@@ -20,7 +21,10 @@ export type Segment =
   | { type: 'item'; item: ChatItem }
   | { type: 'group'; id: string; task: string; rows: Row[]; live: boolean }
 
+const isNextSteps = (i: ChatItem): i is ToolItem => i.kind === 'tool' && i.name === NEXT_STEPS_TOOL
+
 const isBoundary = (i: ChatItem): boolean =>
+  isNextSteps(i) ||
   i.kind === 'user' ||
   i.kind === 'assistant' ||
   i.kind === 'ask' ||
@@ -75,7 +79,7 @@ export function groupTasks(items: readonly ChatItem[], running: boolean): Segmen
 
 export type Block =
   | { type: 'item'; item: ChatItem }
-  | { type: 'turn'; id: string; ms: number; live: boolean; work: Segment[]; tail: ChatItem | null }
+  | { type: 'turn'; id: string; ms: number; live: boolean; work: Segment[]; tail: ChatItem | null; next: ToolItem | null }
 
 const spanMs = (s: Segment): number =>
   s.type === 'group' ? s.rows.reduce((t, r) => (r.type === 'tool' ? t + (r.item.ms ?? 0) : t), 0) : 0
@@ -103,17 +107,23 @@ export function groupTurns(segs: Segment[], running: boolean): Block[] {
 
   const flush = (live = false): void => {
     if (!cur.length) { id = ''; return }
-    const hasGroup = cur.some((s) => s.type === 'group')
+    let next: ToolItem | null = null
+    const kept: Segment[] = []
+    for (const s of cur) {
+      if (s.type === 'item' && isNextSteps(s.item)) next = s.item
+      else kept.push(s)
+    }
+    const hasGroup = kept.some((s) => s.type === 'group')
     let tail: ChatItem | null = null
-    let work = cur
+    let work = kept
     if (hasGroup && !live) {
-      const last = cur[cur.length - 1]
-      if (last.type === 'item' && (last.item.kind === 'assistant' || last.item.kind === 'ask' || last.item.kind === 'notice')) {
+      const last = kept[kept.length - 1]
+      if (last && last.type === 'item' && (last.item.kind === 'assistant' || last.item.kind === 'ask' || last.item.kind === 'notice')) {
         tail = last.item
-        work = cur.slice(0, -1)
+        work = kept.slice(0, -1)
       }
     }
-    blocks.push({ type: 'turn', id, ms: turnMs(cur), live: false, work, tail })
+    blocks.push({ type: 'turn', id, ms: turnMs(kept), live: false, work, tail, next })
     cur = []
     id = ''
   }

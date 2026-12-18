@@ -6,7 +6,7 @@ process.env.NT_DB_TEST_DIR ??= mkdtempSync(join(tmpdir(), 'nt-test-db-'))
 
 const stub = (code) => ({ url: 'data:text/javascript,' + encodeURIComponent(code), format: 'module', shortCircuit: true })
 const ELECTRON_STUB = `
-export const app = { getPath: () => process.env.NT_DB_TEST_DIR, getAppPath: () => process.env.NT_DB_TEST_DIR, isPackaged: false }
+export const app = { getPath: () => process.env.NT_DB_TEST_DIR, getAppPath: () => process.env.NT_DB_TEST_DIR, isPackaged: false, getPreferredSystemLanguages: () => ['en-US'], getLocale: () => 'en-US' }
 export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(String(s), 'utf8'), decryptString: (b) => Buffer.from(b).toString('utf8') }
 export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) }
 export const shell = { openExternal: async () => {}, openPath: async () => '' }

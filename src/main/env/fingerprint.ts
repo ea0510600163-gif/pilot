@@ -1,3 +1,4 @@
+import { app } from 'electron'
 import { arch, cpus, release, totalmem } from 'os'
 import { db } from '../store/db'
 import { exec } from '../util/index'
@@ -102,10 +103,29 @@ export async function ensureFingerprint(maxAgeMs = 12 * 3600_000): Promise<Finge
 }
 
 export function fingerprintText(fp?: Fingerprint): string {
-  if (!fp || !isRecord(fp.tools)) return '(لم تُفحص البيئة بعد)'
+  if (!fp || !isRecord(fp.tools)) return '(the device has not been probed yet)'
   const entries = Object.entries(fp.tools)
   const have = entries.filter(([, v]) => typeof v === 'string').map(([k, v]) => `${k} ${versionToken(String(v))}`.trim())
   const miss = entries.filter(([, v]) => typeof v !== 'string').map(([k]) => k)
-  const pwsh = typeof fp.tools.pwsh === 'string' ? versionToken(fp.tools.pwsh) : ''
-  return `${String(fp.os ?? '')} ${String(fp.arch ?? '')} | ${String(fp.cpu ?? '')} | ${Number(fp.ramGB) || 0}GB RAM\nمثبّت: ${have.join(', ') || 'لا شيء'}\nغير مثبّت: ${miss.join(', ') || 'لا شيء'}\nShell الافتراضي لأوامر PowerShell: Windows PowerShell 5.1${pwsh ? ' + PowerShell ' + pwsh : ''}`
+  return `${String(fp.os ?? '')} ${String(fp.arch ?? '')} | ${String(fp.cpu ?? '')} | ${Number(fp.ramGB) || 0}GB RAM\nOn PATH: ${have.join(', ') || 'none'}\nNot found on PATH: ${miss.join(', ') || 'none'}`
+}
+
+export function localDateTime(): string {
+  const now = new Date()
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local'
+  return `${now.toLocaleDateString('en-CA')} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })} (${tz})`
+}
+
+const USER_FOLDERS = ['home', 'desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'] as const
+
+export function userContextText(): string {
+  const folders = USER_FOLDERS.map((k) => {
+    try {
+      return `${k}: ${app.getPath(k)}`
+    } catch (e) {
+      return `${k}: unavailable (${(e as Error).message})`
+    }
+  })
+  const languages = app.getPreferredSystemLanguages().join(', ')
+  return `User folders (resolved by Windows for this account, including OneDrive or relocated folders): ${folders.join(' | ')}\nWindows display languages, first is the UI language of Start-menu app names, menus and window titles: ${languages || app.getLocale()}`
 }

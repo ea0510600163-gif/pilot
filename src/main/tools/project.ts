@@ -1,7 +1,7 @@
 import { writeFileSync, readFileSync, existsSync, mkdirSync, lstatSync, statSync, openSync, readSync, closeSync, renameSync, unlinkSync } from 'fs'
 import { join } from 'path'
 import type { AskOption, AskQuestion, TodoItem } from '@shared/types'
-import { askAnswerSummary, parseAskAnswers } from '@shared/ask'
+import { NEXT_STEPS_TOOL, askAnswerSummary, nextStepsOf, parseAskAnswers } from '@shared/ask'
 import { readGlobalMemory, writeGlobalPreference } from '../store/globalMemory'
 import { checkpoint, createProject, detectStackText, findBySlug, gitPromptSnapshot, listProjects, readAgentFile, writeTodoFile, type GitOutcome } from '../workspace/projects'
 import { clip, errMsg, exec, resolvePath } from '../util/index'
@@ -422,6 +422,36 @@ Do not ask what a file, a search or a sensible default already answers. Wait for
       if (!answers) return ok(`إجابة المستخدم: ${reply || '(لا إجابة — أُلغي انتظار الرد)'}`)
       const label = questions.length > 1 ? `إجابات المستخدم على ${questions.length} أسئلة:` : 'إجابة المستخدم:'
       return ok(`${label}\n${askAnswerSummary(answers, questions)}`)
+    }
+  },
+  {
+    name: NEXT_STEPS_TOOL,
+    parallel: true,
+    description: 'Close the task with up to three follow-up actions shown to the user as buttons under your final reply — for example testing every screen in the preview, adding a feature, or publishing. A click sends that action\'s prompt as the user\'s next message; the user can also dismiss them. Sent in the same response as the final report, it ends the run once delivered, so the deliverable reaches the user without waiting on optional work. Returns how many buttons are shown.',
+    schema: schema(
+      {
+        suggestions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 3,
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string', description: 'Button text in the user\'s language, two to five words, e.g. "اختبر كل الأقسام"' },
+              prompt: { type: 'string', description: 'The complete instruction sent as the user\'s message when the button is clicked' }
+            },
+            required: ['label', 'prompt'],
+            additionalProperties: false
+          },
+          description: 'Next actions, most useful first'
+        }
+      },
+      ['suggestions']
+    ),
+    async run(i) {
+      const steps = nextStepsOf(i)
+      if (!steps.length) return fail('suggestions يحتاج عنصراً واحداً على الأقل فيه label وprompt غير فارغين.')
+      return ok(`Shown under the final reply as ${steps.length} button${steps.length > 1 ? 's' : ''}: ${steps.map((s) => s.label).join(' | ')}. The run ends after this response.`)
     }
   },
   {

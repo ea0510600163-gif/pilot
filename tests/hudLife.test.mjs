@@ -1,18 +1,25 @@
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ROBOT_POSES } from '../src/shared/types.ts'
 import { HudConversation } from '../src/main/desktop/hudConversation.ts'
-import { entryPoint, hudLayout, hudTipOffset, hudTrackingPose, actionUsesSystemCursor, virtualGlideMs, resolveContact, PET_HEIGHT } from '../src/main/desktop/hudRules.ts'
+import { flightPoint, entryPoint, hudLayout, hudTipOffset, hudTrackingPose, actionUsesSystemCursor, virtualGlideMs, resolveContact, PET_HEIGHT } from '../src/main/desktop/hudRules.ts'
 
 test('كل وضعية يختارها النموذج لها صورة PNG شفافة', () => {
+  const css = readFileSync(new URL('../src/renderer/styles.css', import.meta.url), 'utf8')
+  const images = new Set()
   for (const name of ROBOT_POSES) {
     const data = readFileSync(new URL('../src/renderer/assets/robot/' + name + '.png', import.meta.url))
     assert.equal(data.toString('ascii', 1, 4), 'PNG')
     assert.equal(data[25], 6)
-    assert.equal(data.readUInt32BE(16), 320)
-    assert.equal(data.readUInt32BE(20), 320)
+    assert.ok(data.readUInt32BE(16) >= 1024, name)
+    assert.equal(data.readUInt32BE(20), data.readUInt32BE(16), name)
+    images.add(createHash('sha256').update(data).digest('hex'))
+    assert.ok(css.includes(`[data-pose='${name}'] .pet-sprite { animation: pet-${name} `), name)
+    assert.ok(css.includes(`@keyframes pet-${name} {`), name)
   }
+  assert.equal(images.size, ROBOT_POSES.length)
 })
 
 test('فتح الترس أو تمديد الرد يحفظ مكان الجسم عبر حواف الشاشة', () => {
@@ -32,10 +39,10 @@ test('فتح الترس أو تمديد الرد يحفظ مكان الجسم ع
 })
 
 test('رأس القلم واليد عند نقطة النقر مع انعكاس الاتجاه اليساري', () => {
-  assert.deepEqual(hudTipOffset('pen', false), { x: -13, y: 7 })
-  assert.deepEqual(hudTipOffset('pen', true), { x: 13, y: 7 })
-  assert.deepEqual(hudTipOffset('pointer', false), { x: -42, y: -29 })
-  assert.deepEqual(hudTipOffset('pointer', true), { x: 42, y: -29 })
+  assert.deepEqual(hudTipOffset('pen', false), { x: -52, y: 54 })
+  assert.deepEqual(hudTipOffset('pen', true), { x: 52, y: 54 })
+  assert.deepEqual(hudTipOffset('pointer', false), { x: -53, y: -36 })
+  assert.deepEqual(hudTipOffset('pointer', true), { x: 53, y: -36 })
   assert.deepEqual(hudTipOffset('hero', false), { x: 24, y: 22 })
   assert.equal(hudTrackingPose('left_click_drag', ''), 'pen')
   assert.equal(hudTrackingPose('left_click', 'pen'), 'pen')
@@ -66,22 +73,32 @@ test('جهة التلامس تُحفظ للمقطع وتتجه للداخل عن
   const work = { x: 0, y: 0, width: 1366, height: 738 }
   const rightward = resolveContact({ x: 900, y: 300 }, { x: 400, y: 300 }, 'pointer', work)
   assert.equal(rightward.flipped, true)
-  assert.deepEqual(rightward.center, { x: 858, y: 329 })
+  assert.deepEqual(rightward.center, { x: 847, y: 336 })
   const leftward = resolveContact({ x: 500, y: 300 }, { x: 900, y: 300 }, 'pointer', work)
   assert.equal(leftward.flipped, false)
-  assert.deepEqual(leftward.center, { x: 542, y: 329 })
+  assert.deepEqual(leftward.center, { x: 553, y: 336 })
   const nearLeft = resolveContact({ x: 20, y: 300 }, { x: 10, y: 320 }, 'pointer', work)
   assert.equal(nearLeft.flipped, false)
-  assert.equal(nearLeft.center.x, 62)
+  assert.equal(nearLeft.center.x, 73)
   const nearRight = resolveContact({ x: 1346, y: 300 }, { x: 1360, y: 320 }, 'pointer', work)
   assert.equal(nearRight.flipped, true)
-  assert.equal(nearRight.center.x, 1304)
+  assert.equal(nearRight.center.x, 1293)
   for (const pose of ['pointer', 'pen']) {
     const tip = { x: 640, y: 360 }
     for (const from of [{ x: 100, y: 360 }, { x: 1200, y: 360 }, { x: 640, y: 100 }]) {
       const r = resolveContact(tip, from, pose, work)
       assert.deepEqual({ x: r.center.x + r.offset.x, y: r.center.y + r.offset.y }, tip)
     }
+  }
+})
+
+test('مسارات بايلوت تنتهي عند الهدف نفسه من الجهتين دون تجاوز', () => {
+  const start = { x: 20, y: 50 }
+  const end = { x: 320, y: 50 }
+  for (const arc of [-1, 0, 1]) {
+    assert.deepEqual(flightPoint(start, end, 0, arc), start)
+    assert.deepEqual(flightPoint(start, end, 1.2, arc), end)
+    assert.equal(Math.sign(flightPoint(start, end, .5, arc).y - 50), arc)
   }
 })
 
@@ -196,22 +213,26 @@ test('لا تبقى رسالة جلسة منتهية عالقة إذا ضاع ح
   assert.equal(chat.message, 'أفتح Excel')
 })
 
-test('نافذة الروبوت لا تعيد توجيه الماوس إلا والمؤشر فوقها ولا أثناء التنفيذ', () => {
+test('نافذة الروبوت لا تعيد توجيه الماوس إلا والمؤشر فوقها ويتيح سحبه في الاستوديو أثناء العمل', () => {
   const hud = readFileSync(new URL('../src/main/desktop/floatingHud.ts', import.meta.url), 'utf8')
   assert.equal((hud.match(/forward: true/g) || []).length, 1)
-  assert.match(hud, /const forward = ignore && this\.cursorNear && this\.animKind !== 'track' && this\.chat\.status !== 'acting'/)
+  assert.match(hud, /const forward = ignore && this\.cursorNear && this\.animKind !== 'track' && \(this\.docked \|\| this\.chat\.status !== 'acting'\)/)
   assert.match(hud, /getCursorScreenPoint/)
 })
 
 test('صوت الروبوت يُعلن من العملية الرئيسية لا من نافذة الروبوت المخفية', () => {
   const controller = readFileSync(new URL('../src/main/desktop/controller.ts', import.meta.url), 'utf8')
   for (const event of ['start', 'paused', 'takeover']) assert.match(controller, new RegExp(`floatingHud\\.announce\\('${event}'\\)`))
-  assert.match(controller, /this\.engaged = true\r?\n    this\.armKillSwitch\(true\)\r?\n    this\.broadcast\(\)\r?\n    floatingHud\.announce\('start'\)/)
+  assert.match(controller, /await floatingHud\.announce\('start'\)/)
   assert.match(controller, /if \(wasEngaged && \(reason === 'done' \|\| reason === 'error'\)\) floatingHud\.announce\(reason\)/)
   const hud = readFileSync(new URL('../src/main/desktop/floatingHud.ts', import.meta.url), 'utf8')
-  assert.match(hud, /if \(this\.voice\) send\('computer:voice'/)
+  assert.match(hud, /if \(!this\.voice\) return/)
+  assert.match(hud, /send\('computer:voice', \{ event, lang: this\.lang, playbackId \}\)/)
   const app = readFileSync(new URL('../src/renderer/App.tsx', import.meta.url), 'utf8')
-  assert.match(app, /'computer:voice', \(cue\) => speak\(cue\.event, cue\.lang\)/)
+  assert.match(app, /await speak\(cue\.event, cue\.lang\)/)
+  assert.match(app, /voiceStarted\(cue\.playbackId, playing\)/)
+  const main = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+  assert.match(main, /autoplayPolicy: 'no-user-gesture-required'/)
   const ipc = readFileSync(new URL('../src/shared/ipc.ts', import.meta.url), 'utf8')
   assert.match(ipc, /'computer:voice'/)
 })
@@ -224,4 +245,42 @@ test('لا تُقلَّص مخرجات الأدوات القديمة إلا تح
   const proxy = readFileSync(new URL('../supabase/functions/nt-chat/index.ts', import.meta.url), 'utf8')
   assert.match(proxy, /const CONTEXT_WINDOW_TOKENS = 1_000_000/)
   assert.doesNotMatch(proxy, /512_000/)
+})
+
+test('صوت التحكم يُشغّل فوراً في كل تفعيل ويبلّغ رفض المتصفح', async t => {
+  const { stripTypeScriptTypes } = await import('node:module')
+  const voice = readFileSync(new URL('../src/renderer/lib/robotVoice.ts', import.meta.url), 'utf8')
+    .replace(/const FILES = .*\n/, "const FILES = { '../assets/voice/ar/start-1.mp3': 'start-1.mp3' }\n")
+  const { speak } = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(voice)))
+  let rejectPlayback = false
+  const events = []
+  t.mock.method(console, 'warn', (_, error) => events.push(error.message))
+  const audio = {
+    pause() {},
+    play() {
+      events.push(this.src)
+      return rejectPlayback ? Promise.reject(new Error('autoplay denied')) : Promise.resolve()
+    }
+  }
+  const prevAudio = globalThis.Audio
+  const prevWindow = globalThis.window
+  globalThis.Audio = function () { return audio }
+  globalThis.window = {
+    clearTimeout() {},
+    setTimeout() { assert.fail('start must play without a cue delay') }
+  }
+  try {
+    const first = speak('start', 'ar')
+    assert.deepEqual(events, ['start-1.mp3'])
+    assert.equal(await first, true)
+    assert.equal(await speak('start', 'ar'), true)
+    rejectPlayback = true
+    assert.equal(await speak('start', 'ar'), false)
+    rejectPlayback = false
+    assert.equal(await speak('start', 'ar'), true)
+    assert.deepEqual(events, ['start-1.mp3', 'start-1.mp3', 'start-1.mp3', 'autoplay denied', 'start-1.mp3'])
+  } finally {
+    globalThis.Audio = prevAudio
+    globalThis.window = prevWindow
+  }
 })

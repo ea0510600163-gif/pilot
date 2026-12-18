@@ -2,7 +2,9 @@ import { shell } from 'electron'
 import { ROBOT_POSES, type RobotPoseName } from '@shared/types'
 import { ROBOT_ACTION_POSE } from '@shared/robotPoseMap'
 import { externalUrlVerdict } from '../util/externalUrl'
-import { desktopController, type ComputerStepInput } from '../desktop/controller'
+import { validateVerifyPredicates } from '../desktop/verifyState'
+import { normalizeKeyChord, validateKeyChord, validateScrollAmount } from '../desktop/cuaKeys'
+import { desktopController, desktopFailure, type ComputerStepInput } from '../desktop/controller'
 import { writeTodoFile } from '../workspace/projects'
 import { sleep } from '../util/index'
 import { Tool, fail, ok, schema, type ToolContext } from './types'
@@ -13,6 +15,100 @@ const poseProperty = {
   description: 'Robot pose displayed during this action. Leave unset to auto-select the pose for this action.'
 }
 
+const ACTIONS = [
+  'screenshot',
+  'inspect_ui',
+  'ui_map',
+  'invoke_element',
+  'set_value',
+  'wait_for',
+  'left_click',
+  'click',
+  'double_click',
+  'triple_click',
+  'right_click',
+  'middle_click',
+  'repeat_click',
+  'move_sequence',
+  'click_sequence',
+  'mouse_move',
+  'left_click_drag',
+  'drag',
+  'left_mouse_down',
+  'left_mouse_up',
+  'type',
+  'key',
+  'hold_key',
+  'scroll',
+  'wait',
+  'cursor_position',
+  'zoom',
+  'batch',
+  'clipboard_read',
+  'clipboard_write',
+  'open_app',
+  'open_url',
+  'focus_window',
+  'list_windows',
+  'minimize_studio',
+  'restore_studio',
+  'list_apps',
+  'get_app_state',
+  'perform_action',
+  'select_text',
+  'paste',
+  'request_access',
+  'stop_control',
+  'find_text',
+  'verify_state',
+  'set_window_frame'
+]
+const SINGLE_ONLY = new Set(['batch', 'focus_window', 'list_windows', 'minimize_studio', 'restore_studio', 'find_text', 'stop_control'])
+const STEP_ACTIONS = ACTIONS.filter(action => !SINGLE_ONLY.has(action))
+
+function inputProblem(step: ComputerStepInput, nested = false): string | undefined {
+  if (!step || !(nested ? STEP_ACTIONS : ACTIONS).includes(step.action)) return 'Unsupported action: ' + step?.action
+  if (step.action === 'batch') {
+    if (!step.steps?.length || step.steps.length > 25) return 'batch requires 1–25 steps'
+    for (const [index, sub] of step.steps.entries()) {
+      const issue = inputProblem(sub, true)
+      if (issue) return 'steps[' + index + '] ' + issue
+    }
+    return
+  }
+  if (step.steps != null) return 'steps requires action=batch'
+  const pair = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)
+  if ((step.coordinate && !pair(step.coordinate)) || (step.start_coordinate && !pair(step.start_coordinate)) ||
+      (step.x == null) !== (step.y == null) || (step.start_x == null) !== (step.start_y == null)) return 'Expected a complete [x, y] pair'
+  if (step.text_range && (!pair(step.text_range) || step.text_range.some(n => !Number.isInteger(n) || n < 0))) return 'Invalid text_range'
+  if (step.element_index != null && (!Number.isInteger(step.element_index) || step.element_index < 0)) return 'Invalid element_index'
+  const element = !!step.element_ref || step.element_index != null
+  if (element && (step.coordinate || step.x != null || (step.element_ref && step.element_index != null))) return 'Mixed selectors'
+  if (step.path && (!step.path.every(pair) || step.path.length > (step.action.includes('drag') ? 12 : 24))) return 'Invalid path'
+  if (['move_sequence', 'click_sequence'].includes(step.action) && !step.path?.length) return 'Missing path'
+  if (step.action.includes('drag') && (step.path ? step.path.length < 2 : !step.coordinate && step.x == null && !step.target)) return 'Missing drag destination'
+  if (['wait_for', 'invoke_element', 'set_value', 'perform_action'].includes(step.action) && !element && !step.target?.trim()) return 'Missing element selector'
+  if (step.action === 'set_value' && step.value == null && step.text == null) return 'Missing value'
+  if (step.action === 'type' && !step.text) return 'Missing text'
+  if (step.action === 'open_app' && !step.app?.trim()) return 'Missing app'
+  if (step.action === 'open_url') {
+    const verdict = externalUrlVerdict(step.url?.trim() ?? '')
+    if (!verdict.ok) return verdict.reason
+  }
+  if (step.action === 'key' || step.action === 'hold_key') {
+    const key = validateKeyChord(normalizeKeyChord(step.key ?? step.text ?? '', 'win32'), step.action)
+    if (!key.ok) return key.error || 'Invalid key'
+  }
+  if (step.action === 'scroll') {
+    const scroll = validateScrollAmount(step.amount)
+    if (!scroll.ok) return scroll.error
+  }
+  if (step.action === 'verify_state') {
+    const verdict = validateVerifyPredicates(step.expect)
+    if (!verdict.ok) return verdict.error
+  }
+}
+
 const OBSERVE_ACTIONS: ReadonlySet<string> = new Set(['zoom', 'inspect_ui', 'screenshot', 'list_windows', 'cursor_position', 'get_app_state'])
 let observeStreak = 0
 
@@ -21,62 +117,15 @@ export const computerTools: Tool[] = [
     name: 'computer',
     phase: 'acting',
     description:
-      'Operate the real Windows desktop. Results include a fresh screenshot (physical screen scaled to the ENVIRONMENT image size; red/cyan crosshair = the user physical system cursor, pink corner brackets = the robot hand tip, plus 100px rulers). The robot itself is the agent pointer: its tip glides to every target without moving the user system cursor; mouse_move moves only the robot; element actions (invoke_element, set_value, target/element_index clicks), background PostMessage delivery and find_text never touch the system cursor; when a physical click/scroll is the only route, the system cursor is borrowed only once the user hand has been still for a moment, the user own mouse motion during the few-millisecond borrow is absorbed and re-applied, and the cursor returns to wherever the user hand moved it; drags borrow it only for the drag itself; if the user keeps moving the mouse, the physical action is not sent and the result says so; results say which cursor was used and also report when the target could not be reached or the user moved the mouse during the action — such results state that the action did not complete or may have missed and leave the user cursor where the user put it. ' +
-      'Actions: screenshot, inspect_ui (list interactive UI Automation elements of the active window with role, bounds, enabled state, supported patterns invoke/setValue, current value, and a short-lived element_ref), invoke_element (activate via InvokePattern when supported, without moving the system cursor), set_value (assign a field value via ValuePattern when writable, without typing or Enter; a changed value does not prove app handlers ran — verify the dependent UI before continuing, and re-observe before retrying input so text is never inserted twice), wait_for (wait until an element exists/is enabled/disappears within timeout_ms), verify_state (wait until ALL expect predicates hold together — each item exactly one of {window:{title_contains|title_equals}} or {element:{name, exists, enabled, offscreen, value_contains, value_equals}} — for stable_samples consecutive polls within timeout_ms; sends nothing), set_window_frame (move/resize one window by app_ref/window_id/window title: x/y/width/height in physical pixels, omitted width/height preserve the live size, result is read back from the OS), left/double/triple/right/middle click, repeat_click (same left click repeated N times with repeat_gap_ms), move_sequence/click_sequence (visit or click up to 24 path points sequentially in ONE call with a small gap between points), mouse_move, left_click_drag (straight or polyline via path:[[x,y],...] up to 12 points), left_mouse_down/up, type (Unicode text with optional clear and submit), key/hold_key, scroll, wait, cursor_position (system cursor position; does not move the hand), zoom (enlarged region crop plus a quantized color grid with a legend mapping each color code to its exact full-screen center coordinate — use it to click canvas swatches/palette colors precisely instead of re-zooming to estimate percentages), batch (up to 25 sequential steps in ONE call with a single final screenshot — strongly preferred for any predictable multi-step sequence such as open app, wait_for, click, type, key, instead of one tool call per step; per-step delay_ms waits before that step, repeat+repeat_gap_ms repeats a step, fast:true skips robot glide/settle waits between steps for macro speed; failures report the step index, repeat index, and how many steps completed), find_text (Windows OCR over the screen or region:[x1,y1,x2,y2]; with text:"label" it returns every on-screen occurrence with its center in screenshot pixels and a bounding box, without it returns all visible text lines with centers — it reads canvas, images, games, web content and custom-drawn UIs that UI Automation cannot see, and never moves anything), clipboard_read, clipboard_write, open_app (launch any Windows application by name/alias/path, e.g. Paint), open_url, focus_window, list_windows, minimize_studio, restore_studio. ' +
+      'Operate the real Windows desktop. Screen actions return a screenshot (physical screen scaled to the ENVIRONMENT image size; red/cyan crosshair = the user physical system cursor, pink corner brackets = the robot hand tip, plus 100px rulers). The robot itself is the agent pointer: its tip glides to every target without moving the user system cursor; mouse_move moves only the robot; accessibility patterns, background PostMessage delivery and find_text never touch the system cursor; when a physical click/scroll is the only route, the system cursor is borrowed only once the user hand has been still for a moment, the user own mouse motion during the few-millisecond borrow is absorbed and re-applied, and the cursor returns to wherever the user hand moved it; drags borrow it only for the drag itself; if the user keeps moving the mouse, the physical action is not sent and the result says so; results say which cursor was used and also report when the target could not be reached or the user moved the mouse during the action — such results state that the action did not complete or may have missed and leave the user cursor where the user put it. ' +
+      'Actions: screenshot, inspect_ui (list interactive UI Automation elements of the active window with role, bounds, enabled state, supported patterns invoke/setValue, current value, and a short-lived element_ref), invoke_element (activate via InvokePattern when supported, without moving the system cursor), set_value (assign a field value via ValuePattern when writable, without typing or Enter; a changed value does not prove app handlers ran — verify the dependent UI before continuing, and re-observe before retrying input so text is never inserted twice), wait_for (wait until an element exists/is enabled/disappears within timeout_ms), verify_state (wait until ALL expect predicates hold together — each item exactly one of {window:{title_contains|title_equals}} or {element:{name, exists, enabled, offscreen, value_contains, value_equals}} — for stable_samples consecutive polls within timeout_ms; sends nothing), set_window_frame (move/resize one window by app_ref/window_id/window title: x/y/width/height in physical pixels, omitted width/height preserve the live size, result is read back from the OS), left/double/triple/right/middle click, repeat_click (same left click repeated N times with repeat_gap_ms), move_sequence/click_sequence (visit or click up to 24 path points sequentially in ONE call with a small gap between points), mouse_move, left_click_drag (straight or polyline via path:[[x,y],...] up to 12 points), left_mouse_down/up, type (Unicode text with optional clear and submit), key/hold_key, scroll, wait, cursor_position (system cursor position; does not move the hand), zoom (enlarged region crop plus a quantized color grid with a legend mapping each color code to its exact full-screen center coordinate — use it to click canvas swatches/palette colors precisely instead of re-zooming to estimate percentages), batch (up to 25 sequential steps in ONE call with a single final screenshot — e.g. open_app, wait_for, click, type, key. Malformed steps are checked before execution. Unmet waits and failed deliveries end the sequence; per-step delay_ms waits before that step, repeat+repeat_gap_ms repeats a step, fast:true skips robot glide/settle waits between steps for macro speed; failures report the step index, repeat index, and how many steps completed), find_text (Windows OCR over the screen or region:[x1,y1,x2,y2]; with text:"label" it returns every on-screen occurrence with its center in screenshot pixels and a bounding box, without it returns all visible text lines with centers — it reads canvas, images, games, web content and custom-drawn UIs that UI Automation cannot see, and never moves anything), clipboard_read, clipboard_write, open_app (launch any Windows application by name/alias/path, e.g. Paint), open_url, focus_window, list_windows, minimize_studio, restore_studio. ' +
       'target:"visible element label" resolves the element through Windows UI Automation; element_ref comes from the latest inspect_ui and is valid only for that scan and window; coordinate:[x,y] refers to the screenshot pixel space. Results report the execution method, whether the system cursor was used, what could be verified, and timing (find/exec/screenshot/total). ' +
       'App-scoped (ZCode Computer Use semantics): get_app_state binds one app/window via app_ref {name|bundle_id|pid|window_id} (a bare name is the Start-menu display name, never a window title), transparently launches an exactly-matched installed app when it is not running, and returns a state_id observation (full tree, delta against the last shown tree, or no_change) plus a frame_id raster for that window; element_index addresses the latest observation of the bound app; coordinates are pixels of the latest raster for that app and frames are validated before dispatch (a moved/resized/replaced window refuses with STALE_STATE and sends nothing). strategy auto (default) prefers accessibility patterns, then background PostMessage delivery, then foreground SendInput inside an activate-then-restore scope; strategy a11y forces element patterns and works on background apps; strategy event forces global foreground input and is refused with FOREGROUND_REQUIRED on a background window. perform_action runs an advertised element action (AXPress/AXToggle/AXSelect/AXExpand/AXShowMenu) through a pattern ladder; select_text selects a text_range or locates text with prefix/suffix/selection_type (ambiguous matches are refused, never first-hit); paste atomically swaps the clipboard, sends Ctrl+V, and restores the user clipboard; return_state compact|full appends the post-action state in the same call; request_access is a read-only readiness snapshot; stop_control releases desktop control for the session. Mutating results carry a delivery receipt (attempts with sent/not_sent/possibly_sent per path ax/post_message/foreground_send_input) and failures carry [code=... actionSent=... retry=...]: retry a non-idempotent action only when actionSent=false, otherwise observe first; CONTROLLER_BUSY is never retryable. list_apps lists live applications; list_windows lists open windows (enumeration stops at the first 40 visible titled windows — a window missing from the list may simply be beyond that cap) and accepts app_ref to scope one app.',
     schema: schema(
       {
         action: {
           type: 'string',
-          enum: [
-            'screenshot',
-            'inspect_ui',
-            'ui_map',
-            'invoke_element',
-            'set_value',
-            'wait_for',
-            'left_click',
-            'click',
-            'double_click',
-            'triple_click',
-            'right_click',
-            'middle_click',
-            'repeat_click',
-            'move_sequence',
-            'click_sequence',
-            'mouse_move',
-            'left_click_drag',
-            'drag',
-            'left_mouse_down',
-            'left_mouse_up',
-            'type',
-            'key',
-            'hold_key',
-            'scroll',
-            'wait',
-            'cursor_position',
-            'zoom',
-            'batch',
-            'clipboard_read',
-            'clipboard_write',
-            'open_app',
-            'open_url',
-            'focus_window',
-            'list_windows',
-            'minimize_studio',
-            'restore_studio',
-            'list_apps',
-            'get_app_state',
-            'perform_action',
-            'select_text',
-            'paste',
-            'request_access',
-            'stop_control',
-            'find_text',
-            'verify_state',
-            'set_window_frame'
-          ],
+          enum: ACTIONS,
           description: 'Desktop action to perform'
         },
         coordinate: {
@@ -174,7 +223,7 @@ export const computerTools: Tool[] = [
           items: {
             type: 'object',
             properties: {
-              action: { type: 'string' },
+              action: { type: 'string', enum: STEP_ACTIONS },
               coordinate: { type: 'array', items: { type: 'number' }, maxItems: 2 },
               start_coordinate: { type: 'array', items: { type: 'number' }, maxItems: 2 },
               x: { type: 'number' },
@@ -224,7 +273,6 @@ export const computerTools: Tool[] = [
               thought: { type: 'string' },
               pose: poseProperty,
               region: { type: 'array', items: { type: 'number' }, maxItems: 4 },
-              steps: { type: 'array', items: { type: 'object' } },
               delay_ms: { type: 'number', minimum: 0, maximum: 60000 },
               repeat: { type: 'number', minimum: 1, maximum: 20 },
               repeat_gap_ms: { type: 'number', minimum: 0, maximum: 5000 },
@@ -404,25 +452,21 @@ export const computerTools: Tool[] = [
       ['action']
     ),
     async run(i, ctx) {
+      const issue = inputProblem(i)
+      if (issue) return fail(issue + ' [code=INVALID_INPUT actionSent=false retry=correct_input]')
       const conflict = desktopController.startSession(ctx.sessionId)
       if (conflict) return fail(conflict)
-      desktopController.engage(ctx.sessionId)
       await desktopController.waitWhilePaused(ctx.signal)
       const act = String(i.action)
-      const badRange = (v: unknown) => v !== undefined && !(Array.isArray(v) && v.length === 2 && v.every((n) => Number.isInteger(Number(n)) && Number(n) >= 0))
-      if (badRange(i.text_range)) return fail('text_range يجب أن يكون [start, length] عددين صحيحين غير سالبين بالضبط. لم يُنفَّذ شيء.')
-      if (Array.isArray(i.steps)) {
-        const badIdx = (i.steps as unknown[]).findIndex((s) => s != null && typeof s === 'object' && badRange((s as Record<string, unknown>).text_range))
-        if (badIdx >= 0) return fail(`text_range غير صالح في الخطوة ${badIdx + 1} من steps — يجب أن يكون [start, length] عددين صحيحين غير سالبين بالضبط. لم يُنفَّذ شيء.`)
-      }
-      const badCoord = (v: unknown) => v !== undefined && !(Array.isArray(v) && v.length >= 2 && Number.isFinite(Number(v[0])) && Number.isFinite(Number(v[1])))
-      if (badCoord(i.coordinate) || badCoord(i.start_coordinate)) return fail('coordinate/start_coordinate يجب أن يكونا [x, y] برقمين منتهيين. لم يُنفَّذ شيء.')
-      if ((i.element_ref || typeof i.element_index === 'number') && (i.coordinate != null || (i.x != null && i.y != null))) {
-        return fail('هدف مختلط مرفوض: element_ref/element_index مع إحداثيات معاً — لم يُرسل شيء. احذف الإحداثيات للفعل على العنصر، أو احذف مرجع العنصر للفعل على الإحداثيات. لا يُعاد هذا النداء المختلط.')
+      if (act !== 'stop_control' && act !== 'restore_studio') {
+        const activating = await desktopController.engage(ctx.sessionId)
+        await desktopController.waitWhilePaused(ctx.signal)
+        if (ctx.signal?.aborted) return fail('أُلغي الإجراء.')
+        const minStudio = i.minimize_studio !== false && (act !== 'batch' || i.steps?.[0]?.minimize_studio !== false)
+        if (activating && minStudio && act !== 'minimize_studio') desktopController.minimizeStudio()
       }
       const truncParts: string[] = []
       if (Array.isArray(i.regions) && i.regions.length > 6) truncParts.push(`regions: عُرضت أول 6 مناطق من ${i.regions.length} (${i.regions.length - 6} أُسقطت)`)
-      if (Array.isArray(i.path) && i.path.length > 24) truncParts.push(`path: نُفّذت أول 24 نقطة من ${i.path.length} (${i.path.length - 24} أُسقطت)`)
       observeStreak = OBSERVE_ACTIONS.has(act) ? observeStreak + 1 : 0
       const streakNote =
         observeStreak >= 3
@@ -435,6 +479,8 @@ export const computerTools: Tool[] = [
       }
       if (act === 'find_text') {
         try {
+          desktopController.setStatus('acting')
+          desktopController.setPose(i.pose ?? ROBOT_ACTION_POSE.find_text, act)
           return ok(await desktopController.findText(i.text != null ? String(i.text).trim() : '', Array.isArray(i.region) ? i.region.map((n: unknown) => Number(n)) : undefined))
         } catch (e) {
           return fail(`find_text: Windows OCR failed (${(e as Error).message}). Nothing was changed on screen. [code=OCR_UNAVAILABLE actionSent=false retry=never]`)
@@ -530,7 +576,7 @@ export const computerTools: Tool[] = [
           ? '\n⚠ ملاحظة هامة: استلم المستخدم التحكم بالماوس والكيبورد مؤقتاً وأجرى تغييرات على سطح المكتب. افحص اللقطة الجديدة المرفقة بعناية وأعد تقييم الشاشة قبل الخطوة التالية.'
           : ''
 
-        if (/action_?sent=false/i.test(res.summary) || res.summary.startsWith('توقفت الدفعة')) {
+        if (desktopFailure(res.summary)) {
           return {
             content: res.summary + takeoverNote + truncNote,
             isError: true,
@@ -709,30 +755,15 @@ async function runAppAction(i: Record<string, any>, ctx: ToolContext, act: strin
         if (act === 'open_app') {
           const appName = String(i.app ?? '').trim()
           if (!appName) return fail('حدّد اسم البرنامج أو مساره في حقل app.')
-          const res = await desktopController.launchApplication(
+          const res = await desktopController.openApp(
             appName,
             Array.isArray(i.args) ? i.args.map(String) : [],
+            !!i.maximize,
             minStudio
           )
           if (!res.ok) return fail(res.message)
-          const focus = await desktopController.ensureWindowFocus(desktopController.appQueryHint(appName), !!i.maximize, 3, 450)
           const shot = await desktopController.screenshot(true)
-          const active = `النافذة النشطة الآن: «${shot.activeTitle || 'سطح المكتب'}»${focus.activeProc ? ` (${focus.activeProc})` : ''}`
-          if (!focus.found) {
-            return ok(
-              `${res.message} | ${active}\nملاحظة: لم تظهر بعد نافذة تطابق «${appName}» — إن كان البرنامج يتأخر بالفتح أعد الفحص بـ screenshot بعد wait قصير.`,
-              [{ mediaType: shot.mediaType, data: shot.data }]
-            )
-          }
-          if (!focus.ok) {
-            return ok(
-              `${res.message} | ${active}\nملاحظة: وُجدت نافذة «${appName}» لكن التركيز رفضه ويندوز — انقر داخلها عبر computer left_click أو أعد focus_window.`,
-              [{ mediaType: shot.mediaType, data: shot.data }]
-            )
-          }
-          return ok(`${res.message} | تم التركيز الموثّق على «${focus.activeTitle}»${i.maximize ? ' (مكبَّرة)' : ''}`, [
-            { mediaType: shot.mediaType, data: shot.data }
-          ])
+          return ok(res.message, [{ mediaType: shot.mediaType, data: shot.data }])
         }
 
         return fail(`إجراء غير معروف: ${act}`)
