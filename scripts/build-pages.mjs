@@ -32,7 +32,8 @@ for (const { file, clean } of files) {
   writeFileSync(join(output, file), body)
 }
 mkdirSync(join(output, 'assets/fonts'), { recursive: true })
-const assets = ['icon.png', 'hero.jpg', 'pilot-windows.png', 'fonts/GEIST-OFL.txt', ...Array.from(
+copyFileSync(join(root, 'billing/favicon.ico'), join(output, 'favicon.ico'))
+const assets = ['icon.png', 'favicon-48.png', 'apple-touch-icon.png', 'hero.jpg', 'pilot-windows.png', 'fonts/GEIST-OFL.txt', ...Array.from(
   readFileSync(join(output, 'styles.css'), 'utf8').matchAll(/\.\/assets\/(fonts\/[\w-]+\.woff2)/g), match => match[1]
 )]
 for (const asset of new Set(assets)) copyFileSync(join(root, 'billing/assets', asset), join(output, 'assets', asset))
