@@ -153,8 +153,9 @@ src/renderer/
                            ConfirmDialog، DiffView، ThinkPill، PlanCard،
                            ProjectPicker، ExecutionFlow، settingsShared
 
-billing/                 موقع الفوترة والاشتراك الثابت
+billing/                 موقع الفوترة والاشتراك الثابت وصورة المشاركة assets/pilot-windows.png
 scripts/build-pages.mjs  تجهيز نسخة Cloudflare Pages للمعاينة في مجلد مستقل داخل dist
+supabase/migrations/20261218001102_anchored_yearly_credits.sql  مواعيد حصص الاشتراك السنوي حسب تاريخ الشراء
 supabase/migrations/20261217010000_pilot_windows_version.sql  رقم إصدار Windows لروابط التنزيل
 supabase/                خلفية الحساب والفوترة (26 ملفاً: 9 هجرات و7 دوال Edge و_shared)
 tests/                   register-hooks.mjs وhelpers/ (منها electronHooks.mjs: بديل electron للاختبارات) + حزمة الاختبار الكاملة (مونتاج ولعبة وموقع وتطبيق وفحوص حيّة)

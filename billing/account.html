@@ -12,12 +12,12 @@
     <meta property="og:type" content="website">
     <meta property="og:title" content="My account — Pilot">
     <meta property="og:description" content="Your Pilot account: credits, subscription and recent activity in one place.">
-    <meta property="og:image" content="https://ea0510600163-gif.github.io/pilot-billing/assets/hero.jpg">
+    <meta property="og:image" content="https://ea0510600163-gif.github.io/pilot-billing/assets/pilot-windows.png">
     <meta property="og:url" content="https://ea0510600163-gif.github.io/pilot-billing/account.html">
     <meta name="twitter:card" content="summary_large_image">
     <title>My account — Pilot</title>
     <link rel="icon" href="./assets/icon.png?v=108">
-    <link rel="stylesheet" href="./styles.css?v=110">
+    <link rel="stylesheet" href="./styles.css?v=111">
   </head>
   <body>
     <header class="bar wrap">
@@ -62,7 +62,7 @@
         </div>
         <div class="account-meta">
           <div><span class="account-label" data-text="planLabel">Plan</span><span id="account-plan">—</span></div>
-          <div><span class="account-label" data-text="renewLabel">Renews on</span><span id="account-renewal">—</span></div>
+          <div><span class="account-label" data-text="renewLabel">Period ends</span><span id="account-renewal">—</span></div>
         </div>
         <div class="account-ledger" id="account-ledger-wrap" hidden>
           <h2 class="account-sub" data-text="history">Recent activity</h2>
@@ -70,7 +70,8 @@
         </div>
         <p id="account-note" class="status" role="status" aria-live="polite" hidden></p>
         <div class="site-actions">
-          <a class="button primary" href="./plans.html" data-text="plans">Plans</a>
+          <button class="button primary" id="account-refresh" type="button" data-text="refresh">Refresh balance</button>
+          <a class="button secondary" href="./plans.html" data-local-link data-text="plans">Plans</a>
           <a class="button secondary" id="account-manage" href="https://gumroad.com/library" target="_blank" rel="noopener noreferrer" data-text="manage" hidden>Manage subscription in Gumroad</a>
           <a class="button secondary" id="account-open-app" href="nt-studio://account/open" data-text="openApp">Open Pilot</a>
         </div>
@@ -90,6 +91,6 @@
       <a href="./privacy.html" data-text="privacy" data-local-link>Privacy</a>
       <a href="./terms.html" data-text="terms" data-local-link>Terms</a>
     </footer>
-    <script type="module" src="./account.js?v=110"></script>
+    <script type="module" src="./account.js?v=112"></script>
   </body>
 </html>

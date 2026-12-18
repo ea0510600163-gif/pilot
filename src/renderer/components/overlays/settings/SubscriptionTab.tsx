@@ -55,8 +55,9 @@ export default function SubscriptionTab() {
         const current = await window.nt.account.state()
         if (myGen !== genRef.current) return
         setAccount(current)
-        setWallet(current.authenticated ? await window.nt.account.wallet() : null)
+        const next = current.authenticated ? await window.nt.account.wallet() : null
         if (myGen !== genRef.current) return
+        setWallet(next)
         if (current.authenticated) void loadActivity()
         else setActivity(null)
         if (current.error) setError(true)
@@ -161,7 +162,8 @@ export default function SubscriptionTab() {
     if (entry.reason === 'signup_bonus') return L(lang, 'رصيد الترحيب', 'Welcome credits')
     return L(lang, 'تعديل على الرصيد', 'Balance adjustment')
   }
-  const when = new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { dateStyle: 'medium', timeStyle: 'short' })
+  const expired = wallet?.current_period_end && Date.parse(wallet.current_period_end) <= Date.now() && ['active', 'cancelled'].includes(wallet.subscription_status)
+  const when = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-u-ca-gregory' : 'en', { dateStyle: 'medium', timeStyle: 'short' })
   const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toLocaleString()}`
   return (
     <div className="set-stack">
@@ -170,17 +172,19 @@ export default function SubscriptionTab() {
           <span className="sub-kicker">{L(lang, 'الباقة', 'Plan')}</span>
           <strong className="sub-current-plan">{planLabel(wallet.plan_id)}</strong>
           {wallet.lifetime_access && <span className="badge" data-tone="jade">{L(lang, 'دائم — مالك البرنامج', 'Lifetime — program owner')}</span>}
-          <p className="set-hint">{L(lang, 'حالة الاشتراك:', 'Subscription status:')} {statusLabels[wallet.subscription_status] ?? wallet.subscription_status}</p>
-          <p className="set-hint">{L(lang, 'الرصيد:', 'Balance:')} <strong dir="ltr">{wallet.lifetime_access ? '∞' : Math.max(0, wallet.credits).toLocaleString()}</strong></p>
+          <p className="set-hint">{L(lang, 'حالة الاشتراك', 'Subscription status')} · {expired ? statusLabels.ended : statusLabels[wallet.subscription_status] ?? wallet.subscription_status}</p>
+          <p className="set-hint">{L(lang, 'الرصيد المتاح', 'Available credits')} · <strong dir="ltr">{wallet.lifetime_access ? '∞' : wallet.available.toLocaleString()}</strong></p>
+          {wallet.credits < 0 && <p className="set-hint">{L(lang, 'تعديل مستحق بعد استرجاع دفعة', 'Outstanding credit adjustment after a reversal')} · {Math.abs(wallet.credits).toLocaleString()}</p>}
+          {wallet.payment_status === 'sync_incomplete' && <p role="status" className="set-hint">{L(lang, 'دفعة قيد المطابقة. حدّث الرصيد بعد قليل ولا تدفع مجددًا.', 'Payment being matched. Refresh shortly and avoid paying again.')}</p>}
           {wallet.reserved > 0 && <p className="set-hint">{L(lang, 'قيد الاستخدام في الطلب الجاري (يُخصم منه المستهلك فعلياً فقط):', 'Held for the running request (only actual usage is deducted):')} <strong dir="ltr">{wallet.reserved.toLocaleString()}</strong></p>}
-          {wallet.current_period_end && <p className="set-hint">{L(lang, 'الاشتراك الحالي حتى:', 'Current period ends:')} <strong dir="ltr">{new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { dateStyle: 'medium' }).format(new Date(wallet.current_period_end))}</strong></p>}
+          {wallet.current_period_end && <p className="set-hint">{L(lang, 'نهاية الفترة', 'Period end')} · <strong dir="ltr">{when.format(new Date(wallet.current_period_end))}</strong></p>}
         </div></div>}
         {error && <p role="alert" className="set-hint">{L(lang, 'تعذّر تحديث بيانات الاشتراك؛ أخفينا الرصيد حتى لا نعرض قيمة قديمة على أنها مؤكدة.', 'Subscription details could not be refreshed; the balance is hidden so an old value is not shown as current.')}</p>}
         {account?.authenticated && <p className="set-hint">{L(lang, `محادثاتك ورصيدك محفوظان على حسابك (${account.email ?? ''}) وينتقلان معك إلى أي جهاز تسجل الدخول فيه.`, `Your chats and credits are saved to your account (${account.email ?? ''}) and follow you to any device you sign in on.`)}</p>}
-        {(!wallet || wallet.plan_id === 'free') && <div className="sub-starter">
+        {wallet?.plan_id === 'free' && !wallet.lifetime_access && wallet.payment_status !== 'sync_incomplete' && <div className="sub-starter">
           <div>
             <strong>{L(lang, 'Starter · 1,000 كريدت', 'Starter · 1,000 credits')}</strong>
-            <p className="set-hint">{L(lang, '2.99 دولار شهريًا، مع إضافة الرصيد بعد تأكيد كل دفعة.', '$2.99 per month, with credits added after each confirmed payment.')}</p>
+            <p className="set-hint">{L(lang, 'من 2.99 دولار بالدفع الشهري. قارن بالسنوي في صفحة الباقات واستخدم بريد حسابك عند الدفع.', '$2.99 billed monthly. Compare annual billing on the plans page and pay with your account email.')}</p>
           </div>
           <button className="btn btn-brass" disabled={busy} onClick={() => { setBusy(true); void window.nt.account.openCheckout('starter').catch(() => setError(true)).finally(() => setBusy(false)) }}>
             <ExternalLink size={14} /> {L(lang, 'اختيار Starter', 'Choose Starter')}
@@ -209,7 +213,7 @@ export default function SubscriptionTab() {
           <button className="btn" disabled={busy} onClick={() => void signOut()}>{L(lang, 'تسجيل الخروج', 'Sign out')}</button>
         </div>
         {account?.authenticated && <div className="mt-6 border-t border-hair pt-4">
-          <p className="set-hint">{L(lang, 'حذف الحساب يمحو نهائياً: المحادثات السحابية والرصيد والاشتراك وبيانات الاستخدام. لا يمكن التراجع.', 'Deleting your account permanently erases cloud chats, credits, subscription and usage data. This cannot be undone.')}</p>
+          <p className="set-hint">{L(lang, 'أوقف التجديد أولًا من رابط إدارة الاشتراك في إيصال Gumroad. حذف الحساب يمحو المحادثات السحابية والرصيد وبيانات الاستخدام نهائيًا ولا يلغي الفوترة لدى Gumroad.', 'Cancel renewal first using the subscription link in your Gumroad receipt. Deletion permanently erases cloud chats, credits and usage data. Gumroad billing is managed separately.')}</p>
           <button className="btn btn-danger mt-2" disabled={busy} onClick={() => void eraseAccount()}>{L(lang, 'حذف الحساب نهائياً', 'Delete account permanently')}</button>
         </div>}
       </SectionCard>

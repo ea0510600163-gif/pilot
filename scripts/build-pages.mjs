@@ -18,7 +18,7 @@ const scripts = [
 const files = [
   ...html.map(file => ({ file, clean: true })),
   ...scripts.map(file => ({ file, clean: true })),
-  { file: 'llms.txt', clean: false },
+  { file: 'llms.txt', clean: true },
   { file: 'robots.txt', clean: true },
   { file: 'sitemap.xml', clean: true },
   { file: 'styles.css', clean: false }
@@ -32,7 +32,7 @@ for (const { file, clean } of files) {
   writeFileSync(join(output, file), body)
 }
 mkdirSync(join(output, 'assets/fonts'), { recursive: true })
-const assets = ['icon.png', 'hero.jpg', 'fonts/GEIST-OFL.txt', ...Array.from(
+const assets = ['icon.png', 'hero.jpg', 'pilot-windows.png', 'fonts/GEIST-OFL.txt', ...Array.from(
   readFileSync(join(output, 'styles.css'), 'utf8').matchAll(/\.\/assets\/(fonts\/[\w-]+\.woff2)/g), match => match[1]
 )]
 for (const asset of new Set(assets)) copyFileSync(join(root, 'billing/assets', asset), join(output, 'assets', asset))

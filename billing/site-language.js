@@ -1,4 +1,4 @@
-import { readBrowserSession } from './auth-flow.js?v=1'
+import { readBrowserSession } from './auth-flow.js?v=2'
 
 const languageKey = 'pilot.lang'
 

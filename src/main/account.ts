@@ -524,7 +524,7 @@ async function fetchAccountWallet(): Promise<AccountWallet> {
     })
     if (!response.ok) throw new Error('account_wallet_unavailable')
     const wallet = await response.json() as AccountWallet
-    if (typeof wallet.plan_id !== 'string' || !wallet.plan_id || typeof wallet.subscription_status !== 'string' || !wallet.subscription_status || !Number.isFinite(wallet.credits) || wallet.credits < 0 || !Number.isFinite(wallet.reserved) || wallet.reserved < 0 || !Number.isFinite(wallet.available) || wallet.available < 0) throw new Error('account_wallet_invalid')
+    if (typeof wallet.plan_id !== 'string' || !wallet.plan_id || typeof wallet.subscription_status !== 'string' || !wallet.subscription_status || !Number.isSafeInteger(wallet.credits) || !Number.isSafeInteger(wallet.reserved) || wallet.reserved < 0 || wallet.available !== Math.max(0, wallet.credits - wallet.reserved)) throw new Error('account_wallet_invalid')
     if (owner !== generation) throw new Error('account_session_changed')
     updateProviderAccess(wallet)
     send('account:wallet-changed', { wallet, error: null })

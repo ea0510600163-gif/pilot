@@ -1,10 +1,10 @@
-import { AUTH_ENABLED, SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=109'
+import { AUTH_ENABLED, SUPABASE_URL } from './config.js?v=109'
 import './effects.js?v=2'
-import { languageUrl, siteLanguage } from './site-language.js?v=5'
+import { languageUrl, siteLanguage } from './site-language.js?v=6'
 import {
   authFetch, bearerFetch, isEmail, parseAuthCallback, restoreSession, sessionFromToken, storeBrowserSession,
   validPort, withoutCallbackParams
-} from './auth-flow.js?v=1'
+} from './auth-flow.js?v=2'
 
 const copy = {
   title: ['تسجيل الدخول — Pilot', 'Sign in — Pilot'],
@@ -13,8 +13,10 @@ const copy = {
   plans: ['الباقات', 'Plans'],
   download: ['التحميل', 'Download'],
   titleMain: ['أهلًا بك في Pilot', 'Welcome to Pilot'],
-  intro: ['سجّل دخولك مرة واحدة لمتابعة رصيدك واشتراكاتك — في المتصفح وداخل التطبيق.', 'Sign in once to manage your credits and subscriptions — in the browser and inside the app.'],
-  privacy: ['بلا كلمات مرور ولا رموز سرية: يصلك رابط دخول مؤقت إلى بريدك فقط، ولا نطلب أي بيانات أخرى.', 'No passwords, no codes to remember — only a temporary sign-in link goes to your inbox.'],
+  intro: ['سجّل الدخول أو أنشئ حسابك مجانًا.', 'Sign in or create your free account.'],
+  monthly: ['شهري', 'Monthly'],
+  yearly: ['سنوي', 'Yearly'],
+  continuePlan: ['سجّل الدخول لمراجعة اشتراكك', 'Sign in to review your subscription'],
   google: ['المتابعة مع Google', 'Continue with Google'],
   github: ['المتابعة مع GitHub', 'Continue with GitHub'],
   email: ['البريد الإلكتروني', 'Email address'],
@@ -24,7 +26,7 @@ const copy = {
   welcome: ['رصيدك واشتراكاتك بانتظارك — سجّل الدخول وستجد كل شيء كما تركته.', 'Your credits and subscriptions are waiting — sign in and pick up right where you left off.'],
   loading: ['جارٍ التحقق من طرق الدخول…', 'Checking sign-in methods…'],
   unavailable: ['التسجيل قيد التجهيز مؤقتًا. يمكنك تصفح الموقع والباقات بحرية.', 'Sign-in is being set up right now. You can browse the site and plans freely.'],
-  initial: ['لإنشاء حساب أو الدخول، افتح رابط البريد في المتصفح نفسه الذي بدأت منه. لم تجده؟ تحقّق من مجلد الرسائل غير المرغوب فيها.', 'To create an account or sign in, open the email link in this same browser. Can’t find it? Check your spam folder.'],
+  initial: ['افتح رابط البريد في هذا المتصفح لإكمال الدخول دون كلمة مرور.', 'Open the email link in this browser to sign in without a password.'],
   social: ['اختر طريقة الدخول المتاحة.', 'Choose an available sign-in method.'],
   sending: ['جارٍ إرسال الرابط…', 'Sending your link…'],
   sent: ['أرسلنا رابط الدخول. افتحه في هذا المتصفح خلال دقائق — وإن لم تجده فتحقّق من مجلد الرسائل غير المرغوب فيها.', 'Your sign-in link is on its way. Open it in this browser within minutes — check your spam folder if it is not there.'],
@@ -36,7 +38,7 @@ const copy = {
   desktopReady: ['تم التحقق من بريدك. افتح Pilot الآن لإكمال الربط.', 'Email verified. Open Pilot now to finish connecting.'],
   signedIn: ['تم تسجيل الدخول بنجاح. أهلًا بك في Pilot!', 'Signed in successfully. Welcome to Pilot!'],
   alreadySignedIn: ['أنت مسجّل الدخول. افتح Pilot على جهازك أو حمّل المثبّت.', 'You’re signed in. Open Pilot or download the installer.'],
-  welcomeGranted: ['أهلاً بك في Pilot! حصلت على رصيد ترحيبي مجاني للبدء — موجودة الآن في حسابك داخل التطبيق.', 'Welcome to Pilot! You received free welcome credits to get started — they are in your account in the app now.'],
+  welcomeGranted: ['أهلاً بك في Pilot! حصلت على رصيد ترحيبي مجاني للبدء — موجود الآن في حسابك داخل التطبيق.', 'Welcome to Pilot! You received free welcome credits to get started — they are in your account in the app now.'],
   myAccount: ['حسابي', 'My account'],
   openWeb: ['حمّل Pilot الآن', 'Download Pilot now'],
   open: ['فتح Pilot', 'Open Pilot'],
@@ -57,8 +59,9 @@ const state = fragment.get('state')
 const desktop = /^[A-Za-z0-9_-]{43}$/.test(challenge ?? '') && desktopStatePattern.test(state ?? '') ? { challenge, state } : null
 const loopback = desktop && validPort(fragment.get('port')) ? fragment.get('port') : null
 const launch = !desktop && fragment.get('desktop') === '1' && desktopStatePattern.test(state ?? '') && validPort(fragment.get('port')) ? { state, port: fragment.get('port') } : null
-const planQuery = address.searchParams.get('plan') ?? (callback.present ? getFlow()?.plan : null)
+const planQuery = callback.present ? getFlow()?.plan : address.searchParams.get('plan')
 const wantedPlan = /^(starter|plus|pro)$/.test(planQuery ?? '') ? planQuery : null
+const period = (callback.present ? getFlow()?.period : address.searchParams.get('period')) === 'year' ? 'year' : 'month'
 
 const status = document.getElementById('auth-status')
 delete status.dataset.text
@@ -75,12 +78,14 @@ const openStudio = document.getElementById('open-studio')
 const openWeb = document.getElementById('open-web')
 const openAccount = document.getElementById('open-account')
 const rememberedHint = document.getElementById('remembered-hint')
+rememberedHint.hidden = !email.value
 const navAccount = document.querySelector('.nav-account')
 let statusKey = 'loading'
 let providers
 let resendAt = 0
 
 const label = siteLanguage(copy, (t) => {
+  if (wantedPlan) document.getElementById('auth-intro').textContent = t('continuePlan') + ' · ' + wantedPlan.toUpperCase() + ' · ' + t(period === 'year' ? 'yearly' : 'monthly')
   status.textContent = t(statusKey)
   if (rememberedHint && !rememberedHint.hidden) rememberedHint.textContent = t('remembered')
   updateSubmit()
@@ -106,10 +111,6 @@ setInterval(() => {
   }
 }, 1000)
 
-if (email.value && rememberedHint) {
-  rememberedHint.hidden = false
-  rememberedHint.textContent = label('remembered')
-}
 
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
@@ -126,7 +127,7 @@ function getFlow() {
 
 async function prepareFlow() {
   const lang = document.documentElement.lang
-  const pending = { expires: Date.now() + flowAge, plan: wantedPlan, lang }
+  const pending = { expires: Date.now() + flowAge, plan: wantedPlan, period, lang }
   if (desktop) {
     pending.desktopState = desktop.state
     pending.challenge = desktop.challenge
@@ -240,7 +241,7 @@ async function verifyTokenHash() {
 }
 
 async function readImplicitSession() {
-  const userResponse = await authFetch('user', { headers: { apikey: PUBLISHABLE_KEY, authorization: 'Bearer ' + callback.accessToken } })
+  const userResponse = await bearerFetch('/auth/v1/user', callback.accessToken)
   localStorage.removeItem(storeKey)
   if (!userResponse.ok) throw new Error('session_user')
   const user = await userResponse.json()
@@ -268,7 +269,7 @@ function resumePlan(plan) {
   const next = new URL('./plans.html', location.href)
   next.search = ''
   languageUrl(next, document.documentElement.lang)
-  next.hash = new URLSearchParams({ plan, resume: '1' }).toString()
+  next.hash = new URLSearchParams({ plan, period }).toString()
   location.replace(next.href)
 }
 
@@ -276,9 +277,8 @@ async function completeBrowserSession(saved, pending) {
   if (!saved) throw new Error('missing_session')
   storeBrowserSession(localStorage, saved)
   if (pending?.launchState && pending.launchPort && await handToDesktop(saved.access_token, pending.launchState, pending.launchPort)) return
-  const plan = wantedPlan ?? (/^(starter|plus|pro)$/.test(pending?.plan ?? '') ? pending.plan : null)
   const welcomed = await claimWelcome(saved.access_token)
-  if (plan) return resumePlan(plan)
+  if (wantedPlan) return resumePlan(wantedPlan)
   showSessionActions()
   announce(welcomed ? 'welcomeGranted' : 'signedIn')
 }
@@ -314,7 +314,7 @@ async function finishSignIn() {
     await completeBrowserSession(saved, pending)
     return
   }
-  if (callback.accessToken && callback.refreshToken) {
+  if (callback.accessToken && callback.refreshToken && pending) {
     announce('exchange')
     await completeBrowserSession(await readImplicitSession(), pending)
     return

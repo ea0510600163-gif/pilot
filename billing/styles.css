@@ -423,12 +423,17 @@ h3 { font-size: 1.1rem; line-height: 1.45; font-weight: 600; }
 /* ── Checkout dialog ────────────────────────────────────── */
 .checkout-dialog {
   border: 1px solid var(--line); width: min(32rem, calc(100% - 2rem));
-  max-height: calc(100% - 2rem); border-radius: 1.25rem; overflow: hidden;
+  max-height: calc(100dvh - 2rem); border-radius: var(--r); overflow-y: auto;
   background: var(--surface); color: var(--ink); padding: 0;
   box-shadow: 0 2.5rem 6rem rgba(0, 0, 0, .6);
 }
 .checkout-dialog::backdrop { background: rgba(10, 10, 10, .7); backdrop-filter: blur(6px); }
-.review-cover { display: block; width: 100%; height: 9rem; object-fit: cover; }
+.trial-offer { text-align: center; color: var(--mute); margin-block-start: var(--s4); }
+.trial-offer a { color: var(--ink); font-weight: 600; text-decoration: underline; }
+.balance-link { display: block; width: fit-content; margin: var(--s4) auto 0; color: var(--accent); text-decoration: underline; text-underline-offset: .25em; }
+.review-cover { display: block; width: 100%; height: clamp(6rem, 22vh, 12rem); object-fit: cover; }
+#review-email { color: var(--mute); font-size: .9rem; }
+#review-email bdi { display: block; color: var(--ink); overflow-wrap: anywhere; }
 .review-body { display: grid; padding: var(--s4); gap: var(--s2); }
 .review-body .checkout-note { display: block; margin-block-start: 0; }
 .review-details { display: grid; gap: var(--s1); padding-block: var(--s2); margin: 0; border-block: 1px solid var(--line-soft); }
@@ -449,11 +454,11 @@ h3 { font-size: 1.1rem; line-height: 1.45; font-weight: 600; }
   border: 1px solid var(--line-soft); border-radius: 1.25rem; background: var(--surface);
   box-shadow: 0 1.75rem 4.5rem rgba(0, 0, 0, .4);
 }
-.auth-card .model { justify-self: center; }
+.auth-logo { justify-self: center; }
 .auth-card h1 { text-align: center; }
 .auth-card .lede { text-align: center; justify-self: center; font-size: 1rem; }
 .auth-providers, .email-form { display: grid; gap: var(--s2); }
-.auth-providers .button { justify-content: flex-start; gap: var(--s2); padding-inline: var(--s3); }
+.auth-providers .button { justify-content: center; gap: var(--s2); padding-inline: var(--s3); }
 .provider-icon {
   display: grid; place-items: center; inline-size: 1.9rem; block-size: 1.9rem;
   border-radius: 50%; font-weight: 800; font-size: .95rem; flex: 0 0 auto;
@@ -477,8 +482,10 @@ h3 { font-size: 1.1rem; line-height: 1.45; font-weight: 600; }
 .email-form input:focus { border-color: var(--brass); box-shadow: 0 0 0 3px rgba(214, 214, 214, .18); outline: none; }
 .auth-card .status { text-align: center; margin-block: 0; }
 .auth-card .site-actions { justify-content: center; }
-.auth-fine { display: flex; align-items: center; justify-content: center; gap: .45rem; text-align: start; margin-block-start: calc(-1 * var(--s1)); }
-.auth-fine svg { flex: 0 0 auto; color: var(--mute); }
+.auth-legal { display: flex; gap: var(--s3); justify-content: center; color: var(--mute); font-size: .85rem; }
+.auth-legal a:hover { color: var(--ink); }
+#google { background: var(--brass); color: var(--on-brass); }
+#google:hover { background: var(--brass-hi); }
 
 /* ── Account ────────────────────────────────────────────── */
 .account-card { width: min(30rem, 100%); }
