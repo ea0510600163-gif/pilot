@@ -6,10 +6,10 @@ import { BILLING_SITE } from '../src/shared/accountService.ts'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const origin = BILLING_SITE.replace(/\/$/, '')
 const legacyOrigin = 'https://ea0510600163-gif.github.io/pilot-billing'
-const pages = 'sign-in|plans|download|terms|privacy|account'
+const pages = 'sign-in|plans|download|terms|privacy|account|ar|guide|ar-guide'
 const html = [
   'index.html', 'download.html', 'privacy.html', 'terms.html', 'sign-in.html', 'plans.html', 'account.html',
-  'google3df1b5df44f969b4.html'
+  'google3df1b5df44f969b4.html', 'ar.html', 'guide.html', 'ar-guide.html'
 ]
 const scripts = [
   'account.js', 'agent-demo.js', 'app.js', 'auth-flow.js', 'catalog.js', 'config.js', 'download.js', 'effects.js', 'home.js',
@@ -19,6 +19,7 @@ const files = [
   ...html.map(file => ({ file, clean: true })),
   ...scripts.map(file => ({ file, clean: true })),
   { file: 'llms.txt', clean: true },
+  { file: 'llms-full.txt', clean: true },
   { file: 'robots.txt', clean: true },
   { file: 'sitemap.xml', clean: true },
   { file: 'styles.css', clean: false }

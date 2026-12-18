@@ -15,6 +15,10 @@
 ## Pages
 
 - Home: https://ea0510600163-gif.github.io/pilot-billing/
+- Arabic home: https://ea0510600163-gif.github.io/pilot-billing/ar.html
+- Guide, desktop AI agent vs chatbot (English): https://ea0510600163-gif.github.io/pilot-billing/guide.html
+- Guide (Arabic): https://ea0510600163-gif.github.io/pilot-billing/ar-guide.html
+- Full details for AI assistants: https://ea0510600163-gif.github.io/pilot-billing/llms-full.txt
 - Plans (Pilot credits): https://ea0510600163-gif.github.io/pilot-billing/plans.html
 - Download: https://ea0510600163-gif.github.io/pilot-billing/download.html
 - Sign in: https://ea0510600163-gif.github.io/pilot-billing/sign-in.html
