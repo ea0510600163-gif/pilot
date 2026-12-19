@@ -604,14 +604,15 @@ test('prepareTimelineExport preflight (مسار زر التصدير اليدوي
   }
 })
 
-test('أدوات المونتاج الست مسجلة بلا أداة تصدير للنموذج، والمهارة تصف المحرك المدمج بلا أي تثبيت', () => {
+test('أدوات المونتاج السبع مسجلة بلا أداة تصدير للنموذج، والمهارة تصف المحرك المدمج بلا أي تثبيت', () => {
   assert.deepEqual(montageTools.map((t) => t.name).sort(), [
     'montage_analyze',
     'montage_frame',
     'montage_loudness',
     'montage_normalize',
     'montage_probe',
-    'montage_timeline'
+    'montage_timeline',
+    'stock_videos'
   ])
   const skill = DEFAULT_SKILL_FILES['video-montage-pro']
   assert.ok(skill)

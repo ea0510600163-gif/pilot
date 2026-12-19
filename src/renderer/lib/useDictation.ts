@@ -1,23 +1,43 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Lang } from '@shared/types'
 import { L } from './lang'
+import { transcribeDailyMs } from '../../../supabase/functions/_shared/transcribe'
 
 type DictationError = 'unsupported' | 'denied' | 'unavailable' | 'failed'
 
 export interface Dictation {
   supported: boolean
   recording: boolean
+  finishing: boolean
   seconds: number
-  interim: string
   start: () => void
   stop: () => void
   cancel: () => void
-  peekFinalText: () => string
 }
 
 const MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
-const SEGMENT_MS = 5000
-const CLAIM_WINDOW_MS = 2000
+const LEVEL_POLL_MS = 50
+const SILENCE_MS = 700
+const MAX_SEGMENT_MS = 25_000
+const MIN_SPEECH_MS = 250
+const IDLE_RESTART_MS = 1000
+const SPEECH_FLOOR = 0.015
+const NOISE_RATIO = 3.5
+const NOISE_CEILING = 0.02
+
+interface Segment {
+  startedAt: number
+  lastSpeechAt: number
+  speechMs: number
+}
+
+interface AudioMeter {
+  ctx: AudioContext
+  analyser: AnalyserNode
+  buffer: Float32Array<ArrayBuffer>
+  noise: number
+  lastTickAt: number
+}
 
 function recordingSupported(): boolean {
   return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined'
@@ -30,7 +50,13 @@ function pickMime(): string {
 function dictationMessage(lang: Lang, code: DictationError, error?: unknown): string {
   const detail = error === undefined ? '' : String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
   if (code === 'unavailable' || detail === 'dictation_unavailable')
-    return L(lang, 'الإملاء يحتاج مزوّدًا يحوّل الصوت إلى نص مثل OpenAI أو OpenRouter أو Groq. أضف مفتاحه من الإعدادات ← المزوّدون، وبعدها يشتغل المايك مهما كان نموذج المحادثة.', 'Dictation needs a speech-to-text provider such as OpenAI, OpenRouter or Groq. Add its key in Settings → Providers and the mic works with any chat model.')
+    return L(lang, 'الإملاء يحتاج حساب Pilot أو مزوّدًا يحوّل الصوت إلى نص مثل OpenAI أو OpenRouter أو Groq. سجّل الدخول إلى Pilot، أو أضف مفتاح المزوّد من الإعدادات ← المزوّدون.', 'Dictation needs a Pilot account or a speech-to-text provider such as OpenAI, OpenRouter or Groq. Sign in to Pilot, or add a key in Settings → Providers.')
+  if (detail === 'dictation_credits') return L(lang, 'رصيد Pilot لا يكفي للإملاء — اشحن رصيدك من الحساب ثم حاول مجددًا', 'Not enough Pilot credits for dictation — top up your account and try again')
+  const hours = transcribeDailyMs / 3_600_000
+  if (detail === 'dictation_daily_limit') return L(lang, `وصلت إلى حد الإملاء اليومي في Pilot (${hours} ساعة) — يتجدد خلال 24 ساعة، ويمكنك الكتابة الآن`, `You reached the daily Pilot dictation limit (${hours} h) — it renews within 24 hours; you can type for now`)
+  if (detail === 'dictation_rate_limited') return L(lang, 'طلبات كثيرة في دقيقة واحدة — انتظر لحظة ثم أعد المحاولة', 'Too many requests this minute — wait a moment and try again')
+  if (detail === 'dictation_service') return L(lang, 'خدمة الإملاء في Pilot متوقفة مؤقتًا ولم يُخصم من رصيدك شيء — حاول بعد قليل أو اكتب النص', 'Pilot dictation is temporarily unavailable and nothing was charged — try again shortly or type instead')
+  if (detail === 'account_required') return L(lang, 'انتهت جلسة حساب Pilot — سجّل الدخول مجددًا ليعمل الإملاء', 'Your Pilot session ended — sign in again to use dictation')
   if (code === 'unsupported') return L(lang, 'الإملاء الصوتي غير متاح في هذا الإصدار من التطبيق', 'Voice dictation is not available in this app build')
   if (code === 'denied') return L(lang, 'رُفض إذن الميكروفون — اسمح بالوصول إلى الميكروفون ثم حاول مجددًا', 'Microphone permission denied — allow microphone access and try again')
   return L(lang, 'تعذّر الإملاء الصوتي', 'Voice dictation failed') + (detail ? ' · ' + detail : L(lang, ' — حاول مجددًا أو اكتب النص', ' — try again or type instead'))
@@ -56,7 +82,7 @@ export function useDictation(options: {
   const [supported] = useState(recordingSupported)
   const [recording, setRecording] = useState(false)
   const [seconds, setSeconds] = useState(0)
-  const [interim, setInterim] = useState('')
+  const [finishing, setFinishing] = useState(false)
   const streamRef = useRef<MediaStream | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const activeRef = useRef(false)
@@ -65,13 +91,13 @@ export function useDictation(options: {
   const stoppingRef = useRef(false)
   const startedAtRef = useRef(0)
   const timerRef = useRef<number | null>(null)
-  const segmentTimerRef = useRef<number | null>(null)
+  const levelTimerRef = useRef<number | null>(null)
+  const meterRef = useRef<AudioMeter | null>(null)
+  const segmentRef = useRef<Segment | null>(null)
+  const cutRef = useRef<Promise<void> | null>(null)
   const genRef = useRef(0)
-  const finalsRef = useRef<string[]>([])
   const queueRef = useRef<Promise<void>>(Promise.resolve())
   const mimeRef = useRef('')
-  const claimedAtRef = useRef(0)
-  const stoppingAtRef = useRef(0)
   const errorNotifiedRef = useRef(false)
   const onTextRef = useRef(options.onText)
   const onErrorRef = useRef(options.onError)
@@ -87,18 +113,19 @@ export function useDictation(options: {
     }
   }, [])
 
-  const clearSegmentTimer = useCallback(() => {
-    if (segmentTimerRef.current !== null) {
-      window.clearInterval(segmentTimerRef.current)
-      segmentTimerRef.current = null
+  const clearLevelTimer = useCallback(() => {
+    if (levelTimerRef.current !== null) {
+      window.clearInterval(levelTimerRef.current)
+      levelTimerRef.current = null
     }
   }, [])
-
-  const joinedFinals = useCallback((): string => finalsRef.current.filter(Boolean).join(' '), [])
 
   const stopTracks = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => t.stop())
     streamRef.current = null
+    const meter = meterRef.current
+    meterRef.current = null
+    if (meter && meter.ctx.state !== 'closed') void meter.ctx.close()
   }, [])
 
   const failRecording = useCallback(
@@ -115,17 +142,14 @@ export function useDictation(options: {
       activeRef.current = false
       stoppingRef.current = false
       clearTimer()
-      clearSegmentTimer()
+      clearLevelTimer()
       stopTracks()
       setRecording(false)
+      setFinishing(false)
       setSeconds(0)
-      setInterim('')
-      const text = joinedFinals()
-      finalsRef.current = []
-      if (text) onTextRef.current(text)
       onErrorRef.current(dictationMessage(langRef.current, 'failed', error))
     },
-    [clearSegmentTimer, clearTimer, joinedFinals, stopTracks]
+    [clearLevelTimer, clearTimer, stopTracks]
   )
 
   const enqueueTranscribe = useCallback(
@@ -136,17 +160,14 @@ export function useDictation(options: {
           const text = await window.nt.dictation.transcribe(await blobToBase64(blob), type, langRef.current === 'ar' ? 'ar' : 'en')
           if (discardRef.current || gen !== genRef.current) return
           const trimmed = text.trim()
-          if (trimmed) {
-            finalsRef.current.push(trimmed)
-            if (activeRef.current) setInterim(joinedFinals())
-          }
+          if (trimmed) onTextRef.current(trimmed)
         } catch (error) {
           if (discardRef.current || gen !== genRef.current) return
           failRecording(error)
         }
       })
     },
-    [failRecording, joinedFinals]
+    [failRecording]
   )
 
   const finalizeSegment = useCallback((): Promise<void> => {
@@ -179,6 +200,8 @@ export function useDictation(options: {
       } catch {
         return false
       }
+      const segment: Segment = { startedAt: Date.now(), lastSpeechAt: 0, speechMs: 0 }
+      segmentRef.current = segment
       const chunks: Blob[] = []
       rec.ondataavailable = (e) => {
         if (e.data?.size) chunks.push(e.data)
@@ -186,7 +209,7 @@ export function useDictation(options: {
       rec.onstop = () => {
         const type = rec.mimeType || mime || 'audio/webm'
         const blob = new Blob(chunks, { type })
-        if (blob.size && !discardRef.current && gen === genRef.current) enqueueTranscribe(blob, type, gen)
+        if (blob.size && segment.speechMs >= MIN_SPEECH_MS && !discardRef.current && gen === genRef.current) enqueueTranscribe(blob, type, gen)
       }
       recorderRef.current = rec
       try {
@@ -200,29 +223,56 @@ export function useDictation(options: {
     [enqueueTranscribe]
   )
 
+  const levelTick = useCallback(
+    (gen: number) => {
+      const meter = meterRef.current
+      const segment = segmentRef.current
+      if (!meter || !segment || cutRef.current || !activeRef.current || stoppingRef.current || discardRef.current || gen !== genRef.current) return
+      meter.analyser.getFloatTimeDomainData(meter.buffer)
+      let sum = 0
+      for (const v of meter.buffer) sum += v * v
+      const level = Math.sqrt(sum / meter.buffer.length)
+      const now = Date.now()
+      const elapsed = now - meter.lastTickAt
+      meter.lastTickAt = now
+      if (level > Math.max(SPEECH_FLOOR, meter.noise * NOISE_RATIO)) {
+        segment.speechMs += elapsed
+        segment.lastSpeechAt = now
+      } else {
+        meter.noise = Math.min(NOISE_CEILING, level < meter.noise ? meter.noise * 0.8 + level * 0.2 : meter.noise + (level - meter.noise) * 0.05)
+      }
+      const spoke = segment.speechMs >= MIN_SPEECH_MS
+      const pausedAfterSpeech = spoke && now - segment.lastSpeechAt >= SILENCE_MS
+      const tooLong = now - segment.startedAt >= MAX_SEGMENT_MS
+      const idle = !spoke && now - Math.max(segment.startedAt, segment.lastSpeechAt) >= IDLE_RESTART_MS
+      if (!pausedAfterSpeech && !tooLong && !idle) return
+      cutRef.current = finalizeSegment().then(() => {
+        cutRef.current = null
+        if (!activeRef.current || stoppingRef.current || discardRef.current || gen !== genRef.current) return
+        if (!startSegmentRecorder(gen)) failRecording()
+      })
+    },
+    [failRecording, finalizeSegment, startSegmentRecorder]
+  )
+
   const finishRecording = useCallback(
     async (gen: number) => {
+      await cutRef.current
       await finalizeSegment()
       stopTracks()
       clearTimer()
-      clearSegmentTimer()
-      if (gen === genRef.current && !discardRef.current) {
-        setRecording(false)
-        setSeconds(0)
-        setInterim('')
-      }
-      await queueRef.current
-      stoppingRef.current = false
+      clearLevelTimer()
       if (gen !== genRef.current || discardRef.current) return
+      setRecording(false)
+      setSeconds(0)
+      setFinishing(true)
+      await queueRef.current
+      if (gen !== genRef.current || discardRef.current) return
+      stoppingRef.current = false
       activeRef.current = false
-      const claimed = claimedAtRef.current > 0 && stoppingAtRef.current >= claimedAtRef.current && stoppingAtRef.current - claimedAtRef.current <= CLAIM_WINDOW_MS
-      const text = joinedFinals()
-      finalsRef.current = []
-      claimedAtRef.current = 0
-      stoppingAtRef.current = 0
-      if (!claimed && text) onTextRef.current(text)
+      setFinishing(false)
     },
-    [clearSegmentTimer, clearTimer, finalizeSegment, joinedFinals, stopTracks]
+    [clearLevelTimer, clearTimer, finalizeSegment, stopTracks]
   )
 
   const start = useCallback(() => {
@@ -234,12 +284,8 @@ export function useDictation(options: {
     const gen = ++genRef.current
     discardRef.current = false
     stoppingRef.current = false
-    claimedAtRef.current = 0
-    stoppingAtRef.current = 0
     errorNotifiedRef.current = false
-    finalsRef.current = []
     queueRef.current = Promise.resolve()
-    setInterim('')
     startedAtRef.current = Date.now()
     setSeconds(0)
     startingRef.current = true
@@ -271,37 +317,37 @@ export function useDictation(options: {
       timerRef.current = window.setInterval(() => {
         setSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)))
       }, 250)
+      try {
+        const ctx = new AudioContext()
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = 1024
+        ctx.createMediaStreamSource(stream).connect(analyser)
+        void ctx.resume()
+        meterRef.current = { ctx, analyser, buffer: new Float32Array(analyser.fftSize), noise: SPEECH_FLOOR / NOISE_RATIO, lastTickAt: Date.now() }
+      } catch (e) {
+        failRecording(e)
+        return
+      }
       if (!startSegmentRecorder(gen)) {
         failRecording()
         return
       }
-      clearSegmentTimer()
-      segmentTimerRef.current = window.setInterval(() => {
-        void (async () => {
-          if (!activeRef.current || stoppingRef.current || discardRef.current || gen !== genRef.current) return
-          await finalizeSegment()
-          if (!activeRef.current || stoppingRef.current || discardRef.current || gen !== genRef.current) return
-          if (!startSegmentRecorder(gen)) failRecording()
-        })()
-      }, SEGMENT_MS)
+      clearLevelTimer()
+      levelTimerRef.current = window.setInterval(() => levelTick(gen), LEVEL_POLL_MS)
     })()
-  }, [clearSegmentTimer, clearTimer, failRecording, finalizeSegment, startSegmentRecorder])
+  }, [clearLevelTimer, clearTimer, failRecording, levelTick, startSegmentRecorder])
 
   const stop = useCallback(() => {
     if (!activeRef.current || stoppingRef.current) return
     stoppingRef.current = true
-    stoppingAtRef.current = Date.now()
-    clearSegmentTimer()
+    clearLevelTimer()
     void finishRecording(genRef.current)
-  }, [clearSegmentTimer, finishRecording])
+  }, [clearLevelTimer, finishRecording])
 
   const cancel = useCallback(() => {
     discardRef.current = true
     genRef.current++
-    finalsRef.current = []
-    claimedAtRef.current = 0
-    stoppingAtRef.current = 0
-    clearSegmentTimer()
+    clearLevelTimer()
     clearTimer()
     void finalizeSegment()
     activeRef.current = false
@@ -309,9 +355,9 @@ export function useDictation(options: {
     stopTracks()
     recorderRef.current = null
     setRecording(false)
+    setFinishing(false)
     setSeconds(0)
-    setInterim('')
-  }, [clearSegmentTimer, clearTimer, finalizeSegment, stopTracks])
+  }, [clearLevelTimer, clearTimer, finalizeSegment, stopTracks])
 
   useEffect(() => {
     return () => {
@@ -320,21 +366,14 @@ export function useDictation(options: {
       activeRef.current = false
       stoppingRef.current = false
       clearTimer()
-      clearSegmentTimer()
+      clearLevelTimer()
       void finalizeSegment()
       stopTracks()
       recorderRef.current = null
     }
-  }, [clearSegmentTimer, clearTimer, finalizeSegment, stopTracks])
+  }, [clearLevelTimer, clearTimer, finalizeSegment, stopTracks])
 
-  const peekFinalText = useCallback(() => {
-    if (!activeRef.current && !stoppingRef.current) return ''
-    claimedAtRef.current = Date.now()
-    setInterim('')
-    return joinedFinals()
-  }, [joinedFinals])
-
-  return { supported, recording, seconds, interim, start, stop, cancel, peekFinalText }
+  return { supported, recording, finishing, seconds, start, stop, cancel }
 }
 
 export function formatDictationTime(totalSeconds: number): string {
