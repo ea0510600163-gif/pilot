@@ -22,7 +22,7 @@ import ModelPicker from '@/components/ModelPicker'
 import ProjectPicker from '@/components/ProjectPicker'
 import { useStore } from '@/lib/store'
 import { buildComposerMessage, readImageFile, type ComposerImage } from '@/lib/composerSubmit'
-import { formatDictationTime, useDictation, type DictationError } from '@/lib/useDictation'
+import { formatDictationTime, useDictation } from '@/lib/useDictation'
 import { AddMenu, ComposerPalette, ComposerRefChips, skillsPlaceholder, useComposerKit } from '@/components/chat/ComposerKit'
 import { L, useLang } from '@/lib/i18n'
 import type { WorkspaceLayout } from '@/components/WorkspaceRail'
@@ -134,12 +134,6 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
 
   const draftKey = sessionId ? `nt.draft.${sessionId}` : null
 
-  const dictationErrorText = (code: DictationError): string =>
-    code === 'unsupported'
-      ? L(lang, 'الإملاء الصوتي غير متاح في هذا الإصدار من التطبيق', 'Voice dictation is not available in this app build')
-      : code === 'denied'
-        ? L(lang, 'رُفض إذن الميكروفون — اسمح بالوصول إلى الميكروفون ثم حاول مجددًا', 'Microphone permission denied — allow microphone access and try again')
-        : L(lang, 'تعذّر الإملاء الصوتي الآن — حاول مجددًا أو اكتب النص', 'Voice dictation failed — try again or type instead')
   const dictation = useDictation({
     lang,
     onText: (spoken) => {
@@ -152,7 +146,7 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
         return joined
       })
     },
-    onError: (code) => notify(dictationErrorText(code), 'error')
+    onError: (message) => notify(message, 'error')
   })
 
   const updateText = (value: string) => {

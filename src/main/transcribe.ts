@@ -1,10 +1,22 @@
 import { authHeaders, endpointUrl, isMadarEndpoint, resolveHeaderTemplates } from '@shared/endpoint'
-import { getKey, getProvider, getSettings } from './store/providers'
+import type { ProviderPublic } from '@shared/types'
+import { getKey, listProviders, getSettings } from './store/providers'
 
 const AUDIO_MODEL_RE = /whisper|transcri|speech/i
 const MAX_AUDIO_BASE64 = 32_000_000
+const DICTATION_UNAVAILABLE = 'dictation_unavailable'
 
-function pickAudioModel(provider: NonNullable<ReturnType<typeof getProvider>>): string {
+function canTranscribe(provider: ProviderPublic): boolean {
+  return provider.apiStyle !== 'anthropic' && !isMadarEndpoint(provider.baseUrl) && (provider.keyless === true || !!getKey(provider.id))
+}
+
+export function transcriptionProvider(): ProviderPublic | undefined {
+  const preferred = getSettings().defaultModel?.providerId
+  const providers = listProviders()
+  return [...providers.filter((p) => p.id === preferred), ...providers.filter((p) => p.id !== preferred)].find(canTranscribe)
+}
+
+function pickAudioModel(provider: ProviderPublic): string {
   const found = provider.models.find((m) => AUDIO_MODEL_RE.test(m.id))?.id
   if (found) return found
   try {
@@ -53,12 +65,8 @@ async function providerErrorDetail(res: Response, apiKey: string): Promise<strin
 export async function transcribeAudio(audioBase64: string, mimeType: string, lang: string): Promise<string> {
   if (!audioBase64) throw new Error('تسجيل صوتي فارغ — لم يصل أي صوت إلى الخادم')
   if (audioBase64.length > MAX_AUDIO_BASE64) throw new Error('التسجيل الصوتي كبير جداً')
-  const settings = getSettings()
-  const providerId = settings.defaultModel?.providerId
-  const provider = providerId ? getProvider(providerId) : undefined
-  if (!provider) throw new Error('لا يوجد مزوّد نماذج افتراضي — عيّن نموذجاً أولاً ثم حاول')
-  if (provider.apiStyle === 'anthropic') throw new Error('المزوّد الحالي لا يدعم تحويل الصوت إلى نص — اختر مزوّداً متوافقاً مع OpenAI (مثل OpenRouter أو OpenAI)')
-  if (isMadarEndpoint(provider.baseUrl)) throw new Error('المزوّد الحالي (Pilot) لا يحوّل الصوت إلى نص — اختر مزوّداً متوافقاً مع OpenAI (مثل OpenRouter أو OpenAI)')
+  const provider = transcriptionProvider()
+  if (!provider) throw new Error(DICTATION_UNAVAILABLE)
   const url = endpointUrl(provider.baseUrl, provider.apiStyle, 'transcriptions', provider.barePath)
   if (!url) throw new Error('عنوان المزوّد غير صالح')
   const buf = Buffer.from(audioBase64, 'base64')
@@ -72,7 +80,6 @@ export async function transcribeAudio(audioBase64: string, mimeType: string, lan
   const language = lang === 'en' ? 'en' : lang === 'ar' ? 'ar' : null
   if (language) form.append('language', language)
   const apiKey = provider.keyless ? '' : getKey(provider.id)
-  if (!provider.keyless && !apiKey) throw new Error('لا توجد مفاتيح للمزوّد الحالي — أضف مفتاح المزوّد ثم حاول')
   const res = await fetch(url, {
     method: 'POST',
     headers: { ...authHeaders(provider.apiStyle, provider.baseUrl, apiKey), ...resolveHeaderTemplates(provider.headers, apiKey) },

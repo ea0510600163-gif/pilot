@@ -58,7 +58,8 @@ test('Voice catalog filters by narration language and preserves sample IDs and d
   assert.equal(skip.voice, null)
 })
 test('Voice pricing uses whole provider units and rounds only to wallet precision', () => {
-  assert.deepEqual(voiceCost(7, 150000, 1000000), { milli: 1050, usd: 0.00105, reserve: 2 })
+  assert.deepEqual(voiceCost(58, 200000, 892000), { milli: 16256, usd: 0.0116, reserve: 17 })
+  assert.deepEqual(voiceCost(145, 200000, 892000), { milli: 40640, usd: 0.029, reserve: 41 })
   assert.equal(voiceCost(1, 1, 3000000).milli, 1)
   for (const n of [0, -1, NaN, Infinity, 0.5]) assert.throws(() => voiceCost(n, 10, 10))
   for (const patch of [{ voice: 'other' }, { text: ' ' }, { text: 'a'.repeat(2501) }, { speed: 2 }, { take: '../bad' }])

@@ -48,6 +48,8 @@ const transcribeCalls = []
 const TRANSCRIPTS = ['أول مقطع', 'ثاني مقطع', 'ثالث مقطع']
 let transcriptIdx = 0
 let getUserMediaCalls = 0
+let providerReady = true
+let transcribeFailure = null
 
 class FakeMediaRecorder {
   constructor(stream, opts) {
@@ -85,8 +87,10 @@ globalThis.window = {
   clearInterval: () => {},
   nt: {
     dictation: {
+      available: async () => providerReady,
       transcribe: async (b64, type, lang) => {
         transcribeCalls.push({ b64, type, lang })
+        if (transcribeFailure && transcribeCalls.length > 1) throw transcribeFailure
         return TRANSCRIPTS[transcriptIdx++] ?? 'زائد'
       }
     }
@@ -108,6 +112,8 @@ function resetHarness() {
   transcribeCalls.length = 0
   transcriptIdx = 0
   getUserMediaCalls = 0
+  providerReady = true
+  transcribeFailure = null
 }
 
 const flush = async () => { for (let k = 0; k < 10; k++) await new Promise((r) => setImmediate(r)) }
@@ -185,4 +191,41 @@ test('بدء مزدوج أثناء طلب الميكروفون لا يفتح م�
   await flush()
   assert.equal(getUserMediaCalls, 1)
   assert.equal(recordings.length, 1)
+})
+
+test('بلا مزوّد يحوّل الصوت لا يُفتح الميكروفون وتظهر طريقة التفعيل', async () => {
+  resetHarness()
+  providerReady = false
+  const errors = []
+  const opts = { lang: 'en', onText: () => {}, onError: (m) => errors.push(m) }
+  render(opts).start()
+  await flush()
+  assert.equal(getUserMediaCalls, 0)
+  assert.equal(render(opts).recording, false)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0], /Settings → Providers/)
+})
+
+test('فشل التفريغ يوقف التسجيل فوراً ويحفظ المفرّغ ويعرض السبب الحقيقي', async () => {
+  resetHarness()
+  transcribeFailure = new Error("Error invoking remote method 'dictation:transcribe': Error: HTTP 401: bad key")
+  const texts = []
+  const errors = []
+  const opts = { lang: 'ar', onText: (t) => texts.push(t), onError: (m) => errors.push(m) }
+  render(opts).start()
+  await flush()
+  const segCb = segmentCallback()
+  await segCb()
+  await flush()
+  await segCb()
+  await flush()
+  assert.equal(render(opts).recording, false)
+  assert.deepEqual(texts, ['أول مقطع'])
+  assert.equal(errors.length, 1)
+  assert.match(errors[0], /HTTP 401: bad key$/)
+  assert.doesNotMatch(errors[0], /remote method/)
+  const calls = transcribeCalls.length
+  await segCb()
+  await flush()
+  assert.equal(transcribeCalls.length, calls)
 })

@@ -143,6 +143,7 @@ const api: NtApi = {
     writeText: (text) => inv('clipboard:writeText', text)
   },
   dictation: {
+    available: () => inv('dictation:available'),
     transcribe: (audioBase64, mimeType, lang) => inv('dictation:transcribe', audioBase64, mimeType, lang)
   },
   voice: {

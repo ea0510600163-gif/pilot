@@ -244,6 +244,7 @@ export interface NtApi {
     writeText(text: string): Promise<boolean>
   }
   dictation: {
+    available(): Promise<boolean>
     transcribe(audioBase64: string, mimeType: string, lang: string): Promise<string>
   }
   voice: {
