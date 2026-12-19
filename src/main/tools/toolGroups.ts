@@ -12,8 +12,8 @@ interface Group {
 export const TOOL_GROUPS: Record<string, Group> = {
   desktop: { tools: ['computer', 'progress', 'verify_file'], purpose: 'real mouse/keyboard control of the Windows desktop on screenshots, launching and arranging apps and windows, the floating HUD checklist, on-disk file proof' },
   voice: { tools: ['voice_list','voice_select','voice_quote','voice_generate','voice_regenerate','voice_library'], purpose: 'Pilot Voice narration, dialects, playable samples, per-segment credit quotes, generation and recovery' },
-  montage: { tools: ['montage_probe','montage_analyze', 'montage_frame', 'montage_timeline', 'montage_loudness', 'montage_normalize'], purpose: 'video montage timeline (.agent/montage.json) rendered live in the Workbench Montage pane, media probing, still frames, loudness measurement and normalization' },
-  game: { tools: ['game_create', 'game_library', 'game_inspect', 'game_play', 'game_assets', 'game_scene'], purpose: 'browser 3D games: a bundled no-build game kit (Three.js, Rapier physics, character controller, HDRI lighting), a free CC0 asset library (KayKit rigged characters and props, Poly Haven photoreal models, HDRIs and textures), GLB inspection, a local game server for the preview, and the .agent/game.json scene rendered in the Workbench Game viewport' },
+  montage: { tools: ['stock_videos', 'stock_photos', 'montage_probe', 'montage_analyze', 'montage_frame', 'montage_timeline', 'montage_loudness', 'montage_normalize'], purpose: 'real Pixabay footage and stock photos, media probing, still frames, loudness measurement and the live, editable montage timeline' },
+  game: { tools: ['game_create', 'game_library', 'game_inspect', 'game_play', 'game_assets', 'game_scene'], purpose: 'browser games: classic Canvas 2D, stylized third-person 3D and realistic first-person 3D templates, Three.js and Rapier modules, CC0 KayKit and Poly Haven assets, GLB inspection, a local playtest server and a Workbench viewport for the .agent/game.json scene' },
   image: { tools: ['stock_photos', 'generate_image', 'image_quote', 'image_collection'], purpose: 'free real stock photos saved under assets/photos/, plus built-in image generation saved under generated/ with the shared collection at .agent/images.json rendered in the Workbench Image gallery; server-side credit reservation and settlement per image' },
   site: { tools: ['site_audit', 'site_tokens'], purpose: 'website design tokens (.agent/site.json) edited live in the Workbench Website pane and a static audit of a real HTML file' },
   app: { tools: ['app_targets', 'app_config'], purpose: 'per-platform app evidence tiers and the .agent/app.json configuration shown in the Workbench App pane' },
@@ -69,9 +69,10 @@ export function activeToolGroups(msgs: Msg[], mode: SessionMode, permission: Per
 }
 
 export function selectTools(tools: Tool[], active: Set<string>): Tool[] {
+  const loaded = new Set([...active].flatMap((g) => TOOL_GROUPS[g]?.tools ?? []))
   return tools.filter((t) => {
     const g = groupOfTool(t.name)
-    return !g || active.has(g)
+    return !g || active.has(g) || loaded.has(t.name)
   })
 }
 

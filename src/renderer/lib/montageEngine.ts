@@ -2,7 +2,7 @@ import { layers, sourceTime, type MontageTimeline, type MontageScene, type Motio
 
 import { duckWindows } from '@shared/editing'
 
-export type EngineAssets = Map<string, HTMLVideoElement | HTMLImageElement>
+export type EngineAssets = Map<string, HTMLVideoElement | HTMLImageElement | ImageBitmap>
 
 export function pose(sc: MontageScene, t: number): MotionPoint {
   const points = sc.motion
@@ -38,8 +38,9 @@ export function activeLayers(tl: MontageTimeline, t: number) {
   return layers(tl).filter((sc) => t >= sc.start! && t < sc.start! + sc.duration)
 }
 
-export function paint(ctx: CanvasRenderingContext2D, tl: MontageTimeline, t: number, assets: EngineAssets) {
+export function paint(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, tl: MontageTimeline, t: number, assets: EngineAssets) {
   const { width: w, height: h } = tl
+  const pixelScale = ctx.getTransform().a
   ctx.fillStyle = 'black'
   ctx.fillRect(0, 0, w, h)
   for (const sc of activeLayers(tl, t)) {
@@ -86,11 +87,11 @@ export function paint(ctx: CanvasRenderingContext2D, tl: MontageTimeline, t: num
           ') sepia(' +
           (sc.sepia ?? 0) +
           ') blur(' +
-          blur +
+          blur * pixelScale +
           'px)'
       if (sc.shadow) {
-        ctx.shadowBlur = sc.shadow
-        ctx.shadowOffsetY = sc.shadow * 0.3
+        ctx.shadowBlur = sc.shadow * pixelScale
+        ctx.shadowOffsetY = sc.shadow * pixelScale * 0.3
         ctx.shadowColor = 'rgba(0,0,0,.6)'
       }
       if (sc.kind === 'text') {
@@ -121,7 +122,7 @@ export function paint(ctx: CanvasRenderingContext2D, tl: MontageTimeline, t: num
           }
           ctx.fillStyle = sc.color ?? 'white'
           ctx.shadowColor = 'black'
-          ctx.shadowBlur = sc.shadow ?? size / 10
+          ctx.shadowBlur = (sc.shadow ?? size / 10) * pixelScale
           if (sc.stroke) {
             ctx.lineWidth = sc.stroke
             ctx.lineJoin = 'round'
@@ -133,8 +134,8 @@ export function paint(ctx: CanvasRenderingContext2D, tl: MontageTimeline, t: num
       } else {
         const media = assets.get(sc.id)
         if (!media) throw new Error('Missing asset: ' + sc.src)
-        const mw = 'videoWidth' in media ? media.videoWidth : media.naturalWidth
-        const mh = 'videoHeight' in media ? media.videoHeight : media.naturalHeight
+        const mw = 'videoWidth' in media ? media.videoWidth : 'naturalWidth' in media ? media.naturalWidth : media.width
+        const mh = 'videoHeight' in media ? media.videoHeight : 'naturalHeight' in media ? media.naturalHeight : media.height
         if (!mw || !mh) throw new Error('Invalid dimensions: ' + sc.src)
         const ratio = (sc.fit === 'contain' ? Math.min : Math.max)(w / mw, h / mh)
         if (sc.mask && sc.mask !== 'none') {
@@ -162,6 +163,106 @@ export function paint(ctx: CanvasRenderingContext2D, tl: MontageTimeline, t: num
   }
 }
 
+const SEEK_TIMEOUT_MS = 20000
+const mediaRequests = new WeakMap<HTMLMediaElement, AbortController>()
+const prerolls = new WeakMap<HTMLMediaElement, Promise<Error | null>>()
+
+export function mediaDuration(v: HTMLVideoElement | HTMLImageElement): number {
+  return 'duration' in v ? Number(v.dataset.duration ?? v.duration) : 0
+}
+
+export function mediaSource(v: HTMLMediaElement | HTMLImageElement): string {
+  return v.dataset.src ?? v.src
+}
+
+export function createMedia(src: string) {
+  const video = document.createElement('video')
+  video.crossOrigin = 'anonymous'
+  video.dataset.src = src
+  video.muted = true
+  video.playsInline = true
+  return video
+}
+
+function releaseMedia(v: HTMLMediaElement) {
+  prerolls.delete(v)
+  mediaRequests.get(v)?.abort()
+  if (!v.getAttribute('src')) return
+  v.pause()
+  v.removeAttribute('src')
+  v.load()
+}
+
+export function releaseAssets(assets: EngineAssets) {
+  for (const media of assets.values()) if ('pause' in media) releaseMedia(media)
+}
+
+function waitForMedia(v: HTMLMediaElement, ready: () => boolean, events: string[], update: () => void) {
+  mediaRequests.get(v)?.abort()
+  const controller = new AbortController()
+  mediaRequests.set(v, controller)
+  return new Promise<void>((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer)
+      controller.signal.removeEventListener('abort', cancel)
+      if (mediaRequests.get(v) === controller) mediaRequests.delete(v)
+      controller.abort()
+      if (error) reject(error)
+      else resolve()
+    }
+    const check = () => { if (ready()) finish() }
+    const fail = () => finish(new Error('Media failed to load or seek: ' + mediaSource(v)))
+    const cancel = () => finish(new DOMException('Media request cancelled', 'AbortError'))
+    const timer = window.setTimeout(fail, SEEK_TIMEOUT_MS)
+    const options = { signal: controller.signal }
+    controller.signal.addEventListener('abort', cancel, { once: true })
+    v.addEventListener('error', fail, options)
+    for (const event of events) v.addEventListener(event, check, options)
+    try {
+      update()
+      check()
+    } catch (error) {
+      finish(error as Error)
+    }
+  })
+}
+
+export async function readMediaDuration(v: HTMLMediaElement) {
+  try {
+    await waitForMedia(v, () => v.readyState >= 1, ['loadedmetadata'], () => {
+      v.preload = 'metadata'
+      v.src = mediaSource(v)
+    })
+    return v.duration
+  } finally {
+    releaseMedia(v)
+  }
+}
+
+async function positionMedia(v: HTMLMediaElement, sc: MontageScene, target: number, tolerance: number, alive: () => boolean) {
+  if (v.error) throw new Error('Media failed to load: ' + mediaSource(v))
+  if (!v.getAttribute('src') || v.readyState < 1) {
+    await waitForMedia(v, () => v.readyState >= 1, ['loadedmetadata'], () => {
+      v.preload = 'auto'
+      if (!v.getAttribute('src')) v.src = v.dataset.previewSrc ?? mediaSource(v)
+    })
+  }
+  if (!alive()) return
+  if (target >= v.duration && sc.kind === 'audio') {
+    v.pause()
+    return
+  }
+  if (target > v.duration + 0.05) throw new Error('Clip exceeds source: ' + sc.src)
+  const time = Math.min(target, Math.max(0, v.duration - 0.001))
+  const atTarget = () => Math.abs(v.currentTime - time) <= tolerance
+  const ready = () => v.readyState >= 2 && !v.seeking && atTarget()
+  if (!ready()) {
+    await waitForMedia(v, ready, ['seeked', 'loadeddata', 'canplay'], () => {
+      if (!atTarget()) v.currentTime = time
+    })
+  }
+}
+
 export async function syncMedia(
   tl: MontageTimeline,
   t: number,
@@ -170,42 +271,50 @@ export async function syncMedia(
   preview: boolean,
   alive = () => true
 ) {
-  const active = new Map(activeLayers(tl, t).map((sc) => [sc.id, sc]))
+  const ordered = layers(tl)
+  const active = ordered.filter((sc) => t >= sc.start! && t < sc.start! + sc.duration)
+  const byId = new Map(active.map((sc) => [sc.id, sc]))
+  const nextCut = playing ? Math.min(...ordered.filter((sc) => sc.start! > t && assets.has(sc.id) && sc.kind !== 'image').map((sc) => sc.start!)) : Infinity
+  const upcoming = nextCut - t <= 2 ? new Map(ordered.filter((sc) => sc.start === nextCut).map((sc) => [sc.id, sc])) : new Map<string, MontageScene>()
   await Promise.all(
     Array.from(assets, async ([id, v]) => {
       if (!('currentTime' in v)) return
-      const sc = active.get(id)
-      if (!playing || !sc) v.pause()
-      if (!sc) return
-      const local = t - sc.start!
-      const target = sourceTime(sc, local)
-      if (target >= v.duration && sc.kind === 'audio') {
-        v.pause()
+      const sc = byId.get(id)
+      if (!sc) {
+        const next = upcoming.get(id)
+        if (!next) releaseMedia(v)
+        else if (!prerolls.has(v)) {
+          v.pause()
+          const pending = positionMedia(v, next, sourceTime(next, 0), 0.00001, alive).then(
+            () => null,
+            (error: Error) => error
+          )
+          prerolls.set(v, pending)
+        }
         return
       }
-      if (target > v.duration + 0.05) throw new Error('Clip exceeds source: ' + sc.src)
-      const time = Math.min(target, Math.max(0, v.duration - 0.001))
+      if (!playing) v.pause()
+      const preroll = prerolls.get(v)
+      if (preroll) {
+        prerolls.delete(v)
+        if (playing) {
+          const error = await preroll
+          if (error) throw error
+        } else mediaRequests.get(v)?.abort()
+      }
+      if (!alive()) return
+      const local = t - sc.start!
+      const target = sourceTime(sc, local)
       v.playbackRate = sc.speed ?? 1
       v.muted = !preview || sc.volume === 0
       v.volume =
-        (sc.duck && duckWindows(sc, Array.from(active.values())).some(({ from, to }) => local >= from && local < to) ? 0.25 : 1) *
+        (sc.duck && duckWindows(sc, active).some(({ from, to }) => local >= from && local < to) ? 0.25 : 1) *
         Math.min(1, sc.volume ?? 1) *
         Math.min(1, sc.fadeIn ? local / sc.fadeIn : 1) *
         Math.min(1, sc.fadeOut ? (sc.duration - local) / sc.fadeOut : 1)
-      if (v.readyState < 2 || v.seeking || Math.abs(v.currentTime - time) > (playing && !v.paused ? 0.09 : 0.00001)) {
-        await new Promise<void>((resolve, reject) => {
-          const done = () => {
-            clearTimeout(timer)
-            v.removeEventListener('seeked', done)
-            if (v.readyState >= 2 && !v.seeking && Math.abs(v.currentTime - time) < 0.05) resolve()
-            else reject(new Error('Seek failed: ' + sc.src + ' @ ' + time))
-          }
-          const timer = window.setTimeout(done, 5000)
-          v.addEventListener('seeked', done)
-          v.currentTime = time
-        })
-      }
-      if (playing && alive() && v.paused) await v.play()
+      const tolerance = !playing ? 0.00001 : (v.paused ? Math.max(2 / tl.fps, 0.1) : sc.kind === 'audio' ? 0.35 : Infinity) * v.playbackRate
+      await positionMedia(v, sc, target, tolerance, alive)
+      if (playing && alive() && v.paused && target < v.duration) await v.play()
     })
   )
 }

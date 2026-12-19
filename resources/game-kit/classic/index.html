@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>متاهة الضوء — Light Maze</title>
+  <link rel="stylesheet" href="./style.css">
+  <style>
+    main { display: grid; place-content: center; justify-items: center; gap: var(--sp-3); height: 100%; }
+    .arcade-board { display: block; width: min(90vw, 66dvh, 640px); height: auto; border: 1px solid var(--line); border-radius: var(--radius); image-rendering: pixelated; touch-action: none; }
+    .arcade-controls { display: grid; grid-template-columns: repeat(4, 44px); gap: var(--sp-2); direction: ltr; }
+    .arcade-controls button { min-width: 0; min-height: 44px; padding: 0; }
+    .arcade-status { display: flex; gap: var(--sp-3); align-items: center; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="arcade-status" data-ui="hud" hidden>
+      <output class="hud-chip" data-hud="score"></output>
+      <button type="button" class="hud-btn" data-ui="pause"></button>
+    </div>
+    <canvas class="arcade-board" width="256" height="192" tabindex="0"></canvas>
+    <div class="arcade-controls" data-ui="touch" hidden>
+      <button type="button" class="ui-btn" data-move="ArrowLeft">←</button>
+      <button type="button" class="ui-btn" data-move="ArrowUp">↑</button>
+      <button type="button" class="ui-btn" data-move="ArrowDown">↓</button>
+      <button type="button" class="ui-btn" data-move="ArrowRight">→</button>
+    </div>
+  </main>
+  <div class="ui-menu" data-ui="menu" hidden></div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

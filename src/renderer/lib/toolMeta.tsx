@@ -220,6 +220,7 @@ const META: Record<string, Meta> = {
       return map[act] ?? `${act} ${tgt}${pos}`.trim()
     }
   },
+  stock_videos: { label: 'لقطات Pixabay', en: 'Pixabay footage', icon: Film, running: 'جارٍ جلب اللقطات', runningEn: 'Fetching footage', arg: (i) => short(s(i.query), 70) },
   montage_analyze: { label: 'تحليل اللقطات والصمت', en: 'Analyze shots and silence', icon: Film, arg: (i) => s(i.path) },
   montage_probe: { label: 'فحص وسائط', en: 'Probe media', icon: Film, arg: (i) => s(i.path) },
   montage_frame: { label: 'إطار من فيديو', en: 'Video frame', icon: Camera, arg: (i) => `${short(s(i.path), 40)} @${s(i.at)}s` },
@@ -258,7 +259,7 @@ export const TOOL_META_KEYS: readonly string[] = Object.keys(META)
 
 const CAT: Record<string, ToolCat> = {
   read_file: 'read', list_dir: 'read', list_projects: 'read', read_process_output: 'read', list_processes: 'read', skill_read: 'read', skill_list: 'read', load_tools: 'read', verify_file: 'read', montage_probe: 'read', montage_analyze: 'read', montage_loudness: 'read', site_audit: 'read', app_targets: 'read', voice_list: 'read', voice_select: 'read', voice_quote: 'read', voice_library: 'read', voice_generate: 'edit', voice_regenerate: 'edit', image_quote: 'read', image_collection: 'read', game_inspect: 'read',
-  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit', montage_frame: 'edit', montage_timeline: 'edit', montage_normalize: 'edit', game_assets: 'edit', game_scene: 'edit', game_create: 'edit', game_library: 'edit', site_tokens: 'edit', app_config: 'edit', generate_image: 'edit', stock_photos: 'edit',
+  write_file: 'edit', edit_file: 'edit', apply_patch: 'edit', delete_path: 'edit', move_path: 'edit', make_dir: 'edit', skill_save: 'edit', skill_delete: 'edit', montage_frame: 'edit', montage_timeline: 'edit', montage_normalize: 'edit', game_assets: 'edit', game_scene: 'edit', game_create: 'edit', game_library: 'edit', site_tokens: 'edit', app_config: 'edit', generate_image: 'edit', stock_photos: 'edit', stock_videos: 'edit',
   grep: 'search', glob: 'search',
   run_command: 'shell', send_process_input: 'shell', stop_process: 'shell',
   web_search: 'web', web_fetch: 'web', web_open: 'web', publish_site: 'web',

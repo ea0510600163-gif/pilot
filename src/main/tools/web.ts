@@ -1,4 +1,6 @@
+import { createHash, randomUUID } from 'crypto'
 import { lookup } from 'dns/promises'
+import { ACCOUNT_PUBLISHABLE_KEY, ACCOUNT_SERVICE_URL } from '../../shared/accountService'
 import { clip } from '../util/index'
 import { isAppPort } from '../ports'
 import { preview } from '../preview/index'
@@ -16,7 +18,6 @@ const decode = (s: string) =>
       const c = hex ? parseInt(hex, 16) : Number(dec)
       return c >= 1 && c <= 0x10ffff ? String.fromCodePoint(c) : ''
     })
-const strip = (s: string) => decode(s.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
 
 function htmlToText(html: string, baseUrl = ''): string {
   const pres: string[] = []
@@ -53,7 +54,7 @@ function htmlToText(html: string, baseUrl = ''): string {
   return s.trim()
 }
 
-interface Hit { title: string; url: string; snippet: string }
+interface Hit { title: string; url: string; snippet: string; published: string }
 
 async function readCapped(res: Response, max: number, charset = 'utf-8'): Promise<{ text: string; hitCap: boolean }> {
   if (!res.body) return { text: '', hitCap: false }
@@ -84,7 +85,6 @@ async function readCapped(res: Response, max: number, charset = 'utf-8'): Promis
   return { text: out.slice(0, max), hitCap }
 }
 
-const SEARCH_HTML_MAX = 1_500_000
 const FETCH_HOPS = 5
 
 async function assertPublicUrl(raw: string): Promise<URL> {
@@ -123,89 +123,43 @@ async function fetchPublic(rawUrl: string, headers: Record<string, string>, sign
   throw new Error(`تجاوز الرابط الحد الأقصى لسلسلة التحويلات (${FETCH_HOPS})`)
 }
 
-async function ddg(q: string, signal: AbortSignal): Promise<Hit[]> {
-  const res = await fetch('https://html.duckduckgo.com/html/', {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA },
-    body: new URLSearchParams({ q }).toString(),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
-  })
-  if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`)
-  const { text: html } = await readCapped(res, SEARCH_HTML_MAX)
-  const hits: Hit[] = []
-  const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(html)) && hits.length < 25) {
-    let url = decode(m[1])
-    const u = /uddg=([^&]+)/.exec(url)
-    if (u) {
-      try {
-        url = decodeURIComponent(u[1])
-      } catch {}
-    } else if (url.startsWith('//')) url = 'https:' + url
-    hits.push({ title: strip(m[2]), url, snippet: strip(m[3] ?? '') })
-  }
-  return hits
-}
-
-async function bing(q: string, signal: AbortSignal): Promise<Hit[]> {
-  const res = await fetch('https://www.bing.com/search?q=' + encodeURIComponent(q), { headers: { 'user-agent': UA }, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
-  if (!res.ok) throw new Error(`Bing HTTP ${res.status}`)
-  const { text: html } = await readCapped(res, SEARCH_HTML_MAX)
-  const hits: Hit[] = []
-  const re = /<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<p[^>]*>([\s\S]*?)<\/p>)?[\s\S]*?<\/li>/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(html)) && hits.length < 25) hits.push({ title: strip(m[2]), url: decode(m[1]), snippet: strip(m[3] ?? '') })
-  return hits
-}
-
 export const webTools: Tool[] = [
   {
     name: 'web_search',
     parallel: true,
-    description: 'Search the public web and return ranked hits, each with title, URL and snippet. DuckDuckGo and Bing are queried in parallel and merged. A query built from distinctive keywords (entity + topic + version or year) matches more precisely than a full sentence, and every hit is a reference only — the page body itself arrives from web_fetch on that URL.',
-    schema: schema(
-      {
-        query: { type: 'string', description: 'Search query — distinctive keywords (entity + topic + version or year) match more precisely than a full sentence' },
-        max_results: { type: 'number', description: 'Maximum hits to return (default 10, max 25)' },
-        allowed_domains: { type: 'array', items: { type: 'string' }, description: 'Optional domain suffixes to keep (e.g. ["github.com", "docs.rs"])' }
-      },
-      ['query']
-    ),
+    description: 'Searches Exa Lite and returns ranked public source URLs, titles, excerpts and publication dates when available. Uses Pilot credits and reports the charge. Optional domain filters narrow results. web_fetch reads a selected page.',
+    schema: schema({
+      query: { type: 'string', minLength: 1, maxLength: 500, description: 'Description of the information to find on the public web' },
+      max_results: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of results (default 10)' },
+      allowed_domains: { type: 'array', maxItems: 15, items: { type: 'string' }, description: 'Optional domain filters, such as github.com or gov.sa' }
+    }, ['query']),
     async run(i, ctx) {
-      const q = String(i.query)
-      const settled = await Promise.allSettled([ddg(q, ctx.signal), bing(q, ctx.signal)])
-      let hits: Hit[] = []
-      const errs: string[] = []
-      const seen = new Set<string>()
-      for (const r of settled) {
-        if (r.status === 'fulfilled') {
-          for (const h of r.value) {
-            if (seen.has(h.url)) continue
-            seen.add(h.url)
-            hits.push(h)
-          }
-        } else errs.push((r.reason as Error).message)
+      const { accountAccessToken } = await import('../account')
+      const token = await accountAccessToken()
+      if (!token) return fail('البحث عبر Exa يحتاج تسجيل الدخول بحساب Pilot.')
+      const requestId = ctx.callId
+        ? createHash('sha256').update(JSON.stringify(['web_search', ctx.sessionId, ctx.callId])).digest('hex').slice(0, 32)
+          .replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5')
+        : randomUUID()
+      const response = await fetch(`${ACCOUNT_SERVICE_URL}/functions/v1/nt-search`, {
+        method: 'POST',
+        headers: { apikey: ACCOUNT_PUBLISHABLE_KEY, authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...i, request_id: requestId }),
+        signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(35_000)])
+      })
+      const data = await response.json().catch(() => null) as { results?: Hit[]; credits?: number; error?: string; required?: number; available?: number } | null
+      if (!response.ok || !Array.isArray(data?.results)) {
+        if (response.status === 404 || data?.error === 'search_disabled') return fail('البحث عبر Exa غير مفعّل على خادم Pilot.')
+        if (response.status === 402) return fail(`رصيد البحث غير كافٍ. المطلوب ${data?.required ?? '—'} والمتاح ${data?.available ?? '—'} نقطة.`)
+        if (data?.error === 'provider_out_of_credits') return fail('رصيد البحث لدى Exa غير متاح حاليًا.')
+        if (data?.error === 'search_usage_pending') return fail(`نتيجة البحث بانتظار تسوية الاستهلاك. مرجع الطلب ${requestId}.`)
+        return fail(`تعذّر البحث عبر Exa (${data?.error ?? response.status}). مرجع الطلب ${requestId}.`)
       }
-      const domains: string[] = Array.isArray(i.allowed_domains) ? i.allowed_domains.map((d: unknown) => String(d)).filter(Boolean) : []
-      if (domains.length)
-        hits = hits.filter((h) => {
-          try {
-            const host = new URL(h.url).hostname.toLowerCase()
-            return domains.some((d) => host === d.toLowerCase().replace(/^www\./, '') || host.endsWith(`.${d.toLowerCase().replace(/^www\./, '')}`))
-          } catch {
-            return false
-          }
-        })
-      const beforeFilter = hits.length
-      hits = hits.slice(0, Math.min(Math.max(Number(i.max_results) || 10, 1), 25))
-      if (!hits.length)
-        return fail(
-          beforeFilter
-            ? `أرجعت محركات البحث ${beforeFilter} نتيجة لكن مرشّح allowed_domains (${domains.join(', ')}) استبعدها كلها. وسّع المرشّح أو احذفه ثم أعد البحث.`
-            : `لم تُرجع محركات البحث نتائج${errs.length ? ` (${errs.join('؛ ')})` : ''}. جرّب صياغة أخرى أو web_fetch لصفحة التوثيق مباشرة.`
-        )
-      return ok(hits.map((h, k) => `${k + 1}. ${h.title}\n   ${h.url}\n   ${h.snippet}`).join('\n') + (errs.length ? `\n(ملاحظة: تعذّر أحد محركي البحث: ${errs.join('؛ ')} — النتائج أعلاه من المحرك الآخر فقط.)` : ''))
+      const lines = data.results.map((hit, index) =>
+        [`${index + 1}. ${hit.title}${hit.published ? ` (${hit.published})` : ''}`, hit.url, hit.snippet].filter(Boolean).join('\n'))
+      if (!lines.length) lines.push('لم يرجع Exa نتائج مطابقة.')
+      lines.push(`Exa Lite · الاستخدام: ${data.credits} نقطة.`)
+      return ok(lines.join('\n'))
     }
   },
   {

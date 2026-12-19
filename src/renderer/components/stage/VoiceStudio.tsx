@@ -6,6 +6,31 @@ import { voices, type VoiceClip, type VoicePrice } from '../../../../supabase/fu
 
 let playing: HTMLAudioElement | undefined
 
+const RETRY_CODES = ['settlement_pending', 'recoverable_download', 'reconciliation_required', 'usage_pending', 'release_pending', 'settlement_unavailable']
+const SERVICE_CODES = ['voice_unconfigured', 'provider_limit', 'rate_changed', 'voice_unavailable', 'plan_missing', 'paid_plan_required', 'calibration_required']
+
+function voiceError(raw: string, t: (ar: string, en: string) => string): { text: string; retake: boolean } {
+  const code = raw.match(/([a-z_0-9]+)\s*$/)?.[1] ?? ''
+  const has = (list: string[]) => list.includes(code)
+  if (code === 'private_trial')
+    return { retake: false, text: t('التسجيل حاليًا في تجربة خاصة. تقدر تسمع العينات أو تستورد تسجيلك.', 'Recording is in private trial. Preview samples or import a recording.') }
+  if (code === 'insufficient_credits')
+    return { retake: false, text: t('رصيدك ما يكفي لهذا التسجيل. اشحن رصيدك أو قصّر النص.', 'Not enough credits for this recording. Top up or shorten the script.') }
+  if (code === 'quote_changed')
+    return { retake: false, text: t('تغيّر السعر قبل التسجيل. راجع التقدير الجديد ثم سجّل.', 'The price changed before recording. Review the new estimate, then record.') }
+  if (code === 'rate_limited' || code === 'daily_limit')
+    return { retake: false, text: t('وصلت حد الطلبات مؤقتًا. حاول بعد قليل.', 'Request limit reached for now. Try again shortly.') }
+  if (code === 'test_budget_exhausted')
+    return { retake: false, text: t('انتهت حصة تجربة الأصوات الحالية.', 'The current voice trial allowance is used up.') }
+  if (code === 'voice_failed' || code === 'voice_unknown' || code.startsWith('provider_') || code === 'invalid_audio')
+    return { retake: true, text: t('تعذّر تسجيل هذا الأداء ولم يُخصم منك شيء. اطلب أداءً جديدًا.', 'This take could not be recorded and nothing was charged. Request a new take.') }
+  if (has(RETRY_CODES))
+    return { retake: false, text: t('التسجيل لم يكتمل بعد. اضغط تسجيل مرة ثانية بنفس النص لاسترجاعه دون خصم مكرر.', 'The recording is still settling. Record again with the same script to retrieve it without a second charge.') }
+  if (has(SERVICE_CODES))
+    return { retake: false, text: t('خدمة التسجيل غير متاحة الآن ولم يُخصم منك شيء. حاول لاحقًا.', 'Recording is unavailable right now and nothing was charged. Try again later.') }
+  return { retake: false, text: t('تعذّر إتمام العملية', 'Request failed') + ' · ' + raw.replace(/^Error: /, '').replace(/Error invoking remote method '[^']+': (Error: )?/, '') }
+}
+
 export function rememberVoice(key: string, id: string) {
   localStorage.setItem('nt.voice.' + key, id)
   window.dispatchEvent(new CustomEvent('nt-voice-choice', { detail: key }))
@@ -110,6 +135,11 @@ export default function VoiceStudio({ sid, add }: { sid: string; add: (clip: Voi
   const [message, setMessage] = useState('')
   const [urls, setUrls] = useState<Record<string, string>>({})
   const input = { voice, text, speed, take }
+  const failure = error ? voiceError(error, t) : undefined
+  const voiceName = (id: string) => {
+    const v = voices.find((x) => x.id === id)
+    return v ? t(v.ar, v.en) : id
+  }
   const valid = !!text.trim() && Array.from(text).length <= 2500
   useEffect(() => {
     if (!open) return
@@ -170,7 +200,12 @@ export default function VoiceStudio({ sid, add }: { sid: string; add: (clip: Voi
       setPrice({ ...price, cached: true, credits: 0 })
       if (useStore.getState().sessionId === sid) add(clip)
     } catch (e) {
-      setError(String(e))
+      const raw = String(e)
+      setError(raw)
+      if (raw.endsWith('quote_changed')) {
+        setPrice(undefined)
+        await window.nt.voice.quote(input).then(setPrice, (q: unknown) => setError(String(q)))
+      }
     } finally {
       setPending(false)
     }
@@ -252,7 +287,7 @@ export default function VoiceStudio({ sid, add }: { sid: string; add: (clip: Voi
             >
               {t('استعادة الافتراضي', 'Reset')}
             </button>
-            {price?.cached && (
+            {(price?.cached || failure?.retake) && (
               <button type="button" className="btn btn-ghost" onClick={() => setTake(crypto.randomUUID())}>
                 {t('طلب أداء جديد', 'Quote a new take')}
               </button>
@@ -274,17 +309,13 @@ export default function VoiceStudio({ sid, add }: { sid: string; add: (clip: Voi
             </button>
           </div>
           {message && <span role="status">{message}</span>}
-          {error && (
-            <span role="alert">
-              {error.includes('private_trial') ? t('التسجيل حاليًا في تجربة خاصة. تقدر تسمع العينات أو تستورد تسجيلك.','Recording is in private trial. Preview samples or import a recording.') : t('تعذّر إتمام العملية', 'Request failed')+' · '+error}
-            </span>
-          )}
+          {failure && <span role="alert">{failure.text}</span>}
           {clips.length > 0 && <strong>{t('تسجيلات المشروع', 'Saved recordings')}</strong>}
           {clips.map((clip) => (
             <div className="montage-head" key={clip.id}>
               {urls[clip.id] && <VoiceSample id={clip.voice} src={urls[clip.id]} />}
               <span>
-                {clip.voice} · {clip.duration.toFixed(2)}
+                {voiceName(clip.voice)} · {clip.duration.toFixed(2)}
                 {t('ث', 's')} · {clip.id.slice(0, 6)} · {clip.units} {t('وحدة', 'units')}
               </span>
               <button type="button" className="btn btn-ghost" onClick={() => add(clip)}>

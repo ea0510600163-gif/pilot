@@ -42,7 +42,7 @@ NT Studio بيئة عمل مكتبية عامة على Windows، تمنح نمو
 ## 3. البنية
 
 ```
-src/shared/              عقود مشتركة بين العمليتين (21 ملفاً)
+src/shared/              عقود مشتركة بين العمليتين
   types.ts                 Settings، SessionMode (studio/agent)، PermissionMode (5)، ChatItem، ComputerState …
   ipc.ts                   EVENT_CHANNELS وواجهة NtApi (منها sessions.setPermissionMode وdictation وmontage/game/site/appConfig)
   endpoint.ts              بناء عنوان كل مزوّد وترويسة مصادقته من نوع الواجهة
@@ -69,7 +69,7 @@ src/main/
   config.ts                الافتراضيات والحدود
   logger.ts ports.ts       السجل الدوّار والمنافذ
   account.ts accountSync.ts  الحساب والمحفظة وتفعيل الترخيص ومزامنة المحادثات السحابية
-  transcribe.ts            تفريغ الصوت للإملاء عبر مزوّد المستخدم
+  transcribe.ts            تفريغ الصوت للإملاء عبر أول مزوّد متوافق مع OpenAI لديه مفتاح (مزوّد النموذج الافتراضي أولاً)؛ مزوّد Pilot وAnthropic لا يفرّغان الصوت، و`dictation.available` يُفحص قبل فتح الميكروفون
   agent/
     loop.ts                الحلقة: نداء النموذج ← الأدوات ← النتائج
     toolExecutor.ts        تحقق ثم موافقة ثم تشغيل مع مهلة
@@ -94,6 +94,7 @@ src/main/
     toolGroups.ts          مجموعات الأدوات المؤجلة وأداة load_tools (الأساسية ومنها الوكلاء الفرعيون وsuggest_next تُرسل دائماً، والمتخصصة عند الحاجة)
     voice.ts               أدوات اختيار صوت التعليق وتسعيره وحفظ تسجيلات المشروع عبر MCP
     montage.ts game.ts site.ts app.ts  أدوات ورش الإنشاء الأربع (فيديو ولعبة وموقع وتطبيق)
+    montageStream.ts       فك المقاطع تدريجياً وترحيل الإطارات إلى FFmpeg عبر الأنابيب
   game/                    استوديو الألعاب: glb.ts (قراءة وحزم وفحص GLB) وlibrary.ts (مكتبة CC0 من Poly Haven وKayKit مع سجل .agent/assets.json)
                            وkaykitCatalog.json (يولّده scripts/build-kaykit-catalog.mjs) وkit.ts (نسخ المحرك والقالب) وserver.ts (خادم 127.0.0.1 لتشغيل اللعبة)
   desktop/
@@ -127,12 +128,13 @@ src/renderer/
   styles.css               نظام التصميم كاملاً
   lib/store.ts             Zustand: الحالة ومعالجة أحداث الوكيل (Tab وSettingsTab)
   lib/welcomeTour.ts       جولة البداية وجولات الصفحات ونصوص نورة بالعربية والإنجليزية
+  lib/montageEncode.ts     ترميز H.264 عبر WebCodecs قبل تغليف الفيديو ومزج الصوت
   assets/voice-samples/     عينات مسجلة محليًا لكل صوت بحسب معرّفه
   assets/tour/             تسجيلات الجولة المحلية بحسب اللغة ومعرّف الخطوة ومنها montage.mp3 لاستيراد الوسائط وتحريرها
   lib/groups.ts            تجميع المحادثة في أدوار ومجموعات
   lib/toolMeta.tsx         اسم وأيقونة وتصنيف كل أداة
   lib/i18n.tsx lang.ts theme.tsx  اللغة والسمة
-  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine (تركيب طبقات الوسائط وتحريكها ومزامنة الصوت) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses (عشرون ملف PNG شفافاً في assets/robot، لكل وضعية حركة في styles.css ونقطتا تماس الإصبع والقلم في robotContact) وrobotVoice (جمل الروبوت الصوتية من assets/voice بلغة الواجهة بلا تداخل أو تكرار مزعج) وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
+  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine (تركيب طبقات الوسائط وتحريكها ومزامنة الصوت) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses (عشرون ملف PNG شفافاً في assets/robot، لكل وضعية حركة في styles.css ونقطتا تماس الإصبع والقلم في robotContact) وrobotVoice (جمل الروبوت الصوتية من assets/voice بلغة الواجهة أثناء التحكم بالكمبيوتر فقط، بلا تداخل ولا تكرار متتالٍ لنفس التسجيل، وتُسكت أثناء الجولة) وskillDisplay وskillTone وuseDictation (الإملاء الصوتي: مقاطع 5 ثوانٍ، ويتوقف عند أول فشل مع حفظ ما فُرّغ وعرض السبب الحقيقي)
   components/
     AccountGate.tsx AccountChip.tsx  بوابة تسجيل الدخول وشريحة الحساب
     WelcomeTour.tsx        حركة الروبوت والتظليل وتشغيل الشرح داخل الواجهة
@@ -172,10 +174,10 @@ supabase/functions/nt-voice/index.ts  موصل Pilot Voice عبر MCP والتس
 supabase/migrations/20261218212000_pilot_voice.sql  حجوزات الصوت والتسجيلات المحمية
 tests/core/welcomeTour.test.mjs  تحقق من تسجيلات الجولة وعناصرها باللغتين
 tests/voice.test.mjs      اختبار الخيارات والتسعير وحفظ الأداء
-supabase/                خلفية الحساب والفوترة (26 ملفاً: 9 هجرات و7 دوال Edge و_shared)
+supabase/                خلفية الحساب والفوترة: migrations/ ودوال Edge العشر (منها nt-chat وnt-voice وnt-image وnt-photos وnt-search للبحث عبر Exa) و_shared
 tests/                   register-hooks.mjs وhelpers/ (منها electronHooks.mjs: بديل electron للاختبارات) + حزمة الاختبار الكاملة (مونتاج ولعبة وموقع وتطبيق وفحوص حيّة)
   core/                  الحزمة السريعة: البوابة والأمان والجلسات والمزوّدون والحماية البصرية (بلا نوافذ ولا شبكة)
-resources/game-kit/      محرك الألعاب بلا بناء (engine/) وقالب المغامرة (template/) وقائمة أصوله (template.json)؛ يُشحن عبر extraResources
+resources/game-kit/      قالب Canvas 2D (classic/index.html وclassic/src/main.js)، وقالب المغامرة (template/ وtemplate.json)، وقالب الاستكشاف الواقعي (realistic/src/main.js وrealistic.json)، ومحرك ومكوّنات مشتركة في engine/؛ يُشحن عبر extraResources
 scripts/                 verify-agent-fixes.mjs وcheck-billing-parse.mjs وpreview-server.mjs وmake-ico.mjs وbuild-kaykit-catalog.mjs
 ```
 

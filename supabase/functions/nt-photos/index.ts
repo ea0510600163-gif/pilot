@@ -1,4 +1,5 @@
 import { env, json, preflight } from '../_shared/util.ts'
+import { verifiedUser } from '../_shared/billing.ts'
 
 type Orientation = 'landscape' | 'portrait' | 'square'
 
@@ -13,8 +14,18 @@ interface Photo {
   page: string
 }
 
+interface Video extends Photo {
+  id: number
+  duration: number
+  size: number
+}
+
 const UA = 'Pilot/1.0 (+https://pilotdesktop.com)'
 const MAX_RESULTS = 12
+const PIXABAY_LICENSE = 'Pixabay Content License'
+const VIDEO_CACHE_MS = 24 * 60 * 60 * 1000
+const VIDEO_SIZE_LIMIT = 80 * 1024 * 1024
+const videoCache = new Map<string, { expires: number; result: Promise<Video[]> }>()
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v : ''
@@ -24,10 +35,51 @@ function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
-function fitsOrientation(p: Photo, orientation: Orientation | ''): boolean {
+function fitsOrientation(p: Pick<Photo, 'width' | 'height'>, orientation: Orientation | ''): boolean {
   if (!orientation || !p.width || !p.height) return true
   const r = p.width / p.height
   return orientation === 'landscape' ? r > 1.15 : orientation === 'portrait' ? r < 0.87 : r >= 0.87 && r <= 1.15
+}
+
+async function pixabayVideos(key: string, query: string): Promise<Video[]> {
+  const url = new URL('https://pixabay.com/api/videos/')
+  url.searchParams.set('key', key)
+  url.searchParams.set('q', query)
+  url.searchParams.set('video_type', 'film')
+  url.searchParams.set('safesearch', 'true')
+  url.searchParams.set('per_page', '30')
+  const res = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(15_000) })
+  if (!res.ok) throw new Error(`pixabay_${res.status}`)
+  const data = (await res.json()) as { hits?: Array<Record<string, unknown> & { videos?: Record<string, Record<string, unknown>> }> }
+  return (data.hits ?? []).flatMap((hit) => {
+    const id = num(hit.id)
+    const duration = num(hit.duration)
+    const page = str(hit.pageURL)
+    const renditions = hit.videos ?? {}
+    const stream = ['medium', 'large', 'small', 'tiny'].map((quality) => renditions[quality]).find((item) =>
+      item && str(item.url) && num(item.width) > 0 && num(item.height) > 0 && num(item.size) > 0 && num(item.size) <= VIDEO_SIZE_LIMIT)
+    if (!id || !duration || !page || !stream) return []
+    return [{
+      id, duration, page, url: str(stream.url), width: num(stream.width), height: num(stream.height), size: num(stream.size),
+      alt: str(hit.tags), author: str(hit.user), source: 'pixabay', license: PIXABAY_LICENSE
+    }]
+  })
+}
+
+async function cachedVideos(key: string, query: string): Promise<Video[]> {
+  const now = Date.now()
+  const cached = videoCache.get(query)
+  if (cached && cached.expires > now) return cached.result
+  for (const [id, value] of videoCache) if (value.expires <= now) videoCache.delete(id)
+  if (videoCache.size >= 512) throw new Error('search_capacity_reached')
+  const result = pixabayVideos(key, query)
+  videoCache.set(query, { expires: now + VIDEO_CACHE_MS, result })
+  try {
+    return await result
+  } catch (error) {
+    videoCache.delete(query)
+    throw error
+  }
 }
 
 async function pixabay(key: string, query: string, orientation: Orientation | '', count: number): Promise<Photo[]> {
@@ -89,6 +141,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const count = Math.min(MAX_RESULTS, Math.max(1, Math.trunc(num(body.count)) || 6))
 
   const key = env('PIXABAY_API_KEY')
+  if (body.kind === 'video') {
+    try {
+      if (!await verifiedUser(req)) return json({ error: 'unauthorized' }, 401)
+      if (!key) return json({ error: 'pixabay_not_configured' }, 503)
+      const videos = (await cachedVideos(key, query.slice(0, 100).replace(/\s+/g, ' ').toLowerCase()))
+        .filter((video) => fitsOrientation(video, orientation))
+      return json({ videos: videos.slice(0, count), provider: 'pixabay' })
+    } catch (error) {
+      const code = error instanceof Error ? error.message : ''
+      return json({ error: /^(?:pixabay_\d{3}|search_capacity_reached|auth_service_unavailable)$/.test(code) ? code : 'video_search_failed' }, 502)
+    }
+  }
   const errors: string[] = []
   if (key) {
     try {

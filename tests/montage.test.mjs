@@ -22,6 +22,12 @@ const TYPE_ONLY = new Set([
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === '../account' && context.parentURL?.endsWith('/tools/montage.ts')) {
+      return nextResolve('data:text/javascript,export const accountAccessToken = async () => "montage-test-token"', context)
+    }
+    if (specifier === '../_shared/billing.ts' && context.parentURL?.endsWith('/nt-photos/index.ts')) {
+      return nextResolve('data:text/javascript,export const verifiedUser = async (request) => request.headers.get("authorization") === "Bearer montage-test-token"', context)
+    }
     let s = specifier
     if (s.startsWith('@shared/')) s = new URL('src/shared/' + s.slice('@shared/'.length) + '.ts', ROOT).href
     else if (s.startsWith('@/')) s = new URL('src/renderer/' + s.slice(2) + '.ts', ROOT).href
@@ -46,7 +52,7 @@ registerHooks({
 })
 
 const montageMod = await import(ROOT + '/src/main/tools/montage.ts')
-const { montageTools, parseTimeline, writeTimelineFile, ffmpegResolution, assembleFrames, prepareTimelineExport, failExportJob } =
+const { montageTools, parseTimeline, writeTimelineFile, ffmpegResolution, montagePreviewUrl, resolveAssetToken, readExportClips, writeExportFrames, finishExportJob, prepareTimelineExport, failExportJob } =
   montageMod
 const { layers, sceneStartTimes, timelineDuration, splitScene, sourceTime } = await import(ROOT + '/src/shared/montage.ts')
 const { DEFAULT_SKILL_FILES } = await import(ROOT + '/src/main/agent/skills.ts')
@@ -115,6 +121,55 @@ function genClip(dir, name = 'clip.mp4', withAudio = true) {
   }
   return out
 }
+
+test('stock videos use the authenticated search, cache the results and import a playable attributed clip', { skip: mediaSkip }, async (t) => {
+  const dir = fixture()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const bytes = readFileSync(genClip(dir, 'sample.mp4', false))
+  const url = 'https://cdn.pixabay.com/video/sample.mp4'
+  const page = 'https://pixabay.com/videos/id-42/'
+  let handle
+  let providerRequests = 0
+  let downloads = 0
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    const requested = new URL(target)
+    if (requested.pathname === '/functions/v1/nt-photos') return handle(new Request(requested, init))
+    if (requested.origin === 'https://pixabay.com' && requested.pathname === '/api/videos/') {
+      providerRequests++
+      assert.equal(requested.searchParams.get('video_type'), 'film')
+      assert.equal(requested.searchParams.get('q'), 'coffee beans roasting')
+      return Response.json({ hits: [{ id: 42, pageURL: page, user: 'Creator', duration: 6, videos: { medium: { url, width: 640, height: 360, size: bytes.length } } }] })
+    }
+    assert.equal(requested.href, url)
+    downloads++
+    return new Response(bytes)
+  })
+  globalThis.Deno = { env: { get: () => 'test-key' }, serve: (handler) => { handle = handler } }
+  t.after(() => { delete globalThis.Deno })
+  await import('../supabase/functions/nt-photos/index.ts')
+  const request = new Request('https://example.com', { method: 'POST', body: JSON.stringify({ kind: 'video', query: 'coffee beans roasting' }) })
+  assert.equal((await handle(request)).status, 401)
+  assert.equal(providerRequests, 0)
+  const stock = tool('stock_videos')
+  const input = { query: 'Coffee beans roasting', orientation: 'landscape' }
+  const result = await stock.run(input, ctxFor(dir))
+  assert.equal(result.isError, undefined, result.content)
+  const [asset] = JSON.parse(result.content).clips
+  assert.equal(asset.duration, 6)
+  assert.equal(asset.src, 'media/pixabay-42.mp4')
+  assert.equal(asset.page, page)
+  assert.equal(asset.author, 'Creator')
+  assert.deepEqual(readFileSync(join(dir, asset.src)), bytes)
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, `${asset.src}.json`), 'utf8')), asset)
+  const listed = await tool('montage_timeline').run({ action: 'media' }, ctxFor(dir))
+  assert.ok(JSON.parse(listed.content).includes(asset.src), listed.content)
+  const repeat = await stock.run(input, ctxFor(dir))
+  assert.equal(repeat.isError, undefined, repeat.content)
+  const portrait = await stock.run({ ...input, orientation: 'portrait' }, ctxFor(dir))
+  assert.deepEqual(JSON.parse(portrait.content).clips, [])
+  assert.equal(providerRequests, 1)
+  assert.equal(downloads, 1)
+})
 
 test('bundled ffmpeg: الثنائي المدمج مع التطبيق موجود فعلياً على القرص (صفر تنزيل وقت التشغيل)', () => {
   assert.ok(bundled.ffmpeg, 'ffmpeg غير مدمج — node_modules/@ffmpeg-installer غير مثبّت')
@@ -446,42 +501,62 @@ test(
   }
 )
 
-test('assembleFrames e2e: إطارات JPEG + مزج مسارين → MP4 حقيقي بأبعاد/fps وصوت مقروء بالمسبار', { skip: mediaSkip }, async () => {
+test('repeated preview requests reuse one lower-resolution video with audio', { skip: mediaSkip }, async () => {
   const dir = fixture()
+  let proxy
   try {
-    const framesDir = join(dir, 'frames')
-    mkdirSync(framesDir, { recursive: true })
-    execFileSync(
-      ffmpegBin,
-      [
-        '-y',
-        '-f',
-        'lavfi',
-        '-i',
-        'testsrc=size=320x180:rate=15:duration=2',
-        '-start_number',
-        '0',
-        join(framesDir, 'frame-%05d.jpg')
-      ],
-      { stdio: 'ignore' }
-    )
+    const source = join(dir, 'clip.mp4')
+    execFileSync(ffmpegBin, [
+      '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=960x540:r=30:d=1',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-threads', '1', '-c:v', 'libx264', '-c:a', 'aac', source
+    ])
+    const requests = await Promise.all([montagePreviewUrl(dir, source), montagePreviewUrl(dir, source)])
+    assert.equal(requests[0], requests[1])
+    proxy = resolveAssetToken(new URL(requests[0]).hostname)
+    assert.ok(proxy && proxy !== source)
+    assert.equal(await montagePreviewUrl(dir, source), requests[0])
+    const original = await tool('montage_probe').run({ path: source }, ctxFor(dir))
+    const preview = await tool('montage_probe').run({ path: proxy }, ctxFor(dir))
+    assert.match(original.content, /960x540/)
+    assert.match(preview.content, /85[24]x480.*30\.00fps/)
+    assert.match(preview.content, /aac/)
+  } finally {
+    if (proxy && proxy !== join(dir, 'clip.mp4')) rmSync(proxy, { force: true })
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('montage streams trimmed clips to a real MP4 and mixes two audio tracks', { skip: mediaSkip }, async () => {
+  const dir = fixture()
+  let jobId
+  try {
     const wavPath = join(dir, 'music.wav')
     execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=600:duration=3', wavPath], { stdio: 'ignore' })
     genClip(dir)
     const outAbs = join(dir, 'out', 'assembled.mp4')
-    mkdirSync(join(dir, 'out'), { recursive: true })
-    const r = await assembleFrames({
-      cwd: dir,
-      framesDir,
-      fps: 15,
-      codec: 'h264',
-      outAbs,
-      tracks: [
-        { id:'bed',duck:true,src: wavPath, start: 0.2, duration: 1.7, volume: 0.8, fadeIn: 0.3, fadeOut: 0.5 },
-        { id:'narrator',voice:'test',src: join(dir, 'clip.mp4'), trimStart: 0.1, duration: 0.5, start: 1, speed: 2 }
-      ],
-      durationSec: 2
-    })
+    const timeline = writeTimelineFile(dir, JSON.stringify({
+      width: 320, height: 180, fps: 15,
+      scenes: [
+        { id: 'first', kind: 'clip', src: 'clip.mp4', duration: 1, trimStart: 0.1, speed: 1.25, volume: 0 },
+        { id: 'second', kind: 'clip', src: 'clip.mp4', duration: 1, trimStart: 0.35, speed: 0.75, volume: 0 },
+        { id: 'bed', kind: 'audio', duck: true, src: 'music.wav', start: 0.2, duration: 1.7, volume: 0.8, fadeIn: 0.3, fadeOut: 0.5 },
+        { id: 'narrator', kind: 'audio', voice: 'test', src: 'clip.mp4', trimStart: 0.1, duration: 0.5, start: 1, speed: 2 }
+      ]
+    }))
+    assert.equal(timeline.ok, true, timeline.message)
+    const prepared = await prepareTimelineExport(dir, { out: 'out/assembled.mp4' })
+    assert.equal(prepared.ok, true, prepared.message)
+    jobId = prepared.job.jobId
+    assert.equal(prepared.job.frameCount, 30)
+    for (let i = 0; i < prepared.job.frameCount; i++) {
+      const packets = await readExportClips(jobId, i)
+      assert.equal(packets.length, 1)
+      assert.equal(packets[0].id, i < 15 ? 'first' : 'second')
+      assert.deepEqual([...packets[0].data.subarray(0, 2)], [0xff, 0xd8])
+      assert.deepEqual(await writeExportFrames(jobId, [{ i, data: packets[0].data }]), { ok: true, written: 1, skipped: 0 })
+    }
+    const r = await finishExportJob(jobId)
+    assert.equal(existsSync(join(dir, '.agent', 'montage-frames')), false)
     assert.equal(r.ok, true, r.message)
     assert.ok(existsSync(outAbs) && readFileSync(outAbs).length > 10000)
     const probe = await tool('montage_probe').run({ path: 'out/assembled.mp4' }, ctxFor(dir))
@@ -493,6 +568,7 @@ test('assembleFrames e2e: إطارات JPEG + مزج مسارين → MP4 حقي
     assert.equal(loud.isError, undefined, loud.content)
     assert.match(loud.content, /الجهارة المدمجة \(مقاسة\): -?\d/)
   } finally {
+    if (jobId) await failExportJob(jobId, 'test cleanup')
     rmSync(dir, { recursive: true, force: true })
   }
 })

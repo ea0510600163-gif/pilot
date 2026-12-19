@@ -61,7 +61,8 @@ function clipFor(url: string): Clip {
 }
 
 export function warmVoice(lang: Lang): void {
-  for (const event of ['start', 'ask', 'done'] as const) {
+  variants(lang, 'start').forEach(clipFor)
+  for (const event of ['ask', 'done'] as const) {
     const first = variants(lang, event)[0]
     if (first) clipFor(first)
   }
@@ -85,7 +86,7 @@ export async function speak(event: VoiceEvent, lang: Lang): Promise<boolean> {
   if (!options.length) return false
   const fresh = options.filter((url) => url !== lastUrl.get(event))
   const urls = fresh.length ? fresh : options
-  const url = start ? options[0] : urls[Math.floor(Math.random() * urls.length)]
+  const url = urls[Math.floor(Math.random() * urls.length)]
   if (current) stopVoice()
   const clip = clipFor(url)
   current = clip
@@ -99,10 +100,8 @@ export async function speak(event: VoiceEvent, lang: Lang): Promise<boolean> {
     if (current !== clip) return false
     try {
       await audio.play()
-      if (!start) {
-        lastAt.set(event, now)
-        lastUrl.set(event, url)
-      }
+      lastAt.set(event, now)
+      lastUrl.set(event, url)
       return true
     } catch (error) {
       console.warn('robot voice playback failed', error)

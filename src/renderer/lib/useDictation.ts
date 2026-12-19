@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Lang } from '@shared/types'
+import { L } from './lang'
 
-export type DictationError = 'unsupported' | 'denied' | 'failed'
+type DictationError = 'unsupported' | 'denied' | 'unavailable' | 'failed'
 
 export interface Dictation {
   supported: boolean
@@ -26,6 +27,15 @@ function pickMime(): string {
   return MIME_CANDIDATES.find((m) => MediaRecorder.isTypeSupported(m)) ?? ''
 }
 
+function dictationMessage(lang: Lang, code: DictationError, error?: unknown): string {
+  const detail = error === undefined ? '' : String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+  if (code === 'unavailable' || detail === 'dictation_unavailable')
+    return L(lang, 'الإملاء يحتاج مزوّدًا يحوّل الصوت إلى نص مثل OpenAI أو OpenRouter أو Groq. أضف مفتاحه من الإعدادات ← المزوّدون، وبعدها يشتغل المايك مهما كان نموذج المحادثة.', 'Dictation needs a speech-to-text provider such as OpenAI, OpenRouter or Groq. Add its key in Settings → Providers and the mic works with any chat model.')
+  if (code === 'unsupported') return L(lang, 'الإملاء الصوتي غير متاح في هذا الإصدار من التطبيق', 'Voice dictation is not available in this app build')
+  if (code === 'denied') return L(lang, 'رُفض إذن الميكروفون — اسمح بالوصول إلى الميكروفون ثم حاول مجددًا', 'Microphone permission denied — allow microphone access and try again')
+  return L(lang, 'تعذّر الإملاء الصوتي', 'Voice dictation failed') + (detail ? ' · ' + detail : L(lang, ' — حاول مجددًا أو اكتب النص', ' — try again or type instead'))
+}
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader()
@@ -41,7 +51,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 export function useDictation(options: {
   lang: Lang
   onText: (text: string) => void
-  onError: (code: DictationError) => void
+  onError: (message: string) => void
 }): Dictation {
   const [supported] = useState(recordingSupported)
   const [recording, setRecording] = useState(false)
@@ -91,6 +101,33 @@ export function useDictation(options: {
     streamRef.current = null
   }, [])
 
+  const failRecording = useCallback(
+    (error?: unknown) => {
+      if (errorNotifiedRef.current) return
+      errorNotifiedRef.current = true
+      genRef.current++
+      const rec = recorderRef.current
+      recorderRef.current = null
+      if (rec && rec.state !== 'inactive') {
+        rec.onstop = null
+        rec.stop()
+      }
+      activeRef.current = false
+      stoppingRef.current = false
+      clearTimer()
+      clearSegmentTimer()
+      stopTracks()
+      setRecording(false)
+      setSeconds(0)
+      setInterim('')
+      const text = joinedFinals()
+      finalsRef.current = []
+      if (text) onTextRef.current(text)
+      onErrorRef.current(dictationMessage(langRef.current, 'failed', error))
+    },
+    [clearSegmentTimer, clearTimer, joinedFinals, stopTracks]
+  )
+
   const enqueueTranscribe = useCallback(
     (blob: Blob, type: string, gen: number) => {
       queueRef.current = queueRef.current.then(async () => {
@@ -103,14 +140,13 @@ export function useDictation(options: {
             finalsRef.current.push(trimmed)
             if (activeRef.current) setInterim(joinedFinals())
           }
-        } catch {
-          if (discardRef.current || gen !== genRef.current || errorNotifiedRef.current) return
-          errorNotifiedRef.current = true
-          onErrorRef.current('failed')
+        } catch (error) {
+          if (discardRef.current || gen !== genRef.current) return
+          failRecording(error)
         }
       })
     },
-    [joinedFinals]
+    [failRecording, joinedFinals]
   )
 
   const finalizeSegment = useCallback((): Promise<void> => {
@@ -131,23 +167,6 @@ export function useDictation(options: {
       }
     })
   }, [])
-
-  const failRecording = useCallback(() => {
-    activeRef.current = false
-    stoppingRef.current = false
-    recorderRef.current = null
-    clearTimer()
-    clearSegmentTimer()
-    stopTracks()
-    setRecording(false)
-    setSeconds(0)
-    setInterim('')
-    finalsRef.current = []
-    if (!errorNotifiedRef.current) {
-      errorNotifiedRef.current = true
-      onErrorRef.current('failed')
-    }
-  }, [clearSegmentTimer, clearTimer, stopTracks])
 
   const startSegmentRecorder = useCallback(
     (gen: number): boolean => {
@@ -208,7 +227,7 @@ export function useDictation(options: {
 
   const start = useCallback(() => {
     if (!recordingSupported()) {
-      onErrorRef.current('unsupported')
+      onErrorRef.current(dictationMessage(langRef.current, 'unsupported'))
       return
     }
     if (activeRef.current || startingRef.current || stoppingRef.current) return
@@ -227,10 +246,16 @@ export function useDictation(options: {
     void (async () => {
       let stream: MediaStream
       try {
+        if (!(await window.nt.dictation.available())) {
+          startingRef.current = false
+          if (gen === genRef.current) onErrorRef.current(dictationMessage(langRef.current, 'unavailable'))
+          return
+        }
         stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       } catch (e) {
         startingRef.current = false
-        if (gen === genRef.current) onErrorRef.current(e instanceof DOMException && e.name === 'NotAllowedError' ? 'denied' : 'failed')
+        if (gen === genRef.current)
+          onErrorRef.current(dictationMessage(langRef.current, e instanceof DOMException && e.name === 'NotAllowedError' ? 'denied' : 'failed', e))
         return
       }
       startingRef.current = false

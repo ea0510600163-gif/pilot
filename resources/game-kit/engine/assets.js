@@ -56,8 +56,10 @@ export function createAssets(engine, { onProgress, onError } = {}) {
     return { root: pivot, model: root, clips: gltf.animations, size: size.multiplyScalar(scale) }
   }
 
-  function texture(url, { color = true, repeat = 1 } = {}) {
-    const t = textureLoader.load(url)
+  async function texture(url, { color = true, repeat = 1 } = {}) {
+    const t = await textureLoader.loadAsync(url).catch((error) => {
+      throw new Error(`Failed to load texture ${url}`, { cause: error })
+    })
     t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace
     t.wrapS = t.wrapT = THREE.RepeatWrapping
     t.repeat.set(repeat, repeat)
@@ -65,12 +67,16 @@ export function createAssets(engine, { onProgress, onError } = {}) {
     return t
   }
 
-  function pbrMaterial(folder, slug, { repeat = 1, ...params } = {}) {
+  async function pbrMaterial(folder, slug, { repeat = 1, ...params } = {}) {
     const base = `${folder.replace(/\/$/, '')}/${slug}`
-    const arm = texture(`${base}_arm.jpg`, { color: false, repeat })
+    const [map, normalMap, arm] = await Promise.all([
+      texture(`${base}_color.jpg`, { repeat }),
+      texture(`${base}_normal.jpg`, { color: false, repeat }),
+      texture(`${base}_arm.jpg`, { color: false, repeat })
+    ])
     return new THREE.MeshStandardMaterial({
-      map: texture(`${base}_color.jpg`, { repeat }),
-      normalMap: texture(`${base}_normal.jpg`, { color: false, repeat }),
+      map,
+      normalMap,
       aoMap: arm,
       roughnessMap: arm,
       metalnessMap: arm,

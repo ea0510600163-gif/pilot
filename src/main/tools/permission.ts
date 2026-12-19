@@ -18,7 +18,7 @@ export const RULE_DENIED = 'هذه الأداة ممنوعة في قائمة م�
 
 export const PLAN_EXIT_DENIED = 'ExitPlanMode can only be used while plan mode is active'
 
-const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'make_dir', 'move_path', 'create_project', 'montage_frame', 'montage_timeline', 'montage_normalize', 'game_assets', 'game_scene', 'game_create', 'game_library', 'site_tokens', 'app_config', 'generate_image', 'stock_photos', 'voice_generate', 'voice_regenerate'])
+const EDIT_TOOLS = new Set(['stock_videos', 'write_file', 'edit_file', 'apply_patch', 'make_dir', 'move_path', 'create_project', 'montage_frame', 'montage_timeline', 'montage_normalize', 'game_assets', 'game_scene', 'game_create', 'game_library', 'site_tokens', 'app_config', 'generate_image', 'stock_photos', 'voice_generate', 'voice_regenerate'])
 
 const READ_TOOLS = new Set(['read_file', 'list_dir', 'glob', 'grep', 'git_status', 'git_diff', 'todo_read', 'todo_write', 'session_context', 'verify_file', 'system_info', 'web_search', 'web_fetch', 'web_open', 'ask_user', 'suggest_next', 'preview_open', 'preview_reload', 'preview_close', 'progress', 'montage_probe','montage_analyze', 'montage_loudness', 'site_audit', 'app_targets', 'game_inspect', 'game_play', 'list_projects', 'open_project', 'memory_read', 'list_sessions', 'read_session', 'wait_sessions', 'skill_read', 'skill_list', 'load_tools', 'worktree_list', 'list_processes', 'read_process_output', 'task_output', 'free_port', 'get_workflow_run', 'list_workflow_runs', 'list_saved_workflows', 'image_quote', 'image_collection', 'voice_list', 'voice_select', 'voice_quote', 'voice_library', 'cron_list'])
 

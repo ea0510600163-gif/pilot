@@ -22,7 +22,7 @@ import ModelPicker from '@/components/ModelPicker'
 import ProjectPicker from '@/components/ProjectPicker'
 import { useStore } from '@/lib/store'
 import { buildComposerMessage, readImageFile, type ComposerImage } from '@/lib/composerSubmit'
-import { formatDictationTime, useDictation, type DictationError } from '@/lib/useDictation'
+import { formatDictationTime, useDictation } from '@/lib/useDictation'
 import { AddMenu, ComposerPalette, ComposerRefChips, skillsPlaceholder, useComposerKit } from '@/components/chat/ComposerKit'
 import { L, useLang } from '@/lib/i18n'
 import type { WorkspaceLayout } from '@/components/WorkspaceRail'
@@ -47,7 +47,7 @@ interface Suggestion {
 }
 
 const SKILL_ENV: Record<string, string[]> = {
-  'game-3d-pro': ['Three.js', 'Vite + TypeScript', 'glTF + KTX2', 'Blender Pipeline'],
+  'game-3d-pro': ['Canvas 2D', 'Three.js + Rapier', 'KayKit + Poly Haven'],
   'interactive-website': ['Design Tokens', 'WCAG 2.2 AA', 'Core Web Vitals', 'Lighthouse CI'],
   'app-builder': ['Flutter / RN / Capacitor', 'fastlane CI', 'Store Signing', 'Emulators & Devices'],
   'video-montage-pro': ['Timeline', 'Keyframes', 'Audio Mix', 'FFmpeg']
@@ -58,8 +58,8 @@ const SUGGESTIONS: Suggestion[] = [
     icon: Gamepad2,
     image: gameCardImg,
     skillId: 'game-3d-pro',
-    labelAr: 'لعبة 3D',
-    labelEn: '3D Game'
+    labelAr: 'لعبة',
+    labelEn: 'Game'
   },
   {
     icon: Globe,
@@ -98,6 +98,13 @@ const SUGGESTIONS: Suggestion[] = [
   }
 ]
 
+const GAME_IDEAS = [
+  { label: ['كلاسيكية 2D', 'Classic 2D'], prompt: ['أنشئ لعبة أركيد ثنائية الأبعاد بواجهة كلاسيكية بسيطة. ابدأ بقالب classic واجعل الهدف والتحكم واضحين من أول شاشة.', 'Create a 2D arcade game with a simple classic interface. Start from the classic template with a clear objective and controls.'] },
+  { label: ['مغامرة 3D', '3D adventure'], prompt: ['أنشئ مغامرة ثلاثية الأبعاد بأسلوب فني منمّق وشخصيات متحركة. ابدأ بقالب adventure.', 'Create a stylized 3D adventure with animated characters. Start from the adventure template.'] },
+  { label: ['استكشاف واقعي 3D', 'Realistic 3D exploration'], prompt: ['أنشئ لعبة استكشاف ثلاثية الأبعاد من منظور الشخص الأول. ابدأ بقالب realistic واستخدم خامات وإضاءة متناسقة توحي بمكان حقيقي.', 'Create a first-person 3D exploration game. Start from the realistic template and use coherent materials and lighting to evoke a real place.'] },
+  { label: ['فكرتي الخاصة', 'My own idea'], prompt: ['', ''] }
+] as const
+
 export default function StartComposer({ sessionId, onLayout }: { sessionId: string | null; onLayout?: (l: WorkspaceLayout) => void }) {
   const { lang } = useLang()
   const send = useStore((s) => s.send)
@@ -134,12 +141,6 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
 
   const draftKey = sessionId ? `nt.draft.${sessionId}` : null
 
-  const dictationErrorText = (code: DictationError): string =>
-    code === 'unsupported'
-      ? L(lang, 'الإملاء الصوتي غير متاح في هذا الإصدار من التطبيق', 'Voice dictation is not available in this app build')
-      : code === 'denied'
-        ? L(lang, 'رُفض إذن الميكروفون — اسمح بالوصول إلى الميكروفون ثم حاول مجددًا', 'Microphone permission denied — allow microphone access and try again')
-        : L(lang, 'تعذّر الإملاء الصوتي الآن — حاول مجددًا أو اكتب النص', 'Voice dictation failed — try again or type instead')
   const dictation = useDictation({
     lang,
     onText: (spoken) => {
@@ -152,7 +153,7 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
         return joined
       })
     },
-    onError: (code) => notify(dictationErrorText(code), 'error')
+    onError: (message) => notify(message, 'error')
   })
 
   const updateText = (value: string) => {
@@ -337,6 +338,14 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
           .catch(() => notify(L(lang, 'تعذّر تحميل المهارات لتفعيل المطلوبة', 'Could not load skills to activate the requested one'), 'error'))
       }
     }
+    ta.current?.focus()
+  }
+
+  const pickGameIdea = (idea: (typeof GAME_IDEAS)[number]) => {
+    const [first, ...rest] = text.split('\n\n')
+    const existing = GAME_IDEAS.some(({ prompt }) => prompt.some((line) => line && line === first)) ? rest.join('\n\n') : text
+    const prompt = L(lang, idea.prompt[0], idea.prompt[1])
+    updateText([prompt, existing].filter(Boolean).join('\n\n'))
     ta.current?.focus()
   }
 
@@ -569,6 +578,15 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
             )
           })}
         </div>
+        {workshopSkill?.id === 'game-3d-pro' && (
+          <div className="start-suggest-row" data-tour="workshop-start" aria-label={L(lang, 'أفكار ورشة الألعاب', 'Game workshop ideas')}>
+            {GAME_IDEAS.map((idea) => (
+              <button key={idea.label[1]} type="button" className="start-suggest-chip" onClick={() => pickGameIdea(idea)}>
+                {L(lang, idea.label[0], idea.label[1])}
+              </button>
+            ))}
+          </div>
+        )}
       </>}
     </div>
   )

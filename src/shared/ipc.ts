@@ -244,6 +244,7 @@ export interface NtApi {
     writeText(text: string): Promise<boolean>
   }
   dictation: {
+    available(): Promise<boolean>
     transcribe(audioBase64: string, mimeType: string, lang: string): Promise<string>
   }
   voice: {
@@ -257,11 +258,12 @@ export interface NtApi {
     chooseOut(sessionId: string): Promise<string | null>
     openOut(sessionId: string): Promise<string | null>
     writeTimeline(sessionId: string, content: string): Promise<{ ok: boolean; message: string }>
-    writeFrames(jobId: string, frames: Array<{ i: number; data: ArrayBuffer }>): Promise<{ ok: boolean; written: number; skipped: number }>
+    readClips(jobId: string, frame: number): Promise<Array<{ id: string; data: Uint8Array<ArrayBuffer> }>>
+    writeFrames(jobId: string, frames: Array<{ i: number; data: ArrayBuffer }>, encoding?: import('./montage').MontageFrameEncoding): Promise<{ ok: boolean; written: number; skipped: number }>
     finishExport(jobId: string): Promise<{ ok: boolean; message: string }>
     failExport(jobId: string, message: string): Promise<boolean>
     frameResult(requestId: string, result: { scene: string; data?: string; error?: string }): Promise<boolean>
-    assetUrl(sessionId: string, rel: string): Promise<string | null>
+    assetUrl(sessionId: string, rel: string, proxy?: boolean): Promise<string | null>
   }
   game: {
     readScene(sessionId: string): Promise<{ state: 'ok'; raw: string } | { state: 'missing' } | { state: 'error'; message: string }>

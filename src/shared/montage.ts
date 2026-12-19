@@ -76,6 +76,8 @@ export interface MontageRender {
   [key: string]: unknown
 }
 
+export type MontageFrameEncoding = 'jpeg' | 'h264'
+
 export interface MontageTimeline {
   title?: string
   preset?: string

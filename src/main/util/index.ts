@@ -1,8 +1,18 @@
 import { execFile } from 'child_process'
 import { randomBytes } from 'crypto'
 import { realpathSync, writeFileSync, unlinkSync, existsSync } from 'fs'
-import { tmpdir } from 'os'
+import { constants as osConstants, setPriority, tmpdir } from 'os'
 import { isAbsolute, join, resolve } from 'path'
+import { log } from '../logger'
+
+export function lowerProcessPriority(pid: number | undefined): void {
+  if (!pid) return
+  try {
+    setPriority(pid, osConstants.priority.PRIORITY_BELOW_NORMAL)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') log.warn('Process priority', error)
+  }
+}
 
 export const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((res, rej) => {
@@ -127,12 +137,12 @@ function resolveWinCmd(cmd: string): string {
 export function exec(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeout?: number; shell?: boolean } = {}
+  opts: { cwd?: string; timeout?: number; shell?: boolean; lowPriority?: boolean } = {}
 ): Promise<ExecResult> {
   return new Promise((res) => {
     const realCmd = resolveWinCmd(cmd)
     const useShell = cmd === 'git' ? false : opts.shell
-    execFile(
+    const child = execFile(
       realCmd,
       args,
       {
@@ -148,6 +158,7 @@ export function exec(
         res({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') || (err ? err.message : '') })
       }
     )
+    if (opts.lowPriority) child.once('spawn', () => lowerProcessPriority(child.pid))
   })
 }
 

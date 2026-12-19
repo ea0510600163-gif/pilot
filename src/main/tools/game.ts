@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'path'
 import { parseSceneText, type GameScene } from '../../shared/gameScene'
 import { send } from '../bus'
 import { inspectGlb } from '../game/glb'
-import { createGame, isGameFolder } from '../game/kit'
+import { createGame, GAME_TEMPLATES, isGameFolder } from '../game/kit'
 import { describeReport, fetchAsset, insideRoot, RESOLUTIONS, searchLibrary, type LibraryKind, type LibrarySource, type Resolution } from '../game/library'
 import { serveGame } from '../game/server'
 import { preview } from '../preview/index'
@@ -171,20 +171,25 @@ export const gameTools: Tool[] = [
     phase: 'acting',
     timeoutMs: 600_000,
     description:
-      'Create a playable third-person 3D game in a project folder from the bundled game kit: no build step and no npm install (index.html with an importmap, Three.js and Rapier physics copied from the app into vendor/). Copies engine/ (core loop with fixed physics step and window.__game diagnostics, HDRI environment with sun shadows, post-processing with quality presets, GLTF asset loading with size normalization, Rapier character controller, keyboard/gamepad/touch input, follow camera with wall collision, animation state blending by clip name, procedural sound effects, HUD/menus, procedural terrain and instanced scatter, player controller) plus a starter game in src/main.js and downloads its CC0 assets (KayKit knight and skeletons, trees, rocks, coin; Poly Haven sky HDRI) into assets/, recording each in .agent/assets.json. Refuses when the folder already has an index.html. Returns copied file counts, downloaded assets and any asset that failed.',
-    schema: schema({ dir: { type: 'string', description: 'Game folder inside the project, default "." (project root)' } }),
+      'Scaffold a playable no-build browser game. classic is a Canvas 2D arcade starter with a lightweight bilingual menu and no external assets. adventure (default) is a stylized third-person game with animated KayKit characters. realistic is a first-person exploration starter with a Poly Haven HDRI, PBR terrain and a scanned prop. Both 3D templates vendor Three.js and Rapier and include reusable lighting, post-processing and gameplay modules. CC0 downloads are recorded in .agent/assets.json. Returns file counts, asset paths and failed downloads. Open the result with game_play. An existing index.html is preserved.',
+    schema: schema({
+      dir: { type: 'string', description: 'Game folder inside the project, default "." (project root)' },
+      template: { type: 'string', enum: [...GAME_TEMPLATES], description: 'classic (Canvas 2D), adventure (stylized 3D, default), or realistic (first-person 3D)' }
+    }),
     async run(i, ctx) {
       const dir = String(i.dir ?? '.').trim() || '.'
       try {
-        const r = await createGame({ cwd: ctx.cwd(), dir, signal: ctx.signal })
+        const template = GAME_TEMPLATES.find((item) => item === (i.template ?? 'adventure'))
+        if (!template) return fail(`Unknown game template. Available: ${GAME_TEMPLATES.join(', ')}.`)
+        const r = await createGame({ cwd: ctx.cwd(), dir, template, signal: ctx.signal })
         send('fs:changed', Date.now())
         const lines = [
-          `Game created in ${r.root}: ${r.files} kit files (${(r.bytes / 1048576).toFixed(1)}MB).`,
-          `Assets downloaded (${r.assets.length}): ${r.assets.map((a) => `${a.entry.id} → ${a.gamePath}`).join(', ')}`,
-          r.failed.length ? `Assets that failed (${r.failed.length}) — the game reports them on its loading screen until fetched with game_library action=get: ${r.failed.map((f) => `${f.id}: ${f.error}`).join('; ')}` : 'All template assets downloaded.',
-          'Run it with game_play. Engine modules live in engine/, game rules and config in src/main.js, styles in style.css.'
-        ]
-        return r.failed.length && !r.assets.length ? fail(lines.join('\n')) : ok(lines.join('\n'))
+          `Game files created in ${r.root} (${template}): ${r.files} kit files (${(r.bytes / 1048576).toFixed(1)}MB).`,
+          r.assets.length ? `Assets downloaded (${r.assets.length}): ${r.assets.map((a) => `${a.entry.id} → ${a.gamePath}`).join(', ')}` : '',
+          r.failed.length ? `Required assets failed (${r.failed.length}). Retry with game_library action=get and the same dir; then reload the game: ${r.failed.map((f) => `${f.id} at ${f.resolution}: ${f.error}`).join('; ')}` : '',
+          'Run it with game_play. Game rules and config live in src/main.js and shared menu styles in style.css.'
+        ].filter(Boolean)
+        return r.failed.length ? fail(lines.join('\n')) : ok(lines.join('\n'))
       } catch (e) {
         return fail(`game_create failed: ${(e as Error).message}`)
       }

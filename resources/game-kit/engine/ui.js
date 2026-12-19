@@ -1,4 +1,9 @@
 const $ = (sel, root = document) => root.querySelector(sel)
+const CONTROL_LABELS = {
+  pause: { ar: 'إيقاف مؤقت', en: 'Pause' },
+  attack: { ar: 'ضربة', en: 'Attack' },
+  jump: { ar: 'قفز', en: 'Jump' }
+}
 
 export function createUI({ lang = document.documentElement.lang || 'en', strings = {} } = {}) {
   const t = (key) => strings[key]?.[lang] ?? strings[key]?.en ?? key
@@ -10,6 +15,14 @@ export function createUI({ lang = document.documentElement.lang || 'en', strings
   const hud = $('[data-ui=hud]')
   const toastBox = $('[data-ui=toast]')
   const touch = $('[data-ui=touch]')
+  const title = t('title')
+  document.title = title
+  const loadingTitle = loading?.querySelector('.ui-title')
+  if (loadingTitle) loadingTitle.textContent = title
+  $('#game')?.setAttribute('aria-label', title)
+  for (const [action, labels] of Object.entries(CONTROL_LABELS)) {
+    $(`[data-ui=${action}], [data-action=${action}]`)?.setAttribute('aria-label', labels[lang] ?? labels.en)
+  }
   let toastTimer = 0
 
   const show = (el, on) => el && el.toggleAttribute('hidden', !on)

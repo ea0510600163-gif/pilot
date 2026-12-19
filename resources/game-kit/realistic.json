@@ -1,0 +1,8 @@
+{
+  "assets": [
+    { "id": "polyhaven/kloofendal_48d_partly_cloudy_puresky", "resolution": "2k" },
+    { "id": "polyhaven/forest_ground_04", "resolution": "1k" },
+    { "id": "polyhaven/wooden_crate_01", "resolution": "1k" },
+    { "id": "polyhaven/boulder_01", "resolution": "1k" }
+  ]
+}

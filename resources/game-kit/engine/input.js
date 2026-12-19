@@ -28,6 +28,7 @@ export function createInput(engine, { canvas, touchRoot }) {
 
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+    if (e.code === 'Space' && e.target instanceof HTMLButtonElement) return
     for (const [action, codes] of Object.entries(KEYS)) {
       if (codes.includes(e.code)) {
         if (!e.repeat) press(action)

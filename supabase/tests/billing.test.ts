@@ -77,6 +77,7 @@ Deno.test('Gumroad sale verification, recurring membership and refunds', () => {
   assert.equal(normalizePayment(sale, { ...subscriber, recurrence: 'quarterly' }, instant), null)
   assert.equal(normalizePayment(sale, { ...subscriber, recurrence: 'constructor' }, instant), null)
   assert.equal(normalizePayment({ ...sale, paid: false }, subscriber, instant), null)
+  assert.equal(normalizePayment({ ...sale, price: 0 }, subscriber, instant), null)
   assert.equal(normalizePayment({ ...sale, refunded: true }, subscriber, instant)?.retained_cents, 0)
   assert.equal(normalizePayment({ ...sale, partially_refunded: true, amount_refundable_in_currency: '1.99' }, subscriber, instant)?.retained_cents, 199)
   assert.throws(() => normalizePayment({ ...sale, partially_refunded: true, amount_refundable_in_currency: 'bad' }, subscriber, instant))
@@ -248,6 +249,41 @@ Deno.test('wallet transaction grants once, reverses receipts and enforces owners
       'select c.*, p.gumroad_product_id from public.get_billing_catalog() c join public.plans p using (id) where c.checkout_available')
     assert.deepEqual(catalog.rows.map(p => [p.id, p.credits, p.yearly_price_usd_cents]).sort(),
       [['plus', 3000, 5750], ['pro', 6000, 8392], ['starter', 1000, 2870]])
+
+    const upgradeBuyer = '864cf5d3-c72a-4672-8e45-228693b6221d'
+    const upgradeEmail = 'upgrade@example.test'
+    await db.query('insert into auth.users(id,email,email_confirmed_at) values ($1,$2,now())', [upgradeBuyer, upgradeEmail])
+    const paidOn = (daysAgo: number) => new Date(Date.now() - daysAgo * 86400000).toISOString()
+    const monthlyStarter = {
+      sale_id: 'upgrade-starter', subscription_id: 'upgrade-sub-starter', email: upgradeEmail,
+      paid_at: paidOn(2), observed_at: paidOn(2)
+    }
+    assert.equal((await apply(monthlyStarter)).delta, 1000)
+    assert.equal((await claim(upgradeBuyer, 400, 'upgrade-usage')).ok, true)
+    const usage = await db.query<{ result: { charged: number } }>(
+      'select public.settle_usage($1,12,24,$2,$3) as result', ['upgrade-usage', 400000, 'subq-savant-1.4'])
+    assert.equal(usage.rows[0].result.charged, 400)
+    assert.equal(await balance(upgradeBuyer), 600)
+
+    const pro = catalog.rows.find(plan => plan.id === 'pro')!
+    const monthlyPro = {
+      sale_id: 'upgrade-pro', subscription_id: 'upgrade-sub-pro', product_id: pro.gumroad_product_id,
+      email: upgradeEmail, amount_cents: 999, retained_cents: 999, paid_at: paidOn(1), observed_at: paidOn(1)
+    }
+    assert.equal((await apply(monthlyPro)).delta, 6000)
+    assert.equal((await apply(monthlyPro)).delta, 0)
+    assert.equal(await balance(upgradeBuyer), 6600)
+    const selectedPlan = async () => (await db.query<{ plan_id: string }>(
+      'select plan_id from public.profiles where user_id = $1', [upgradeBuyer])).rows[0].plan_id
+    assert.equal(await selectedPlan(), 'pro')
+    assert.deepEqual((await db.query('select plan_id, status from public.subscriptions where user_id = $1 order by plan_id',
+      [upgradeBuyer])).rows, [{ plan_id: 'pro', status: 'active' }, { plan_id: 'starter', status: 'active' }])
+
+    const starterRenewal = { ...monthlyStarter, sale_id: 'upgrade-starter-renewal', renewal: true, paid_at: paidOn(0), observed_at: paidOn(0) }
+    assert.equal((await apply(starterRenewal)).delta, 1000)
+    assert.equal(await balance(upgradeBuyer), 7600)
+    assert.equal(await selectedPlan(), 'starter')
+
     for (const plan of catalog.rows) {
       const annual = {
         sale_id: 'annual-' + plan.id, subscription_id: 'sub-' + plan.id, product_id: plan.gumroad_product_id,

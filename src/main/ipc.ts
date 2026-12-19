@@ -27,14 +27,14 @@ import { db } from './store/db'
 import { canManageProviders } from './store/providerAccess'
 import { requireProviderAccess, getKey, getProvider, getSettings, listProviders, removeProvider, resolveModel, saveProvider, setSettings } from './store/providers'
 import { processes } from './tools/processes'
-import { transcribeAudio } from './transcribe'
+import { transcribeAudio, transcriptionProvider } from './transcribe'
 import { writeAppConfigFile } from './tools/app'
 import { readSceneFile, writeSceneFile } from './tools/game'
 import { generateImage, quoteImage, readCollectionFile } from './tools/image'
 import { writeSiteTokensFile } from './tools/site'
 import { quoteVoice, generateVoice, voiceLibrary } from './tools/voice'
 import { validateVoice, type VoiceInput } from '../../supabase/functions/_shared/voices'
-import { importMedia, mediaExtensions, assetUrlFor, failExportJob, finishExportJob, montageOutAbs, requestTimelineRender, resolveTimelineFrame, writeExportFrames, writeTimelineFile } from './tools/montage'
+import { importMedia, mediaExtensions, assetUrlFor, failExportJob, finishExportJob, montageOutAbs, montagePreviewUrl, readExportClips, requestTimelineRender, resolveTimelineFrame, writeExportFrames, writeTimelineFile } from './tools/montage'
 import { answerApproval } from './tools/permission'
 import { skillsDir } from './tools/skills'
 import { errMsg, underDir } from './util/index'
@@ -670,6 +670,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     clipboard.writeText(text)
     return true
   })
+  h('dictation:available', () => !!transcriptionProvider())
   h('dictation:transcribe', (_e, audio: unknown, mime: unknown, lang: unknown) => {
     const data = typeof audio === 'string' ? audio : ''
     if (data.length > 32_000_000) throw new Error('التسجيل الصوتي كبير جداً')
@@ -766,8 +767,12 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     if (!r.ok) log.warn('تعذّر حفظ الخط الزمني', r.message)
     return r
   })
-  h('montage:writeFrames', (_e, jobId: unknown, frames: unknown) => {
-    if (typeof jobId !== 'string' || !Array.isArray(frames) || frames.length > 64) {
+  h('montage:readClips', (_e, jobId: unknown, frame: unknown) => {
+    if (typeof jobId !== 'string' || !Number.isSafeInteger(frame) || Number(frame) < 0) throw new Error('Invalid export frame request')
+    return readExportClips(jobId, Number(frame))
+  })
+  h('montage:writeFrames', async (_e, jobId: unknown, frames: unknown, encoding: unknown) => {
+    if (typeof jobId !== 'string' || !Array.isArray(frames) || frames.length > 64 || (encoding !== undefined && encoding !== 'jpeg' && encoding !== 'h264')) {
       log.warn('تعذّر حفظ إطارات التصدير', typeof jobId !== 'string' ? 'jobId غير صالح' : !Array.isArray(frames) ? 'الإطارات ليست قائمة' : `دفعة إطارات كبيرة جداً (${frames.length})`)
       return { ok: false, written: 0, skipped: Array.isArray(frames) ? frames.length : 0 }
     }
@@ -775,21 +780,21 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
       .filter((f) => Number.isInteger(f?.i) && f?.data instanceof ArrayBuffer && (f.data as ArrayBuffer).byteLength > 0 && (f.data as ArrayBuffer).byteLength <= 16 * 1024 * 1024)
       .map((f) => ({ i: f.i as number, data: new Uint8Array(f.data as ArrayBuffer) }))
     const dropped = frames.length - list.length
-    if (dropped > 0) {
+    if (dropped > 0 || list.reduce((bytes, frame) => bytes + frame.data.byteLength, 0) > 64 * 1024 * 1024) {
       log.warn('تعذّر حفظ إطارات التصدير', `تُركت ${dropped} من ${frames.length} إطاراً غير صالحة (معرّف أو بيانات أو حجم)`)
       return { ok: false, written: 0, skipped: frames.length }
     }
-    const r = writeExportFrames(jobId, list)
-    if (!r.ok) log.warn('تعذّر حفظ إطارات التصدير', 'مهمة التصدير غير موجودة أو منتهية')
+    const r = await writeExportFrames(jobId, list, encoding)
+    if (!r.ok) log.warn('تعذّر إرسال إطارات التصدير إلى FFmpeg', { written: r.written, skipped: r.skipped })
     return { ok: r.ok && r.skipped === 0, written: r.written, skipped: dropped + r.skipped }
   })
   h('montage:finishExport', (_e, jobId: unknown) => {
     if (typeof jobId !== 'string') return { ok: false, message: 'jobId غير صالح' }
     return finishExportJob(jobId)
   })
-  h('montage:failExport', (_e, jobId: unknown, message: unknown) => {
+  h('montage:failExport', async (_e, jobId: unknown, message: unknown) => {
     if (typeof jobId !== 'string') return false
-    failExportJob(jobId, typeof message === 'string' && message ? message : 'فشل التصدير في الواجهة')
+    await failExportJob(jobId, typeof message === 'string' && message ? message : 'فشل التصدير في الواجهة')
     return true
   })
   h('montage:frameResult', (_e, requestId: unknown, result: unknown) => {
@@ -879,7 +884,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     const r = await generateImage({ prompt, aspectRatio, count, references, cwd: dir })
     return { ok: r.ok, message: r.message }
   })
-  h('montage:assetUrl', async (_e, id: string, rel: unknown) => {
+  h('montage:assetUrl', async (_e, id: string, rel: unknown, proxy: unknown) => {
     const s = sessionFor(id)
     const dir = s.project?.dir ?? getSettings().workspaceRoot
     if (!dir || typeof rel !== 'string' || !rel.trim()) return null
@@ -892,7 +897,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     } catch {
       return null
     }
-    return assetUrlFor(abs)
+    return proxy === true && ['.mp4', '.mov', '.mkv', '.webm'].includes(ext) ? montagePreviewUrl(dir, abs) : assetUrlFor(abs)
   })
 
   db()

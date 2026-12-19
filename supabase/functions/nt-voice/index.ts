@@ -1,6 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.90.0'
 import { env, json, preflight, supabaseKeys, planCreditUsd } from '../_shared/util.ts'
-import { voices, voiceModel, validateVoice, voiceCost } from '../_shared/voices.ts'
+import { voices, voiceModel, validateVoice, voiceCost, voicePriceBasisPoints } from '../_shared/voices.ts'
 
 const bytes = new TextEncoder()
 async function hash(value: unknown) {
@@ -124,7 +124,7 @@ Deno.serve(async (req) => {
     const units = Math.ceil(characters / 2)
     const cost = voiceCost(units, rate, credit)
     const exempt = profile.lifetime_access === true
-    const quote = await hash([id, tariff, rate, credit, exempt])
+    const quote = await hash([id, tariff, rate, credit, voicePriceBasisPoints, exempt])
     const price = {
       quote,
       mode,
@@ -200,7 +200,7 @@ Deno.serve(async (req) => {
     const model = models.find((m: { model_id: string }) => m.model_id === voiceModel)
     if (mode === 'test' && sub.tier !== 'free') return json({ error: 'calibration_required' }, 403)
     if (mode !== 'test' && (sub.tier === 'free' || sub.status !== 'active')) return json({ error: 'paid_plan_required' }, 403)
-    if (sub.character_limit - sub.character_count < units || (!production && sub.can_extend_character_limit))
+    if (sub.character_limit - sub.character_count < units || sub.can_extend_character_limit)
       return json({ error: 'provider_limit' }, 409)
     if (
       voice.voice_id !== v.provider ||
@@ -224,7 +224,8 @@ Deno.serve(async (req) => {
         tariff
       },
       amount: exempt ? 0 : cost.reserve,
-      budget
+      budget,
+      p_price_basis_points: voicePriceBasisPoints
     })
     if (ce || !claim?.ok) return json({ error: claim?.error ?? 'reservation_failed', id }, 409)
     const fail = async (code: string, uncertain: boolean) => {

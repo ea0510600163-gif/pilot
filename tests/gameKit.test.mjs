@@ -137,6 +137,28 @@ test('library search reads the bundled KayKit catalog offline and fetchAsset ref
   assert.deepEqual(readLedger(cwd), [])
 })
 
+test('classic scaffolds without downloads or WebGL vendors and realistic reports exact asset recovery paths', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pilot-game-templates-'))
+  const realFetch = globalThis.fetch
+  let fetches = 0
+  globalThis.fetch = async () => {
+    fetches++
+    throw new Error('offline in test')
+  }
+  t.after(() => { globalThis.fetch = realFetch })
+  const ctx = { sessionId: 'templates', signal: AbortSignal.timeout(60000), cwd: () => cwd }
+  const tool = gameTools.find((x) => x.name === 'game_create')
+  assert.match(JSON.stringify(await tool.run({ dir: '2d', template: 'classic' }, ctx)), /Game files created.*classic/)
+  assert.equal(fetches, 0)
+  assert.equal(existsSync(join(cwd, '2d', 'vendor')), false)
+  assert.match(readFileSync(join(cwd, '2d', 'src', 'main.js'), 'utf8'), /getContext\('2d'\)/)
+  const result = await tool.run({ dir: '3d', template: 'realistic' }, ctx)
+  assert.equal(result.isError, true)
+  assert.match(JSON.stringify(result), /forest_ground_04 at 1k/)
+  assert.match(JSON.stringify(result), /kloofendal_48d_partly_cloudy_puresky at 2k/)
+  assert.match(readFileSync(join(cwd, '3d', 'src', 'main.js'), 'utf8'), /assets\.pbrMaterial/)
+})
+
 test('game_inspect reports a real GLB written in the project and fails clearly on other files', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'pilot-game-inspect-'))
   writeFileSync(join(cwd, 'tri.glb'), await packGltf(triangleGltf(), async () => PNG_1PX))

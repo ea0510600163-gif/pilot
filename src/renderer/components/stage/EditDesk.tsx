@@ -3,7 +3,7 @@ import { Clapperboard, Palette, Subtitles, ScanLine, Move, AudioLines } from 'lu
 import { EASINGS, MASKS, type MontageScene, type MontageTimeline } from '@shared/montage'
 import { grades, movement, movements, readCaptions, reviewEdit } from '@shared/editing'
 import { L, useLang } from '@/lib/i18n'
-import { paint, type EngineAssets } from '@/lib/montageEngine'
+import { createMedia, mediaSource, paint, releaseAssets, syncMedia, type EngineAssets } from '@/lib/montageEngine'
 
 function Look({
   timeline,
@@ -57,6 +57,7 @@ export default function EditDesk({ timeline, scene, assets, patch, add, seek, se
   const [tab, setTab] = useState('')
   const [hover, setHover] = useState('')
   const [error, setError] = useState('')
+  const [poster, setPoster] = useState<{ key: string; frame: ImageBitmap }>()
   const captionFile = useRef<HTMLInputElement>(null)
   const review = useMemo(()=>reviewEdit(timeline),[timeline])
   const media = scene.kind === 'image' || scene.kind === 'clip'
@@ -73,6 +74,39 @@ export default function EditDesk({ timeline, scene, assets, patch, add, seek, se
     { id: 'check', label: t('المراجعة', 'Review'), icon: ScanLine }
   ]
   const open = tabs.some((x) => x.id === tab) ? tab : ''
+  const selected = assets?.get(scene.id)
+  const clipSrc = (open === 'look' || open === 'move') && selected && 'videoWidth' in selected ? mediaSource(selected) : ''
+  const clipKey = JSON.stringify([scene.id, clipSrc, scene.trimStart ?? 0])
+  useEffect(() => {
+    if (!clipSrc) return
+    let alive = true
+    let frame: ImageBitmap | undefined
+    const video = createMedia(clipSrc)
+    const source: EngineAssets = new Map([[scene.id, video]])
+    const clip: MontageTimeline = {
+      ...timeline,
+      audio: undefined,
+      scenes: [{ ...scene, start: 0 }]
+    }
+    void syncMedia(clip, 0, source, false, false, () => alive)
+      .then(async () => {
+        if (!alive) return
+        frame = await createImageBitmap(video, { resizeWidth: Math.min(288, video.videoWidth) })
+        if (alive) setPoster({ key: clipKey, frame })
+        else frame.close()
+      })
+      .catch((error) => { if (alive) console.warn('Montage preview tile', error) })
+      .finally(() => releaseAssets(source))
+    return () => {
+      alive = false
+      frame?.close()
+      releaseAssets(source)
+    }
+  }, [clipKey])
+  const tileAssets = useMemo(() => {
+    if (poster?.key !== clipKey || !poster.frame.width) return assets
+    return new Map(assets).set(scene.id, poster.frame)
+  }, [assets, clipKey, poster, scene.id])
   const options = (label: string, items: readonly string[], ar: string[], value: string, apply: (v: string) => void) => (
     <label className="montage-field">
       {label}
@@ -110,7 +144,7 @@ export default function EditDesk({ timeline, scene, assets, patch, add, seek, se
       onBlur={() => setHover('')}
       onClick={click}
     >
-      <Look timeline={timeline} scene={sc} assets={assets} animate={hover === id && open === 'move'} />
+      <Look timeline={timeline} scene={sc} assets={tileAssets} animate={hover === id && open === 'move'} />
       <span>{label}</span>
     </button>
   )

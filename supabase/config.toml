@@ -15,6 +15,9 @@ verify_jwt = true
 [functions.nt-chat]
 verify_jwt = true
 
+[functions.nt-search]
+verify_jwt = true
+
 [functions.account-bridge]
 verify_jwt = false
 

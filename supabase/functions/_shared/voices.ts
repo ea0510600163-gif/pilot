@@ -1,4 +1,5 @@
 export const voiceModel = 'eleven_v4_turbo'
+export const voicePriceBasisPoints = 12500
 
 export const voices = [
   ['noura', 'rW7uwwRaxyvZHzBOTZYF', 'نورة', 'Noura', 'ar', 'سعودي · إعلاني', 'Saudi · Commercial'],
@@ -56,7 +57,8 @@ export function voiceCost(units: number, unitNanoUsd: number, creditNanoUsd: num
   if (![units, unitNanoUsd, creditNanoUsd].every((v) => Number.isSafeInteger(v) && v > 0)) throw new Error('invalid_rate')
   const nanos = BigInt(units) * BigInt(unitNanoUsd)
   const rate = BigInt(creditNanoUsd)
-  const milli = Number((nanos * 1000n + rate - 1n) / rate)
+  const denominator = rate * 10n
+  const milli = Number((nanos * BigInt(voicePriceBasisPoints) + denominator - 1n) / denominator)
   if (!Number.isSafeInteger(milli) || milli > 2147483647000) throw new Error('cost_overflow')
   return { milli, usd: Number(nanos) / 1e9, reserve: Math.ceil(milli / 1000) }
 }

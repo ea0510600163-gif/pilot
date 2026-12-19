@@ -1,7 +1,10 @@
 import {
   createReadStream,
+  createWriteStream,
   existsSync,
+  lstatSync,
   mkdirSync,
+  realpathSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -9,25 +12,30 @@ import {
   statSync,
   writeFileSync
 } from 'fs'
-import { randomBytes } from 'crypto'
-import { cpus } from 'os'
+import { createHash, randomBytes } from 'crypto'
+import { tmpdir } from 'os'
 import { basename, dirname, extname, join } from 'path'
 import { Readable } from 'stream'
+import { pipeline } from 'stream/promises'
 import electronPkg from 'electron'
 import {
   layers,
   sourceTime,
+  type MontageFrameEncoding,
   type MontageScene,
   parseTimelineText,
   timelineDuration,
   type MontageTimeline
 } from '../../shared/montage'
 import { duckWindows, reviewEdit } from '../../shared/editing'
+import { ACCOUNT_PUBLISHABLE_KEY, ACCOUNT_SERVICE_URL } from '../../shared/accountService'
 import { copyFile } from 'fs/promises'
 import { constants } from 'fs'
 import { send } from '../bus'
+import { log } from '../logger'
 import { clip, exec, resolvePath, underDir } from '../util/index'
-import { Tool, fail, ok, schema } from './types'
+import { type Tool, fail, ok, schema } from './types'
+import { decodeClip, exportThreads, firstFrameAt, startMontageProcess, writeVideoPacket, type MontageProcess } from './montageStream'
 
 const INSTALL_HINT =
   'FFmpeg غير متاح. يُفترض أن يكون مدمجاً مع التطبيق (موارد التطبيق أو node_modules) — أعد تثبيت التطبيق، أو ثبّت FFmpeg على النظام عبر winget install Gyan.FFmpeg ثم أعد المحاولة. لا يُنزَّل أي شيء تلقائياً.'
@@ -261,9 +269,10 @@ async function measureLoudness(
   bin: string,
   abs: string
 ): Promise<{ ok: true; data: LoudnessData; meanVolume: number | null; maxVolume: number | null } | { ok: false; error: string }> {
-  const r = await exec(bin, ['-i', abs, '-af', 'loudnorm=print_format=json,volumedetect', '-f', 'null', '-'], {
+  const r = await exec(bin, ['-i', abs, '-vn', '-af', 'loudnorm=print_format=json,volumedetect', '-f', 'null', '-'], {
     cwd,
-    timeout: 10 * 60_000
+    timeout: 10 * 60_000,
+    lowPriority: true
   })
   const vtext = `${r.stdout}\n${r.stderr}`
   if (r.code !== 0) return { ok: false, error: `فشل قياس الجهارة (exit ${r.code}) من: ${abs}\n${clip(vtext, 2000)}` }
@@ -389,6 +398,58 @@ export function resolveAssetToken(token: string): string | null {
   return assetTokens.get(token) ?? null
 }
 
+const previewDirectory = join(tmpdir(), 'nt-studio-montage-preview-v1')
+const previewJobs = new Map<string, Promise<string>>()
+let previewQueue = Promise.resolve()
+
+export function montagePreviewUrl(cwd: string, source: string): Promise<string> {
+  const original = assetUrlFor(source)
+  const stat = statSync(source)
+  const key = createHash('sha256').update(JSON.stringify([source, stat.size, stat.mtimeMs])).digest('hex')
+  const output = join(previewDirectory, `${key}.mp4`)
+  if (existsSync(output)) return Promise.resolve(assetUrlFor(output))
+  const current = previewJobs.get(key)
+  if (current) return current
+  const pending = previewQueue.then(async () => {
+    const info = await probeMedia(cwd, source)
+    if (!info.ok || !info.data.durationSec || info.data.durationSec > 300) return original
+    const bin = await findFfmpeg(cwd)
+    if (!bin) return original
+    mkdirSync(previewDirectory, { recursive: true })
+    const temporary = join(previewDirectory, `.${key}-${randomBytes(4).toString('hex')}.mp4`)
+    try {
+      const process = startMontageProcess(bin, cwd, [
+        '-nostdin', '-y', '-threads', String(exportThreads), '-i', source, '-map', '0:v:0', '-map', '0:a:0?',
+        '-filter_threads', '1', '-vf', "scale='min(iw,854)':'min(ih,480)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        '-c:v', 'libx264', '-threads', String(exportThreads), '-preset', 'ultrafast', '-tune', 'fastdecode,zerolatency',
+        '-crf', '22', '-force_key_frames', 'expr:gte(t,n_forced*0.25)', '-pix_fmt', 'yuv420p', '-vsync', '0',
+        '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-t', String(info.data.durationSec), temporary
+      ])
+      process.child.stdin.end()
+      process.child.stdout.resume()
+      const deadline = setTimeout(() => process.child.kill(), 5 * 60_000)
+      let result: Awaited<typeof process.done>
+      try {
+        result = await process.done
+      } finally {
+        clearTimeout(deadline)
+      }
+      if (result.code !== 0 || !existsSync(temporary) || !statSync(temporary).size)
+        throw new Error(result.stderr || 'FFmpeg did not produce a preview video')
+      renameSync(temporary, output)
+      return assetUrlFor(output)
+    } finally {
+      rmSync(temporary, { force: true })
+    }
+  }).catch((error) => {
+    log.warn('Montage preview video', error)
+    return original
+  }).finally(() => previewJobs.delete(key))
+  previewJobs.set(key, pending)
+  previewQueue = pending.then(() => undefined)
+  return pending
+}
+
 const ASSET_MIME: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
@@ -461,6 +522,7 @@ export function registerMontageAssetProtocol(): void {
         const abs = resolveAssetToken(token) ?? resolveAssetToken(url.hostname)
         if (!abs || !existsSync(abs)) return new Response('not found', { status: 404 })
         const st = statSync(abs)
+        if (!st.isFile()) return new Response('not found', { status: 404 })
         const mime = ASSET_MIME[extname(abs).toLowerCase()] ?? 'application/octet-stream'
         const range = req.headers.get('range')
         const m = range ? /bytes=(\d*)-(\d*)/.exec(range) : null
@@ -505,26 +567,36 @@ export function registerMontageAssetProtocol(): void {
   } catch {}
 }
 
-export interface ExportJob {
+interface ExportJob {
   jobId: string
   cwd: string
   timeline: MontageTimeline
   outAbs: string
   codec: string
-  framesDir: string
+  bin: string
+  videoTemp: string
+  muxTemp: string
+  clips: Array<{ scene: MontageScene; first: number; end: number }>
+  decoders: Map<string, ReturnType<typeof decodeClip>>
+  processes: Set<MontageProcess>
+  encoder?: MontageProcess
+  encoding?: MontageFrameEncoding
+  received: number
+  lastRead: number
+  reading: boolean
+  writing: boolean
+  finishing: boolean
+  failure?: string
   tracks: MontageScene[]
   assets: Record<string, string>
   frameCount: number
+  done: Promise<{ ok: boolean; message: string }>
   resolve: (r: { ok: boolean; message: string }) => void
 }
 
 const exportJobs = new Map<string, ExportJob>()
 let jobSeq = 0
 let activeExportJobId: string | null = null
-
-function framesDirFor(cwd: string, jobId: string): string {
-  return join(cwd, '.agent', 'montage-frames', jobId)
-}
 
 function loadRenderableTimeline(cwd: string): { ok: true; tl: MontageTimeline; total: number } | { ok: false; message: string } {
   const target = timelinePath(cwd)
@@ -616,9 +688,8 @@ export async function prepareTimelineExport(
   }
   jobSeq += 1
   const jobId = `job-${Date.now().toString(36)}-${jobSeq}-${randomBytes(4).toString('hex')}`
-  const framesDir = framesDirFor(cwd, jobId)
+  if (activeExportJobId) return { ok: false, message: 'تصدير آخر قيد التشغيل — انتظر اكتماله أو ألغه أولاً.' }
   try {
-    mkdirSync(framesDir, { recursive: true })
     mkdirSync(dirname(outAbs), { recursive: true })
   } catch (e) {
     return { ok: false, message: `تعذّر تجهيز مجلدات التصدير: ${(e as Error).message}` }
@@ -633,145 +704,151 @@ export async function prepareTimelineExport(
     timeline: tl,
     outAbs,
     codec,
-    framesDir,
+    bin,
+    videoTemp: join(dirname(outAbs), `.${jobId}-video${outExt}`),
+    muxTemp: join(dirname(outAbs), `.${jobId}-mux${outExt}`),
+    clips: layers(tl).filter((scene) => scene.kind === 'clip').map((scene) => ({
+      scene,
+      first: firstFrameAt(scene.start!, tl.fps),
+      end: firstFrameAt(scene.start! + scene.duration, tl.fps)
+    })),
+    decoders: new Map(),
+    processes: new Set(),
+    received: 0,
+    lastRead: -1,
+    reading: false,
+    writing: false,
+    finishing: false,
     tracks,
     assets,
     frameCount,
+    done,
     resolve: resolveFn
   }
-  void done
   exportJobs.set(jobId, job)
   activeExportJobId = jobId
   return { ok: true, job }
 }
 
-export function exportDonePromise(jobId: string): Promise<{ ok: boolean; message: string }> | null {
-  const job = exportJobs.get(jobId)
-  if (!job) return null
-  return new Promise((res) => {
-    const prev = job.resolve
-    job.resolve = (r) => {
-      prev(r)
-      res(r)
-    }
-  })
+
+function trackProcess(job: ExportJob, process: MontageProcess) {
+  job.processes.add(process)
+  void process.done.then(() => job.processes.delete(process))
+  return process
 }
 
-export function writeExportFrames(
-  jobId: string,
-  frames: Array<{ i: number; data: Uint8Array }>
-): { ok: boolean; written: number; skipped: number } {
+export async function readExportClips(jobId: string, frame: number): Promise<Array<{ id: string; data: Uint8Array }>> {
   const job = exportJobs.get(jobId)
-  const total = Array.isArray(frames) ? frames.length : 0
-  if (!job || !Array.isArray(frames) || frames.length > 4096) return { ok: false, written: 0, skipped: total }
-  let written = 0
-  let skipped = 0
-  for (const f of frames) {
-    if (!Number.isInteger(f.i) || f.i < 0 || f.i >= job.frameCount) {
-      skipped++
-      continue
+  if (!job || job.failure || job.finishing || job.reading || frame <= job.lastRead || frame >= job.frameCount)
+    throw new Error('Invalid export frame request')
+  job.reading = true
+  try {
+    const active = job.clips.filter(({ first, end }) => frame >= first && frame < end)
+    const ids = new Set(active.map(({ scene }) => scene.id))
+    for (const [id, decoder] of job.decoders) {
+      if (ids.has(id)) continue
+      decoder.child.kill()
+      job.decoders.delete(id)
     }
-    if (!(f.data instanceof Uint8Array) || f.data.byteLength === 0 || f.data.byteLength > 16 * 1024 * 1024) {
-      skipped++
-      continue
-    }
-    writeFileSync(join(job.framesDir, `frame-${String(f.i).padStart(5, '0')}.jpg`), Buffer.from(f.data))
-    written++
-  }
-  return { ok: written > 0 && skipped === 0, written, skipped }
-}
-
-export async function assembleFrames(opts: {
-  cwd: string
-  framesDir: string
-  fps: number
-  codec: string
-  outAbs: string
-  tracks: MontageScene[]
-  durationSec: number
-  expectedFrames?: number
-}): Promise<{ ok: boolean; message: string }> {
-  if (!Number.isFinite(opts.fps) || opts.fps < 1 || opts.fps > 240)
-    return { ok: false, message: `fps غير صالح للتجميع: ${opts.fps} — المسموح رقم منتهٍ بين 1 و240.` }
-  if (!Object.hasOwn(CODEC_EXTS, opts.codec))
-    return { ok: false, message: `codec غير معروف للتجميع: ${opts.codec} — المسموح: ${Object.keys(CODEC_EXTS).join(' | ')}` }
-  if (!Number.isFinite(opts.durationSec) || opts.durationSec < 0)
-    return { ok: false, message: `durationSec غير صالحة للتجميع: ${opts.durationSec}` }
-  const bin = await findFfmpeg(opts.cwd)
-  if (!bin) return { ok: false, message: INSTALL_HINT }
-  const firstFrame = join(opts.framesDir, 'frame-00000.jpg')
-  if (!existsSync(firstFrame)) {
-    let anyFrame = false
-    try {
-      anyFrame = readdirSync(opts.framesDir).some((n) => /^frame-\d+\.jpg$/.test(n))
-    } catch {}
-    if (!anyFrame) return { ok: false, message: `لا إطارات في ${opts.framesDir} — لم يصل أي إطار من المحرك.` }
-    return { ok: false, message: `الإطار الأول frame-00000.jpg مفقود في ${opts.framesDir} — التصدير غير مكتمل.` }
-  }
-  const frameTotal = opts.expectedFrames ?? 0
-  if (frameTotal > 0) {
-    for (let i = 0; i < frameTotal; i++) {
-      const fp = join(opts.framesDir, `frame-${String(i).padStart(5, '0')}.jpg`)
-      if (!existsSync(fp) || statSync(fp).size === 0) {
-        return {
-          ok: false,
-          message: `إطار مفقود أو فارغ عند الرقم ${i} (${frameTotal} متوقع) — التصدير غير مكتمل والفيديو لم يُنتج.`
-        }
+    const packets = []
+    for (const { scene, first, end } of active) {
+      let decoder = job.decoders.get(scene.id)
+      if (!decoder) {
+        if (frame !== first) throw new Error('Skipped first frame of clip ' + scene.id)
+        decoder = decodeClip(job.bin, job.cwd, job.timeline, scene, resolvePath(job.cwd, scene.src!), frame, end)
+        trackProcess(job, decoder)
+        job.decoders.set(scene.id, decoder)
       }
+      if (decoder.next !== frame) throw new Error('Skipped source frame in clip ' + scene.id)
+      const packet = await decoder.frames.next()
+      if (packet.done) throw new Error('Source ended before frame ' + frame + ' of clip ' + scene.id)
+      decoder.next++
+      packets.push({ id: scene.id, data: new Uint8Array(packet.value) })
+      if (decoder.next === end) {
+        job.decoders.delete(scene.id)
+        void decoder.frames.next().then(
+          (last) => { if (!last.done) void failExportJob(jobId, 'FFmpeg returned extra frames for ' + scene.id) },
+          (error) => { void failExportJob(jobId, String(error)) }
+        )
+      }
+      if (job.failure) throw new Error(job.failure)
     }
+    job.lastRead = frame
+    return packets
+  } finally {
+    job.reading = false
   }
-  const pattern = join(opts.framesDir, 'frame-%05d.jpg')
-  const vcodec =
-    opts.codec === 'h265' ? 'libx265' : opts.codec === 'vp8' ? 'libvpx' : opts.codec === 'vp9' ? 'libvpx-vp9' : 'libx264'
-  const outExtLower = extname(opts.outAbs).toLowerCase()
-  const tmpVideo = `${opts.outAbs}.video-tmp${outExtLower || '.mp4'}`
-  const threads = String(Math.max(1, Math.min(8, Math.floor((cpus().length || 4) / 2))))
-  const vargs: string[] = [
-    '-y',
-    '-framerate',
-    String(opts.fps),
-    '-i',
-    pattern,
-    '-c:v',
-    vcodec,
-    '-pix_fmt',
-    'yuv420p',
-    '-r',
-    String(opts.fps),
-    '-threads',
-    threads
+}
+
+function startVideoEncoder(job: ExportJob, encoding: MontageFrameEncoding) {
+  const fps = String(job.timeline.fps)
+  const codec = job.codec
+  if (encoding === 'h264') {
+    const process = startMontageProcess(job.bin, job.cwd, [
+      '-y', '-r', fps, '-f', 'h264', '-i', 'pipe:0', '-an', '-c:v', 'copy', '-movflags', '+faststart', job.videoTemp
+    ])
+    process.child.stdout.resume()
+    return trackProcess(job, process)
+  }
+  const encoder = codec === 'h265' ? 'libx265' : codec === 'vp8' ? 'libvpx' : codec === 'vp9' ? 'libvpx-vp9' : 'libx264'
+  const args = [
+    '-y', '-threads', '1', '-f', 'image2pipe', '-framerate', fps, '-c:v', 'mjpeg', '-i', 'pipe:0',
+    '-an', '-filter_threads', '1', '-vf', `scale=${job.timeline.width}:${job.timeline.height}`,
+    '-c:v', encoder, '-pix_fmt', 'yuv420p', '-threads', String(exportThreads)
   ]
-  if (vcodec === 'libx264') vargs.push('-crf', '18', '-preset', 'veryfast', '-movflags', '+faststart')
-  if (vcodec === 'libx265') vargs.push('-crf', '22', '-preset', 'veryfast', '-movflags', '+faststart', '-tag:v', 'hvc1')
-  if (vcodec === 'libvpx-vp9') vargs.push('-b:v', '0', '-crf', '24')
-  if (vcodec === 'libvpx') vargs.push('-b:v', '0', '-crf', '30')
-  vargs.push(tmpVideo)
-  const vr = await exec(bin, vargs, { cwd: opts.cwd, timeout: 30 * 60_000 })
-  if (vr.code !== 0 || !existsSync(tmpVideo) || statSync(tmpVideo).size === 0) {
-    rmSync(tmpVideo, { force: true })
-    return { ok: false, message: `فشل ترميز الفيديو من الإطارات (exit ${vr.code}).\n${clip(`${vr.stdout}\n${vr.stderr}`, 4000)}` }
-  }
-  if (!opts.tracks.length) {
-    try {
-      renameSync(tmpVideo, opts.outAbs)
-    } catch (e) {
-      return {
-        ok: false,
-        message: `تعذّر نقل الفيديو إلى وجهته (${opts.outAbs}) — بقي الملف المؤقت للاسترجاع اليدوي: ${tmpVideo} (${(e as Error).message})`
-      }
+  if (codec === 'h264') args.push('-crf', '18', '-preset', 'veryfast')
+  if (codec === 'h265') args.push('-crf', '22', '-preset', 'veryfast', '-tag:v', 'hvc1', '-x265-params', 'pools=' + exportThreads)
+  if (codec === 'vp8' || codec === 'vp9') args.push('-b:v', '0', '-crf', codec === 'vp8' ? '30' : '24', '-deadline', 'good', '-cpu-used', '4')
+  if (codec === 'h264' || codec === 'h265') args.push('-movflags', '+faststart')
+  const process = startMontageProcess(job.bin, job.cwd, [...args, job.videoTemp])
+  process.child.stdout.resume()
+  return trackProcess(job, process)
+}
+
+export async function writeExportFrames(
+  jobId: string,
+  frames: Array<{ i: number; data: Uint8Array }>,
+  encoding: MontageFrameEncoding = 'jpeg'
+): Promise<{ ok: boolean; written: number; skipped: number }> {
+  const job = exportJobs.get(jobId)
+  const total = frames.length
+  if (!job || job.failure || job.finishing || job.writing || !total || total > 64 || job.received + total > job.frameCount ||
+      (encoding === 'h264' && job.codec !== 'h264') || (job.encoding && job.encoding !== encoding) ||
+      frames.some(({ i, data }, index) => i !== job.received + index || !data.byteLength || data.byteLength > 16 * 1024 * 1024))
+    return { ok: false, written: 0, skipped: total }
+  job.writing = true
+  let written = 0
+  try {
+    job.encoder ??= startVideoEncoder(job, encoding)
+    job.encoding = encoding
+    for (const { data } of frames) {
+      await writeVideoPacket(job.encoder.child, data)
+      written++
+      job.received++
     }
-    return { ok: true, message: `أُنتج الفيديو بلا صوت: ${opts.outAbs}` }
+    return { ok: true, written, skipped: 0 }
+  } catch (error) {
+    job.encoder?.child.stdin.end()
+    const result = await job.encoder?.done
+    await failExportJob(jobId, 'FFmpeg encode: ' + (result?.stderr || String(error)))
+    return { ok: false, written, skipped: total - written }
+  } finally {
+    job.writing = false
   }
+}
+
+async function muxExportAudio(job: ExportJob) {
+  const outExtLower = extname(job.outAbs).toLowerCase()
   const acodec = outExtLower === '.webm' ? 'libopus' : 'aac'
-  const muxTmp = `${opts.outAbs}.mux-tmp${outExtLower || '.mp4'}`
-  const margs = ['-y', '-i', tmpVideo]
-  const filters = opts.tracks.map((sc, i) => {
+  const muxTmp = job.muxTemp
+  const margs = ['-y', '-filter_complex_threads', '1', '-i', job.videoTemp]
+  const filters = job.tracks.map((sc, i) => {
     const speed = sc.speed ?? 1
     margs.push('-ss', String(sc.trimStart ?? 0), '-t', String(sc.duration * speed), '-i', String(sc.src))
     const chain = ['asetpts=PTS-STARTPTS', 'aresample=48000']
     if (speed !== 1) chain.push('atempo=' + Math.sqrt(speed), 'atempo=' + Math.sqrt(speed))
     chain.push('atrim=duration=' + sc.duration, 'volume=' + (sc.volume ?? 1))
-    const windows = duckWindows(sc, opts.tracks)
+    const windows = duckWindows(sc, job.tracks)
     if (windows.length)
       chain.push("volume=0.25:enable='" + windows.map((w) => 'gte(t,' + w.from + ')*lt(t,' + w.to + ')').join('+') + "'")
     if (sc.fadeIn) chain.push('afade=t=in:d=' + sc.fadeIn)
@@ -781,74 +858,67 @@ export async function assembleFrames(opts: {
     return '[' + (i + 1) + ':a:0]' + chain.join(',') + '[a' + i + ']'
   })
   const mix =
-    opts.tracks.map((_, i) => '[a' + i + ']').join('') + 'amix=inputs=' + filters.length + ',volume=' + filters.length + '[mix]'
+    job.tracks.map((_, i) => '[a' + i + ']').join('') + 'amix=inputs=' + filters.length + ',volume=' + filters.length + '[mix]'
   margs.push('-filter_complex', [...filters, mix].join(';'), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy')
-  margs.push('-c:a', acodec, '-b:a', '192k', '-ar', '48000', '-t', composed(Math.max(0.1, opts.durationSec)))
+  margs.push('-c:a', acodec, '-b:a', '192k', '-ar', '48000', '-t', composed(Math.max(0.1, timelineDuration(job.timeline))))
   if (acodec === 'aac') margs.push('-movflags', '+faststart')
   margs.push(muxTmp)
-  const mr = await exec(bin, margs, { cwd: opts.cwd, timeout: 20 * 60_000 })
-  rmSync(tmpVideo, { force: true })
-  if (mr.code !== 0 || !existsSync(muxTmp) || statSync(muxTmp).size === 0) {
-    rmSync(muxTmp, { force: true })
-    return { ok: false, message: `فشل دمج الصوت بالفيديو (exit ${mr.code}).\n${clip(`${mr.stdout}\n${mr.stderr}`, 4000)}` }
-  }
+  const process = trackProcess(job, startMontageProcess(job.bin, job.cwd, margs))
+  process.child.stdin.end()
+  process.child.stdout.resume()
+  const result = await process.done
+  if (result.code !== 0) throw new Error('FFmpeg audio mix: ' + result.stderr)
+}
+
+async function closeExportJob(job: ExportJob, result: { ok: boolean; message: string }) {
+  if (!exportJobs.delete(job.jobId)) return
   try {
-    renameSync(muxTmp, opts.outAbs)
-  } catch (e) {
-    return {
-      ok: false,
-      message: `تعذّر نقل الفيديو المدموج إلى وجهته (${opts.outAbs}) — بقي الملف المؤقت للاسترجاع اليدوي: ${muxTmp} (${(e as Error).message})`
-    }
+    const processes = [...job.processes]
+    for (const { child } of processes) child.kill()
+    await Promise.all(processes.map(({ done }) => done))
+    for (const path of [job.videoTemp, job.muxTemp]) rmSync(path, { force: true })
+  } catch (error) {
+    result = { ...result, message: result.message + '\n' + String(error) }
+  } finally {
+    if (activeExportJobId === job.jobId) activeExportJobId = null
+    job.resolve(result)
   }
-  return { ok: true, message: `أُنتج الفيديو مع الصوت: ${opts.outAbs}` }
 }
 
 export async function finishExportJob(jobId: string): Promise<{ ok: boolean; message: string }> {
   const job = exportJobs.get(jobId)
-  if (!job) return { ok: false, message: `مهمة تصدير غير معروفة: ${jobId}` }
+  if (!job || job.failure || job.finishing || job.writing)
+    return { ok: false, message: 'Invalid export job' }
+  job.finishing = true
+  let result: { ok: boolean; message: string }
   try {
-    return await finishExportJobInner(job)
-  } catch (e) {
-    const message = `فشل إنهاء التصدير: ${(e as Error).message}`
-    job.resolve({ ok: false, message })
-    return { ok: false, message }
-  } finally {
-    exportJobs.delete(jobId)
-    if (activeExportJobId === jobId) activeExportJobId = null
-    rmSync(job.framesDir, { recursive: true, force: true })
+    if (!job.encoder || job.received !== job.frameCount)
+      throw new Error('Incomplete export: ' + job.received + '/' + job.frameCount + ' frames')
+    job.encoder.child.stdin.end()
+    const encoded = await job.encoder.done
+    if (encoded.code !== 0) throw new Error('FFmpeg encode: ' + encoded.stderr)
+    if (job.failure) throw new Error(job.failure)
+    if (job.tracks.length) await muxExportAudio(job)
+    if (job.failure) throw new Error(job.failure)
+    renameSync(job.tracks.length ? job.muxTemp : job.videoTemp, job.outAbs)
+    result = await inspectExport(job)
+  } catch (error) {
+    result = { ok: false, message: job.failure ?? (error as Error).message }
   }
+  await closeExportJob(job, result)
+  return job.done
 }
 
-async function finishExportJobInner(job: ExportJob): Promise<{ ok: boolean; message: string }> {
-  const jobId = job.jobId
-  void jobId
+async function inspectExport(job: ExportJob): Promise<{ ok: boolean; message: string }> {
   const tl = job.timeline
-  const total = timelineDuration(tl)
-  const asm = await assembleFrames({
-    cwd: job.cwd,
-    framesDir: job.framesDir,
-    fps: tl.fps,
-    codec: job.codec,
-    outAbs: job.outAbs,
-    tracks: job.tracks,
-    durationSec: total,
-    expectedFrames: job.frameCount
-  })
-  if (!asm.ok) {
-    job.resolve({ ok: false, message: asm.message })
-    return { ok: false, message: asm.message }
-  }
-  const lines: string[] = [asm.message]
+  const lines: string[] = [job.outAbs]
   if (job.tracks.length) {
-    const bin = await findFfmpeg(job.cwd)
-    if (bin) {
-      const measured = await measureLoudness(job.cwd, bin, job.outAbs).catch(() => null)
-      if (measured?.ok) {
-        const d = measured.data
-        lines.push(`الجهارة: ${d.inputI.toFixed(2)} LUFS، ذروة ${d.inputTp.toFixed(2)} dBTP`)
-      } else {
-        lines.push('[unverified] تعذّر قياس جهارة الناتج تلقائياً.')
-      }
+    const measured = await measureLoudness(job.cwd, job.bin, job.outAbs).catch(() => null)
+    if (measured?.ok) {
+      const d = measured.data
+      lines.push(`الجهارة: ${d.inputI.toFixed(2)} LUFS، ذروة ${d.inputTp.toFixed(2)} dBTP`)
+    } else {
+      lines.push('[unverified] تعذّر قياس جهارة الناتج تلقائياً.')
     }
   }
   if (existsSync(job.outAbs)) {
@@ -860,21 +930,22 @@ async function finishExportJobInner(job: ExportJob): Promise<{ ok: boolean; mess
     if (probe.ok) lines.push(...probe.data.lines)
     else lines.push(`[unverified] تعذّر فحص الناتج: ${clip(probe.error, 600)}`)
     const message = lines.join('\n')
-    job.resolve({ ok: true, message })
     return { ok: true, message }
   }
   const message = `انتهى التجميع دون ملف ناتج في: ${job.outAbs}`
-  job.resolve({ ok: false, message })
   return { ok: false, message }
 }
 
-export function failExportJob(jobId: string, message: string): void {
+
+export async function failExportJob(jobId: string, message: string): Promise<void> {
   const job = exportJobs.get(jobId)
-  if (!job) return
-  exportJobs.delete(jobId)
-  if (activeExportJobId === jobId) activeExportJobId = null
-  rmSync(job.framesDir, { recursive: true, force: true })
-  job.resolve({ ok: false, message })
+  if (!job || job.failure) return
+  job.failure = message
+  if (job.finishing) {
+    for (const { child } of job.processes) child.kill()
+    return
+  }
+  await closeExportJob(job, { ok: false, message })
 }
 
 export async function requestTimelineRender(
@@ -885,34 +956,32 @@ export async function requestTimelineRender(
   const prep = await prepareTimelineExport(cwd, opts)
   if (!prep.ok) return { ok: false, message: prep.message }
   const job = prep.job
-  const done = exportDonePromise(job.jobId)
-  if (!done) return { ok: false, message: 'تعذّر إنشاء مهمة التصدير.' }
-  send('montage:exportJob', {
-    jobId: job.jobId,
-    cwd: job.cwd,
-    timeline: job.timeline,
-    assets: job.assets,
-    frameCount: job.frameCount
-  })
-  const onAbort = () => failExportJob(job.jobId, 'أُلغي التصدير قبل اكتماله.')
-  if (signal) {
-    if (signal.aborted) onAbort()
-    else signal.addEventListener('abort', onAbort, { once: true })
-  }
-  const timer = setTimeout(
-    () => failExportJob(job.jobId, 'انتهت مهلة التصدير (30 دقيقة) دون اكتمال الإطارات من الواجهة.'),
-    30 * 60_000
-  )
+  const onAbort = () => { void failExportJob(job.jobId, 'Export cancelled') }
+  const timer = setTimeout(() => { void failExportJob(job.jobId, 'Export timed out after 30 minutes') }, 30 * 60_000)
   try {
-    const r = await done
-    return r.ok ? { ...r, out: job.outAbs } : r
+    if (signal?.aborted) onAbort()
+    else {
+      signal?.addEventListener('abort', onAbort, { once: true })
+      send('montage:exportJob', {
+        jobId: job.jobId,
+        timeline: job.timeline,
+        codec: job.codec,
+        assets: job.assets,
+        frameCount: job.frameCount
+      })
+    }
+    const result = await job.done
+    return result.ok ? { ...result, out: job.outAbs } : result
+  } catch (error) {
+    await failExportJob(job.jobId, String(error))
+    return job.done
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)
   }
 }
 
-export interface TimelineFrameResult {
+interface TimelineFrameResult {
   scene: string
   data?: string
   error?: string
@@ -963,7 +1032,115 @@ async function requestTimelineFrame(
   return { ok: true, data: r.data, scene: r.scene }
 }
 
+interface StockVideo {
+  id: number
+  url: string
+  width: number
+  height: number
+  duration: number
+  size: number
+  page: string
+  author: string
+  license: string
+  alt: string
+}
+
+const STOCK_VIDEO_LIMIT = 80 * 1024 * 1024
+
+async function saveStockVideo(cwd: string, dir: string, video: StockVideo, signal: AbortSignal) {
+  const url = new URL(video.url)
+  const page = new URL(video.page)
+  if (url.origin !== 'https://cdn.pixabay.com' || !url.pathname.endsWith('.mp4') || page.origin !== 'https://pixabay.com' ||
+      !Number.isSafeInteger(video.id) || video.id <= 0 || !Number.isSafeInteger(video.size) || video.size <= 0 || video.size > STOCK_VIDEO_LIMIT) {
+    throw new Error('بيانات لقطة Pixabay غير صالحة.')
+  }
+  const filename = `pixabay-${video.id}.mp4`
+  const dest = join(dir, filename)
+  const tmp = `${dest}.${randomBytes(8).toString('hex')}.tmp`
+  const metadata = `${dest}.json`
+  const src = `media/${filename}`
+  try {
+    const reused = existsSync(dest)
+    if (reused && !lstatSync(dest).isFile()) throw new Error('مسار الفيديو الموجود ليس ملفًا عاديًا.')
+    if (!reused) {
+      const response = await fetch(url, { redirect: 'error', signal })
+      if (!response.ok || !response.body) throw new Error(`فشل تنزيل الفيديو (${response.status}).`)
+      const length = Number(response.headers.get('content-length'))
+      if (length > STOCK_VIDEO_LIMIT) {
+        await response.body.cancel()
+        throw new Error('حجم اللقطة يتجاوز الحد.')
+      }
+      await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), async function* (chunks: AsyncIterable<Buffer>) {
+        let bytes = 0
+        for await (const chunk of chunks) {
+          bytes += chunk.length
+          if (bytes > STOCK_VIDEO_LIMIT) throw new Error('حجم اللقطة يتجاوز الحد.')
+          yield chunk
+        }
+      }, createWriteStream(tmp, { flags: 'wx' }), { signal })
+    }
+    const probe = await probeMedia(cwd, reused ? dest : tmp)
+    if (!probe.ok) throw new Error(probe.error)
+    const duration = probe.data.durationSec
+    if (!probe.data.hasVideo || !duration || !Number.isFinite(duration)) throw new Error('الملف لا يحتوي على فيديو قابل للمونتاج.')
+    const result = { src, duration, width: video.width, height: video.height, author: video.author, license: video.license, page: video.page, description: video.alt, provider: 'pixabay' }
+    signal.throwIfAborted()
+    writeFileSync(`${tmp}.json`, JSON.stringify(result, null, 2), { flag: 'wx' })
+    if (!reused) renameSync(tmp, dest)
+    renameSync(`${tmp}.json`, metadata)
+    return result
+  } finally {
+    rmSync(tmp, { force: true })
+    rmSync(`${tmp}.json`, { force: true })
+  }
+}
+
 export const montageTools: Tool[] = [
+  {
+    name: 'stock_videos',
+    timeoutMs: 120_000,
+    description: 'Searches real Pixabay stock footage for one scene and downloads the requested number of matches (default 1, maximum 3) into the project media/ folder. Orientation is optional and strict. Returns project-relative MP4 paths, actual durations, dimensions, creator, license and source page. Each path can be used as a clip src in montage_timeline. No Pilot credits charged. Requires a signed-in Pilot account.',
+    schema: schema({
+      query: { type: 'string', minLength: 2, maxLength: 100, description: 'Subject, action and details of one shot. Concise English keywords work well.' },
+      count: { type: 'integer', minimum: 1, maximum: 3 },
+      orientation: { type: 'string', enum: ['portrait', 'landscape', 'square'] }
+    }, ['query']),
+    async run(i, ctx) {
+      const query = String(i.query ?? '').trim()
+      if (query.length < 2) return fail('حدّد كلمات تصف اللقطة المطلوبة.')
+      const { accountAccessToken } = await import('../account')
+      const token = await accountAccessToken()
+      if (!token) return fail('جلب لقطات Pixabay يحتاج تسجيل الدخول بحساب Pilot.')
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(105_000)])
+      const response = await fetch(`${ACCOUNT_SERVICE_URL}/functions/v1/nt-photos`, {
+        method: 'POST',
+        headers: { apikey: ACCOUNT_PUBLISHABLE_KEY, authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'video', query, orientation: i.orientation, count: i.count ?? 1 }),
+        signal
+      })
+      const data = await response.json() as { videos?: StockVideo[]; error?: string }
+      if (!response.ok || !Array.isArray(data.videos)) return fail(`تعذّر البحث عن لقطات Pixabay (${response.status}${data.error ? ` · ${data.error}` : ''}).`)
+      if (!data.videos.length) return ok(JSON.stringify({ clips: [], message: 'لا توجد لقطات مطابقة. يمكن تجربة كلمات أو اتجاه آخر.' }))
+      const cwd = realpathSync(ctx.cwd())
+      const dir = join(cwd, 'media')
+      mkdirSync(dir, { recursive: true })
+      if (!underDir(cwd, realpathSync(dir))) return fail('مجلد الوسائط يشير إلى مكان خارج المشروع.')
+      const clips: Awaited<ReturnType<typeof saveStockVideo>>[] = []
+      const failures: string[] = []
+      for (const video of data.videos.slice(0, Number(i.count ?? 1))) {
+        signal.throwIfAborted()
+        try {
+          clips.push(await saveStockVideo(cwd, dir, video, signal))
+        } catch (error) {
+          signal.throwIfAborted()
+          failures.push(error instanceof Error ? error.message : String(error))
+        }
+      }
+      if (!clips.length) return fail(`تعذّر حفظ لقطات Pixabay: ${failures.join(' | ')}`)
+      send('fs:changed', Date.now())
+      return ok(JSON.stringify({ clips, failures }))
+    }
+  },
   {
     name: 'montage_analyze',
     parallel: true,

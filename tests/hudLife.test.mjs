@@ -284,3 +284,32 @@ test('صوت التحكم يُشغّل فوراً في كل تفعيل ويبل�
     globalThis.window = prevWindow
   }
 })
+
+test('صوت بداية التحكم يتنقل بين كل تسجيلاته بلا تكرار متتالٍ', async () => {
+  const { stripTypeScriptTypes } = await import('node:module')
+  const files = Array.from({ length: 6 }, (_, i) => `'../assets/voice/ar/start-${i + 1}.mp3': 'start-${i + 1}.mp3'`).join(', ')
+  const voice = readFileSync(new URL('../src/renderer/lib/robotVoice.ts', import.meta.url), 'utf8')
+    .replace(/const FILES = .*\n/, `const FILES = { ${files} }\n`)
+  const { speak, warmVoice } = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(voice)))
+  const created = []
+  const played = []
+  const prevAudio = globalThis.Audio
+  const prevWindow = globalThis.window
+  globalThis.Audio = function () {
+    const audio = { pause() {}, play() { played.push(this.src); return Promise.resolve() } }
+    created.push(audio)
+    return audio
+  }
+  globalThis.window = { clearTimeout() {}, setTimeout() { assert.fail('start must play without a cue delay') } }
+  try {
+    warmVoice('ar')
+    assert.equal(created.length, 6)
+    for (let i = 0; i < 120; i++) assert.equal(await speak('start', 'ar'), true)
+    assert.equal(created.length, 6)
+    assert.equal(new Set(played).size, 6)
+    for (let i = 1; i < played.length; i++) assert.notEqual(played[i], played[i - 1])
+  } finally {
+    globalThis.Audio = prevAudio
+    globalThis.window = prevWindow
+  }
+})

@@ -4,9 +4,11 @@ import electronPkg from 'electron'
 import { fetchAsset, insideRoot, type FetchedAsset, type Resolution } from './library'
 
 interface TemplateManifest {
-  name: string
   assets: Array<{ id: string; resolution?: Resolution }>
 }
+
+export const GAME_TEMPLATES = ['adventure', 'classic', 'realistic'] as const
+type GameTemplate = typeof GAME_TEMPLATES[number]
 
 function appPath(): string | null {
   return (electronPkg as { app?: { getAppPath?: () => string } }).app?.getAppPath?.() ?? null
@@ -56,16 +58,27 @@ export interface CreatedGame {
   files: number
   bytes: number
   assets: FetchedAsset[]
-  failed: Array<{ id: string; error: string }>
+  failed: Array<{ id: string; resolution: Resolution; error: string }>
 }
 
-export async function createGame(opts: { cwd: string; dir: string; signal: AbortSignal }): Promise<CreatedGame> {
+export async function createGame(opts: { cwd: string; dir: string; template?: GameTemplate; signal: AbortSignal }): Promise<CreatedGame> {
+  const template = opts.template ?? 'adventure'
   const root = insideRoot(resolve(opts.cwd), opts.dir || '.')
   if (existsSync(join(root, 'index.html'))) throw new Error(`${join(root, 'index.html')} already exists; pick an empty dir for the new game or edit the existing one`)
   const kit = kitRoot()
-  const manifest = JSON.parse(readFileSync(join(kit, 'template.json'), 'utf8')) as TemplateManifest
   const counter = { files: 0, bytes: 0 }
-  copyTree(join(kit, 'template'), root, counter)
+  const shared = join(kit, 'template')
+  if (template === 'classic') {
+    copyTree(join(kit, 'classic'), root, counter)
+    copyFile(join(shared, 'style.css'), join(root, 'style.css'), counter)
+    copyFile(join(kit, 'engine', 'ui.js'), join(root, 'engine', 'ui.js'), counter)
+    return { root, ...counter, assets: [], failed: [] }
+  }
+  const manifestPath = template === 'realistic' ? join(kit, 'realistic.json') : join(kit, 'template.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as TemplateManifest
+  copyFile(join(shared, 'style.css'), join(root, 'style.css'), counter)
+  copyFile(join(shared, 'index.html'), join(root, 'index.html'), counter)
+  copyTree(join(template === 'realistic' ? join(kit, 'realistic') : shared, 'src'), join(root, 'src'), counter)
   copyTree(join(kit, 'engine'), join(root, 'engine'), counter)
   const three = moduleDir('three')
   for (const f of ['three.module.js', 'three.core.js']) copyFile(join(three, 'build', f), join(root, 'vendor', 'three', f), counter)
@@ -75,13 +88,14 @@ export async function createGame(opts: { cwd: string; dir: string; signal: Abort
   copyFile(join(rapier, 'dist', 'rapier.mjs'), join(root, 'vendor', 'rapier', 'rapier.mjs'), counter)
   copyFile(join(rapier, 'LICENSE'), join(root, 'vendor', 'rapier', 'LICENSE'), counter)
   const assets: FetchedAsset[] = []
-  const failed: Array<{ id: string; error: string }> = []
+  const failed: CreatedGame['failed'] = []
   for (const a of manifest.assets) {
+    const resolution = a.resolution ?? '1k'
     try {
-      assets.push(await fetchAsset({ cwd: opts.cwd, gameDir: opts.dir, id: a.id, resolution: a.resolution ?? '1k', signal: opts.signal }))
+      assets.push(await fetchAsset({ cwd: opts.cwd, gameDir: opts.dir, id: a.id, resolution, signal: opts.signal }))
     } catch (e) {
       if (opts.signal.aborted) throw e
-      failed.push({ id: a.id, error: (e as Error).message })
+      failed.push({ id: a.id, resolution, error: (e as Error).message })
     }
   }
   return { root, files: counter.files, bytes: counter.bytes, assets, failed }

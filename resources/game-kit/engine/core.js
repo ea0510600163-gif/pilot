@@ -89,10 +89,17 @@ export function createEngine({ canvas, quality = 'auto', fov = 55 }) {
   let slowWindows = 0
   function frame(ms) {
     const now = ms / 1000
-    const dt = last ? Math.min(MAX_FRAME, now - last) : 0
+    const elapsed = last ? now - last : 0
+    const dt = Math.min(MAX_FRAME, elapsed)
     last = now
-    fpsFrames++
-    fpsTime += dt
+    if (document.hidden) {
+      fpsFrames = 0
+      fpsTime = 0
+      slowWindows = 0
+    } else if (elapsed > 0) {
+      fpsFrames++
+      fpsTime += elapsed
+    }
     if (fpsTime >= 2) {
       diag.fps = Math.round(fpsFrames / fpsTime)
       if (engine.autoQuality && !engine.paused && !document.hidden) {
@@ -123,6 +130,7 @@ export function createEngine({ canvas, quality = 'auto', fov = 55 }) {
     diag.frame++
   }
 
+  document.addEventListener('visibilitychange', () => { last = 0 })
   engine.start = () => {
     resize()
     renderer.setAnimationLoop(frame)

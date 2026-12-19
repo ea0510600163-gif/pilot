@@ -30,7 +30,8 @@ import {
 } from '@shared/montage'
 import { useStore } from '@/lib/store'
 import { L, useLang } from '@/lib/i18n'
-import { activeLayers, paint, syncMedia, pose, type EngineAssets } from '@/lib/montageEngine'
+import { activeLayers, createMedia, mediaDuration, mediaSource, paint, readMediaDuration, releaseAssets, syncMedia, pose, type EngineAssets } from '@/lib/montageEngine'
+import { createAvcEncoder } from '@/lib/montageEncode'
 
 function AudioWave({
   src,
@@ -125,35 +126,35 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   })
 }
 
-function loadVideo(src: string): Promise<HTMLVideoElement> {
-  return new Promise((res, rej) => {
-    const v = document.createElement('video')
-    v.crossOrigin = 'anonymous'
-    v.src = src
-    v.muted = true
-    v.playsInline = true
-    v.preload = 'auto'
-    v.onloadedmetadata = () => res(v)
-    v.onerror = () => rej(new Error(`تعذّر تحميل المقطع: ${src}`))
-  })
-}
-
 async function buildAssets(
-  tl: MontageTimeline,
+  items: MontageScene[],
   urlFor: (src: string) => Promise<string | null>,
   preview = false
 ): Promise<EngineAssets> {
   const assets: EngineAssets = new Map()
+  const urls = new Map<string, Promise<string | null>>()
   await Promise.all(
-    layers(tl).map(async (sc) => {
+    items.map(async (sc) => {
       if (!sc.src || sc.kind === 'text' || (!preview && sc.kind === 'audio')) return
-      const url = await urlFor(sc.src)
+      if (!urls.has(sc.src)) urls.set(sc.src, urlFor(sc.src))
+      const url = await urls.get(sc.src)
       if (!url) throw new Error('Missing media: ' + sc.src)
-      assets.set(sc.id, sc.kind === 'image' ? await loadImage(url) : await loadVideo(url))
+      assets.set(sc.id, sc.kind === 'image' ? await loadImage(url) : createMedia(url))
     })
   )
+  if (preview) {
+    const durations = new Map<string, number>()
+    for (const media of assets.values()) {
+      if (!('duration' in media)) continue
+      const src = mediaSource(media)
+      if (!durations.has(src)) durations.set(src, await readMediaDuration(media))
+      media.dataset.duration = String(durations.get(src))
+    }
+  }
   return assets
 }
+
+const UI_CLOCK_MS = 100
 
 let montageActiveJobId: string | null = null
 
@@ -165,6 +166,7 @@ const emitProgress = (p: MontageProgress | null): void => {
 
 interface ExportJobPayload {
   jobId: string
+  codec: string
   timeline: MontageTimeline
   assets: Record<string, string>
   frameCount: number
@@ -182,8 +184,9 @@ async function renderRequestedFrame(job: FrameRequestPayload): Promise<{ scene: 
   const scene = activeLayers(tl, job.at)
     .map((sc) => sc.id + ' (' + sc.kind + ')')
     .join(', ')
+  let assets: EngineAssets | undefined
   try {
-    const assets = await buildAssets(tl, async (src) => job.assets[src] ?? null)
+    assets = await buildAssets(activeLayers(tl, job.at), async (src) => job.assets[src] ?? null)
     await syncMedia(tl, job.at, assets, false, false)
     const canvas = document.createElement('canvas')
     canvas.width = tl.width
@@ -194,6 +197,8 @@ async function renderRequestedFrame(job: FrameRequestPayload): Promise<{ scene: 
     return { scene, data: canvas.toDataURL('image/jpeg', 0.86).split(',')[1] ?? '' }
   } catch (e) {
     return { scene, error: String((e as { message?: unknown })?.message ?? e) }
+  } finally {
+    if (assets) releaseAssets(assets)
   }
 }
 
@@ -214,37 +219,86 @@ export function MontageExportHost() {
       }
       busyRef.current = true
       montageActiveJobId = job.jobId
+      emitProgress({ done: 0, total: job.frameCount })
       void (async () => {
+        let avc: Awaited<ReturnType<typeof createAvcEncoder>> = null
         try {
           const tl = job.timeline
-          const assets = await buildAssets(tl, async (src) => job.assets[src] ?? null)
-          const canvas = document.createElement('canvas')
-          canvas.width = tl.width
-          canvas.height = tl.height
+          const assets = await buildAssets(tl.scenes.filter((scene) => scene.kind === 'image'), async (src) => job.assets[src] ?? null)
+          const canvas = new OffscreenCanvas(tl.width, tl.height)
           const ctx = canvas.getContext('2d')
           if (!ctx) throw new Error('تعذّر إنشاء سياق الرسم للتصدير')
+          if (job.codec === 'h264') {
+            try {
+              avc = await createAvcEncoder(tl, canvas)
+            } catch (error) {
+              console.warn('H.264 encoder initialization failed', error)
+            }
+          }
           let chunk: Array<{ i: number; data: ArrayBuffer }> = []
           let saved = 0
-          const flush = async () => {
-            if (!chunk.length) return
-            const batch = chunk
-            const r = await window.nt.montage.writeFrames(job.jobId, batch)
+          const sendBatch = async (batch: typeof chunk, encoding: 'h264' | 'jpeg') => {
+            if (!batch.length) return
+            const r = await window.nt.montage.writeFrames(job.jobId, batch, encoding)
             if (!r.ok || r.skipped > 0)
-              throw new Error(`تعذّر حفظ إطارات التصدير في المشروع (كُتب ${r.written}، تُرك ${r.skipped})`)
-            chunk = []
+              throw new Error(`تعذّر ترحيل إطارات التصدير (كُتب ${r.written}، تُرك ${r.skipped})`)
             saved += r.written
             emitProgress({ done: saved, total: job.frameCount })
           }
+          const flush = async () => {
+            await sendBatch(avc ? await avc.flush() : chunk, avc ? 'h264' : 'jpeg')
+            chunk = []
+          }
+          const readClips = (i: number) => {
+            if (i >= job.frameCount || !activeLayers(tl, i / tl.fps).some((scene) => scene.kind === 'clip')) return Promise.resolve([])
+            const pending = window.nt.montage.readClips(job.jobId, i)
+            void pending.catch(() => undefined)
+            return pending
+          }
+          let pending = readClips(0)
           for (let i = 0; i < job.frameCount; i++) {
-            const t = i / tl.fps
             if (montageActiveJobId !== job.jobId) return
-            await syncMedia(tl, t, assets, false, false)
-            paint(ctx, tl, t, assets)
-            const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.92))
-            if (!blob) throw new Error(`تعذّر التقاط الإطار ${i}`)
-            chunk.push({ i, data: await blob.arrayBuffer() })
-            if (chunk.length >= 12) await flush()
-            if (i % 4 === 3) await new Promise<void>((res) => window.setTimeout(res, 0))
+            const t = i / tl.fps
+            const packets = await pending
+            if (montageActiveJobId !== job.jobId) return
+            pending = readClips(i + 1)
+            const bitmaps: Array<{ id: string; image: ImageBitmap }> = []
+            try {
+              for (const { id, data } of packets) {
+                const image = await createImageBitmap(new Blob([data], { type: 'image/jpeg' }))
+                bitmaps.push({ id, image })
+                assets.set(id, image)
+              }
+              paint(ctx, tl, t, assets)
+            } finally {
+              for (const { id, image } of bitmaps) {
+                image.close()
+                assets.delete(id)
+              }
+            }
+            if (avc && i === 0) {
+              try {
+                avc.encode(i)
+                chunk = await avc.flush()
+              } catch (error) {
+                console.warn('H.264 encoder could not produce its first frame', error)
+                avc.close()
+                avc = null
+              }
+              if (avc) {
+                await sendBatch(chunk, 'h264')
+                chunk = []
+                continue
+              }
+            }
+            if (avc) {
+              avc.encode(i)
+              if (i % 12 === 0) await flush()
+            } else {
+              const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 })
+              chunk.push({ i, data: await blob.arrayBuffer() })
+              if (chunk.length >= 4) await flush()
+            }
           }
           await flush()
           const fin = await window.nt.montage.finishExport(job.jobId)
@@ -252,6 +306,7 @@ export function MontageExportHost() {
         } catch (e) {
           await window.nt.montage.failExport(job.jobId, String((e as { message?: unknown })?.message ?? e))
         } finally {
+          avc?.close()
           busyRef.current = false
           montageActiveJobId = null
           emitProgress(null)
@@ -308,6 +363,7 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
   const total = timelineDuration(timeline)
   const starts = sceneStartTimes(timeline)
   const selected = scenes.find((sc) => sc.id === selectedId) ?? scenes[0]
+  const selectedMedia = selected && assets?.get(selected.id)
   const index = scenes.indexOf(selected)
   const local = selected ? Math.max(0, Math.min(selected.duration, now - starts[index])) : 0
   const timeRef = useRef(0)
@@ -362,9 +418,27 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
     setMediaError('')
     if (!project || !sessionId) return
     let alive = true
-    void buildAssets(project, (src) => window.nt.montage.assetUrl(sessionId, src), true)
+    const items = layers(project)
+    void buildAssets(items, (src) => window.nt.montage.assetUrl(sessionId, src), true)
       .then((result) => {
-        if (alive) setAssets(result)
+        if (!alive) return
+        const clips = new Map<string, HTMLVideoElement[]>()
+        for (const { kind, id, src } of items) {
+          const video = result.get(id)
+          if (kind !== 'clip' || !src || !video || !('videoWidth' in video)) continue
+          const group = clips.get(src)
+          if (group) group.push(video)
+          else clips.set(src, [video])
+        }
+        for (const [src, group] of clips) {
+          if (group.length < 2) continue
+          void window.nt.montage.assetUrl(sessionId, src, true).then((url) => {
+            if (url && alive && url !== mediaSource(group[0])) {
+              for (const video of group) video.dataset.previewSrc = url
+            }
+          }).catch((error) => console.warn('Montage preview video', error))
+        }
+        setAssets(result)
       })
       .catch((e) => {
         if (alive) setMediaError(String(e))
@@ -375,24 +449,53 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
   }, [sessionId, signature, !!project])
 
   useEffect(() => {
+    if (!assets || !active) return
+    return () => releaseAssets(assets)
+  }, [assets, active])
+
+  useEffect(() => {
     if (!active || !project || !assets || !canvas.current) return
-    const ctx = canvas.current.getContext('2d')
+    const surface = canvas.current
+    const ctx = surface.getContext('2d')
     if (!ctx) return
     let alive = true
     let frame = 0
     const origin = timeRef.current
-    const start = performance.now()
-    const tick = async () => {
-      const time = playing ? origin + (performance.now() - start) / 1000 : timeRef.current
+    let start = performance.now()
+    let shown = 0
+    let lastFrame = -1
+    let drawing = false
+    const tick = async (stamp = performance.now()) => {
+      if (!alive || drawing) return
+      const time = playing ? origin + Math.max(0, stamp - start) / 1000 : timeRef.current
       const at = Math.max(0, Math.min(time, total - 0.00001))
+      const index = Math.floor(at * project.fps)
+      if (playing && time < total && index === lastFrame) {
+        frame = requestAnimationFrame(tick)
+        return
+      }
+      drawing = true
       try {
+        const before = performance.now()
         await syncMedia(project, at, assets, playing, true, () => alive)
         if (!alive) return
+        const waited = performance.now() - before
+        if (waited > 1000 / project.fps) start += waited
+        const scale = Math.min(1, surface.clientWidth / project.width, surface.clientHeight / project.height)
+        const width = Math.max(1, Math.round(project.width * scale))
+        const height = Math.max(1, Math.round(project.height * scale))
+        if (surface.width !== width) surface.width = width
+        if (surface.height !== height) surface.height = height
+        ctx.setTransform(width / project.width, 0, 0, height / project.height, 0, 0)
         paint(ctx, project, at, assets)
+        lastFrame = index
         setMediaError('')
         if (playing) {
           timeRef.current = Math.min(time, total)
-          setNow(timeRef.current)
+          if (time >= total || stamp - shown >= UI_CLOCK_MS) {
+            shown = stamp
+            setNow(timeRef.current)
+          }
           if (time >= total) setPlaying(false)
           else frame = requestAnimationFrame(tick)
         }
@@ -401,12 +504,18 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
           setPlaying(false)
           setMediaError(String(error))
         }
+      } finally {
+        drawing = false
       }
     }
     void tick()
+    const resize = new ResizeObserver(() => { if (!playing) void tick() })
+    if (!playing) resize.observe(surface)
     return () => {
       alive = false
+      resize.disconnect()
       cancelAnimationFrame(frame)
+      if (playing) setNow(timeRef.current)
       for (const v of assets.values()) if ('pause' in v) v.pause()
     }
   }, [active, project, assets, playing, playing ? null : now, total])
@@ -440,7 +549,7 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
     const start = starts[scenes.indexOf(sc)]
     const media = assets?.get(sc.id)
     const speed = sc.speed ?? 1
-    const max = media && 'duration' in media ? (media.duration - (sc.trimStart ?? 0)) / speed : 3600 - start
+    const max = media && 'duration' in media ? (mediaDuration(media) - (sc.trimStart ?? 0)) / speed : 3600 - start
     let next = sc
     setPlaying(false)
     button.setPointerCapture(event.pointerId)
@@ -698,7 +807,7 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
         <div className="montage-head">
           <progress value={progress?.done} max={progress?.total} />
           <span dir="auto">{destination}</span>
-          <button className="btn btn-ghost" onClick={cancelExport}>
+          <button className="btn btn-ghost" onClick={cancelExport} disabled={!progress}>
             {t('إلغاء', 'Cancel')}
           </button>
         </div>
@@ -731,13 +840,13 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
           seek(starts[scenes.findIndex((s) => s.id === id)])
         }}
       />
-      <div className="cut-view">
-        <canvas ref={canvas} width={timeline.width} height={timeline.height} />
+      <div className="cut-view" aria-busy={!assets && !mediaError}>
+        {!assets && !mediaError ? <span role="status">{t('جارٍ تجهيز المعاينة…', 'Preparing preview…')}</span> : <canvas ref={canvas} />}
       </div>
       <div className="montage-head">
         <button
           className="icon-btn"
-          disabled={!assets}
+          disabled={!assets || exporting || !!progress}
           title={t('تشغيل أو إيقاف', 'Play or pause')}
           onClick={() => {
             if (now >= total) seek(0)
@@ -832,7 +941,7 @@ export default function MontagePane({ active = true }: { active?: boolean }) {
         </div>
       </div>
       {selected.kind === 'audio' && (
-        <AudioWave src={assets?.get(selected.id)?.src} scene={selected} start={starts[index]} now={now} seek={seek} />
+        <AudioWave src={selectedMedia && 'src' in selectedMedia ? mediaSource(selectedMedia) : undefined} scene={selected} start={starts[index]} now={now} seek={seek} />
       )}
       <div className="montage-head">
         <strong>

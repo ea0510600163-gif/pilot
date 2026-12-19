@@ -58,11 +58,12 @@ export async function setupEnvironment(engine, opts = {}) {
   engine.on('quality', applyShadowSize)
 
   let follow = null
-  const texel = (shadowArea * 2) / sun.shadow.mapSize.x
+  const origin = new THREE.Vector3()
   engine.add({
     order: 90,
     lateUpdate() {
-      const center = follow ? follow.position : new THREE.Vector3()
+      const center = follow ? follow.position : origin
+      const texel = (shadowArea * 2) / sun.shadow.mapSize.x
       const snap = (v) => Math.round(v / texel) * texel
       sun.target.position.set(snap(center.x), snap(center.y), snap(center.z))
       sun.position.copy(sun.target.position).addScaledVector(dir, 80)

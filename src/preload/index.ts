@@ -143,6 +143,7 @@ const api: NtApi = {
     writeText: (text) => inv('clipboard:writeText', text)
   },
   dictation: {
+    available: () => inv('dictation:available'),
     transcribe: (audioBase64, mimeType, lang) => inv('dictation:transcribe', audioBase64, mimeType, lang)
   },
   voice: {
@@ -156,11 +157,12 @@ const api: NtApi = {
     chooseOut: (id) => inv('montage:chooseOut', id),
     openOut: (id) => inv('montage:openOut', id),
     writeTimeline: (id, content) => inv('montage:writeTimeline', id, content),
-    writeFrames: (jobId, frames) => inv('montage:writeFrames', jobId, frames),
+    readClips: (jobId, frame) => inv('montage:readClips', jobId, frame),
+    writeFrames: (jobId, frames, encoding) => inv('montage:writeFrames', jobId, frames, encoding),
     finishExport: (jobId) => inv('montage:finishExport', jobId),
     failExport: (jobId, message) => inv('montage:failExport', jobId, message),
     frameResult: (requestId, result) => inv('montage:frameResult', requestId, result),
-    assetUrl: (id, rel) => inv('montage:assetUrl', id, rel)
+    assetUrl: (id, rel, proxy) => inv('montage:assetUrl', id, rel, proxy)
   },
   game: {
     readScene: (sid) => inv('game:readScene', sid),

@@ -41,7 +41,8 @@ export default function GamePane({ active = true }: { active?: boolean }) {
   const [phase, setPhase] = useState<'loading' | 'missing' | 'error' | 'ready'>('loading')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
+  const [loadErrors, setLoadErrors] = useState<Record<string, string | null>>({})
+  const [viewportError, setViewportError] = useState<string | null>(null)
 
   sceneRef.current = scene
   activeRef.current = active
@@ -73,8 +74,15 @@ export default function GamePane({ active = true }: { active?: boolean }) {
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !active) return
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+    if (!canvas || !active || phase !== 'ready') return
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+    } catch (error) {
+      setViewportError(String(error instanceof Error ? error.message : error))
+      return
+    }
+    setViewportError(null)
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
     const threeScene = new THREE.Scene()
     threeScene.background = new THREE.Color('#14161f')
@@ -88,10 +96,6 @@ export default function GamePane({ active = true }: { active?: boolean }) {
     sun.position.set(8, 14, 6)
     threeScene.add(sun)
     threeScene.add(new THREE.GridHelper(40, 40, 0x3d4356, 0x272b38))
-    const ring = new THREE.Mesh(new THREE.RingGeometry(9.8, 10, 64), new THREE.MeshBasicMaterial({ color: 0x3d4356 }))
-    ring.rotation.x = -Math.PI / 2
-    ring.position.y = 0.01
-    threeScene.add(ring)
     const holder = new THREE.Group()
     threeScene.add(holder)
     const models = new Map<string, { path: string; root: THREE.Object3D; mixer?: THREE.AnimationMixer }>()
@@ -133,13 +137,13 @@ export default function GamePane({ active = true }: { active?: boolean }) {
       }
       setLoadErrors({})
       if (!sessionId) return
-      const errors: Record<string, string> = {}
+      const errors: Record<string, string | null> = {}
       for (const obj of objects) {
         if (models.has(obj.id)) continue
         try {
           const url = await window.nt.montage.assetUrl(sessionId, obj.model)
           if (disposed || gen !== generation) return
-          if (!url) { errors[obj.id] = 'تعذّر الحصول على رابط المجسم'; continue }
+          if (!url) { errors[obj.id] = null; continue }
           const gltf = await loader.loadAsync(url)
           if (disposed || gen !== generation) { disposeRoot(gltf.scene); return }
           const root = gltf.scene
@@ -210,7 +214,7 @@ export default function GamePane({ active = true }: { active?: boolean }) {
       controls.dispose()
       renderer.dispose()
     }
-  }, [sessionId, active])
+  }, [sessionId, active, phase])
 
   const patchScene = (patch: Partial<GameScene>) => setScene((prev) => (prev ? { ...prev, ...patch } : prev))
   const patchObject = (id: string, patch: Partial<GameObject>) =>
@@ -245,7 +249,7 @@ export default function GamePane({ active = true }: { active?: boolean }) {
         {scene ? (
           <>
             <input data-tour="game-scene" className="montage-input game-title" value={scene.title ?? ''} dir="auto" placeholder={L(lang, 'عنوان اللعبة', 'Game title')} aria-label={L(lang, 'عنوان اللعبة', 'Game title')} onChange={(e) => patchScene({ title: e.target.value })} />
-            <input className="montage-input mono game-entry" value={scene.entry ?? ''} dir="ltr" placeholder="src/main.ts" aria-label={L(lang, 'نقطة الدخول', 'Entry')} onChange={(e) => patchScene({ entry: e.target.value })} />
+            <input className="montage-input mono game-entry" value={scene.entry ?? ''} dir="ltr" placeholder="index.html" aria-label={L(lang, 'نقطة الدخول', 'Entry')} onChange={(e) => patchScene({ entry: e.target.value })} />
           </>
         ) : (
           <span className="montage-title"><Gamepad2 size={16} />{L(lang, 'بيئة اللعبة', 'Game studio')}</span>
@@ -263,10 +267,11 @@ export default function GamePane({ active = true }: { active?: boolean }) {
 
       <div className="game-viewport">
         <canvas ref={canvasRef} className="game-canvas" />
-        {phase === 'loading' && <div className="game-overlay"><Gamepad2 size={28} className="text-faint" /></div>}
+        {phase === 'loading' && <div className="game-overlay" role="status">{L(lang, 'جارٍ تحميل المشهد…', 'Loading scene…')}</div>}
         {phase === 'missing' && (
           <div className="game-overlay">
             <p className="t-md font-semibold">{L(lang, 'لا يوجد مشهد لعبة بعد', 'No game scene yet')}</p>
+            <p className="t-xs text-mute">{L(lang, 'يُستخدم المشهد لترتيب المجسمات. تشغيل اللعبة يظهر في تبويب المعاينة.', 'Use the scene to arrange 3D models. The running game appears in Preview.')}</p>
             <button type="button" className="btn btn-brass" onClick={startBlank}><Plus size={14} /> {L(lang, 'مشهد جديد', 'New scene')}</button>
           </div>
         )}
@@ -277,13 +282,19 @@ export default function GamePane({ active = true }: { active?: boolean }) {
             <button type="button" className="btn btn-brass" onClick={startBlank}>{L(lang, 'البدء من جديد (استبدال الملف)', 'Start over (replace file)')}</button>
           </div>
         )}
-        {selected && phase === 'ready' && <span className="game-selected-chip mono" dir="auto">{selected.name || selected.model.split('/').pop()}</span>}
+        {phase === 'ready' && viewportError && (
+          <div className="game-overlay" role="status">
+            <p className="t-md font-semibold">{L(lang, 'تعذّر فتح عرض المشهد ثلاثي الأبعاد', 'Could not open the 3D viewport')}</p>
+            <p className="t-xs text-mute mono" dir="auto">{viewportError}</p>
+          </div>
+        )}
+        {selected && phase === 'ready' && !viewportError && <span className="game-selected-chip mono" dir="auto">{selected.name || selected.model.split('/').pop()}</span>}
       </div>
 
       {scene && selected && (
         <div className="game-inspector">
           <select className="montage-input" value={selected.id} aria-label={L(lang, 'عناصر المشهد', 'Scene objects')} onChange={e => setSelectedId(e.target.value)}>
-            {scene.objects.map((o, i) => <option key={o.id} value={o.id}>{i + 1} · {o.name || o.model.split('/').pop()}</option>)}
+            {scene.objects.map((o) => <option key={o.id} value={o.id}>{o.name || o.model.split('/').pop()}</option>)}
           </select>
           <button type="button" className="btn btn-ghost" disabled={scene.objects.length >= 2000} onClick={() => {
             const id = crypto.randomUUID()
@@ -306,7 +317,7 @@ export default function GamePane({ active = true }: { active?: boolean }) {
               patchObject(selected.id, { scale: v })
             }
           })}
-          {loadErrors[selected.id] && <span className="t-xs text-coral mono" dir="auto">{loadErrors[selected.id]}</span>}
+          {Object.hasOwn(loadErrors, selected.id) && <span className="t-xs text-coral mono" dir="auto">{loadErrors[selected.id] ?? L(lang, 'تعذّر الحصول على رابط المجسم', 'Could not get the model URL')}</span>}
         </div>
       )}
 
