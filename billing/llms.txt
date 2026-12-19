@@ -27,5 +27,5 @@
 
 ## Links
 
-- Windows installer: https://github.com/ea0510600163-gif/pilot-billing/releases/download/v1.0.21/Pilot-Setup-1.0.21.exe
+- Windows installer: https://github.com/ea0510600163-gif/pilot-billing/releases/download/v1.0.22/Pilot-Setup-1.0.22.exe
 - Gumroad store: https://eyamy.gumroad.com

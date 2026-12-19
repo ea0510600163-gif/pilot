@@ -1,9 +1,9 @@
-import { SUPABASE_URL, PUBLISHABLE_KEY, createCheckoutTicket } from './config.js?v=121'
-import { clearSessionIfUnchanged, readBrowserSession, restoreSession, sessionFromToken, storeBrowserSession } from './auth-flow.js?v=121'
-import './effects.js?v=121'
+import { SUPABASE_URL, PUBLISHABLE_KEY, createCheckoutTicket } from './config.js?v=122'
+import { clearSessionIfUnchanged, readBrowserSession, restoreSession, sessionFromToken, storeBrowserSession } from './auth-flow.js?v=122'
+import './effects.js?v=122'
 
-import { languageUrl, siteLanguage } from './site-language.js?v=121'
-import { fetchPlans, planDescriptions } from './catalog.js?v=121'
+import { languageUrl, siteLanguage } from './site-language.js?v=122'
+import { fetchPlans, planDescriptions } from './catalog.js?v=122'
 
 const copy = {
   title: ['أسعار Pilot لويندوز | الباقات الشهرية والسنوية', 'Pilot pricing for Windows | Monthly and yearly plans'],

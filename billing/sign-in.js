@@ -1,10 +1,10 @@
-import { AUTH_ENABLED, SUPABASE_URL } from './config.js?v=121'
-import './effects.js?v=121'
-import { languageUrl, siteLanguage } from './site-language.js?v=121'
+import { AUTH_ENABLED, SUPABASE_URL } from './config.js?v=122'
+import './effects.js?v=122'
+import { languageUrl, siteLanguage } from './site-language.js?v=122'
 import {
   authFetch, bearerFetch, isEmail, parseAuthCallback, restoreSession, sessionFromToken, storeBrowserSession,
   validPort, withoutCallbackParams
-} from './auth-flow.js?v=121'
+} from './auth-flow.js?v=122'
 
 const copy = {
   title: ['تسجيل الدخول — Pilot', 'Sign in — Pilot'],
