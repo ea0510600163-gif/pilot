@@ -33,7 +33,7 @@ Deno.test('Pilot dictation reserves an upper bound, charges real cost x1.25 roun
       '20261218001102_anchored_yearly_credits.sql'
     ])
       await db.exec((await read(file)).split('create extension if not exists pg_cron;')[0])
-    await db.exec((await read('20261219210000_pilot_transcribe.sql')).split('select cron.schedule')[0])
+    await db.exec((await read('20261219165834_pilot_transcribe.sql')).split('select cron.schedule')[0])
     await db.query('insert into auth.users(id,email,email_confirmed_at) values ($1,$2,now()), ($3,$4,now())', [user, 'u@example.test', owner, 'o@example.test'])
     await db.query("update public.profiles set plan_id='starter', credits=100, reserved=0, credit_fraction=0 where user_id=$1", [user])
     await db.query("update public.profiles set plan_id='starter', credits=0, reserved=0, lifetime_access=true where user_id=$1", [owner])
