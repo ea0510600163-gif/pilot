@@ -69,7 +69,7 @@ src/main/
   config.ts                الافتراضيات والحدود
   logger.ts ports.ts       السجل الدوّار والمنافذ
   account.ts accountSync.ts  الحساب والمحفظة وتفعيل الترخيص ومزامنة المحادثات السحابية
-  transcribe.ts            تفريغ الصوت للإملاء عبر أول مزوّد متوافق مع OpenAI لديه مفتاح (مزوّد النموذج الافتراضي أولاً)؛ مزوّد Pilot وAnthropic لا يفرّغان الصوت، و`dictation.available` يُفحص قبل فتح الميكروفون
+  transcribe.ts            تفريغ الصوت للإملاء: أول مزوّد متوافق مع OpenAI لدى المستخدم مفتاحه (مزوّد النموذج الافتراضي أولاً)، وإلا خدمة `nt-transcribe` بحساب Pilot ورصيده؛ `dictation.available` يُفحص قبل فتح الميكروفون
   agent/
     loop.ts                الحلقة: نداء النموذج ← الأدوات ← النتائج
     toolExecutor.ts        تحقق ثم موافقة ثم تشغيل مع مهلة
@@ -169,6 +169,7 @@ supabase/migrations/20261218001102_anchored_yearly_credits.sql  مواعيد ح�
 supabase/migrations/20261219120415_pilot_windows_version_1021.sql  رقم إصدار Windows لروابط التنزيل
 supabase/functions/_shared/voices.ts  كتالوج الأصوات وحساب تكلفة الوحدات
 supabase/functions/nt-voice/index.ts  موصل Pilot Voice عبر MCP والتسوية من استهلاك المزوّد
+supabase/functions/nt-transcribe/index.ts  إملاء Pilot عبر ElevenLabs Scribe: حجز من حجم الملف وتسوية بالمدة الفعلية بهامش Pilot Voice (_shared/transcribe.ts)
 supabase/migrations/20261218212000_pilot_voice.sql  حجوزات الصوت والتسجيلات المحمية
 tests/core/welcomeTour.test.mjs  تحقق من تسجيلات الجولة وعناصرها باللغتين
 tests/voice.test.mjs      اختبار الخيارات والتسعير وحفظ الأداء

@@ -204,6 +204,7 @@ test('بلا مزوّد يحوّل الصوت لا يُفتح الميكروفو
   assert.equal(render(opts).recording, false)
   assert.equal(errors.length, 1)
   assert.match(errors[0], /Settings → Providers/)
+  assert.match(errors[0], /Pilot account/)
 })
 
 test('فشل التفريغ يوقف التسجيل فوراً ويحفظ المفرّغ ويعرض السبب الحقيقي', async () => {
@@ -229,3 +230,26 @@ test('فشل التفريغ يوقف التسجيل فوراً ويحفظ الم
   await flush()
   assert.equal(transcribeCalls.length, calls)
 })
+
+for (const [code, lang, expected] of [
+  ['dictation_credits', 'en', /top up your account/],
+  ['dictation_credits', 'ar', /رصيد Pilot لا يكفي/],
+  ['account_required', 'en', /sign in again/]
+]) {
+  test(`رمز ${code} من مسار Pilot يظهر رسالة مفهومة (${lang})`, async () => {
+    resetHarness()
+    transcribeFailure = new Error(`Error invoking remote method 'dictation:transcribe': Error: ${code}`)
+    const errors = []
+    const opts = { lang, onText: () => {}, onError: (m) => errors.push(m) }
+    render(opts).start()
+    await flush()
+    const segCb = segmentCallback()
+    await segCb()
+    await flush()
+    await segCb()
+    await flush()
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], expected)
+    assert.doesNotMatch(errors[0], new RegExp(code))
+  })
+}

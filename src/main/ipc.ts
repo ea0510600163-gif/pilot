@@ -27,7 +27,7 @@ import { db } from './store/db'
 import { canManageProviders } from './store/providerAccess'
 import { requireProviderAccess, getKey, getProvider, getSettings, listProviders, removeProvider, resolveModel, saveProvider, setSettings } from './store/providers'
 import { processes } from './tools/processes'
-import { transcribeAudio, transcriptionProvider } from './transcribe'
+import { dictationAvailable, transcribeAudio } from './transcribe'
 import { writeAppConfigFile } from './tools/app'
 import { readSceneFile, writeSceneFile } from './tools/game'
 import { generateImage, quoteImage, readCollectionFile } from './tools/image'
@@ -670,7 +670,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     clipboard.writeText(text)
     return true
   })
-  h('dictation:available', () => !!transcriptionProvider())
+  h('dictation:available', () => dictationAvailable())
   h('dictation:transcribe', (_e, audio: unknown, mime: unknown, lang: unknown) => {
     const data = typeof audio === 'string' ? audio : ''
     if (data.length > 32_000_000) throw new Error('التسجيل الصوتي كبير جداً')

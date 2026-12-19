@@ -30,7 +30,9 @@ function pickMime(): string {
 function dictationMessage(lang: Lang, code: DictationError, error?: unknown): string {
   const detail = error === undefined ? '' : String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
   if (code === 'unavailable' || detail === 'dictation_unavailable')
-    return L(lang, 'الإملاء يحتاج مزوّدًا يحوّل الصوت إلى نص مثل OpenAI أو OpenRouter أو Groq. أضف مفتاحه من الإعدادات ← المزوّدون، وبعدها يشتغل المايك مهما كان نموذج المحادثة.', 'Dictation needs a speech-to-text provider such as OpenAI, OpenRouter or Groq. Add its key in Settings → Providers and the mic works with any chat model.')
+    return L(lang, 'الإملاء يحتاج حساب Pilot أو مزوّدًا يحوّل الصوت إلى نص مثل OpenAI أو OpenRouter أو Groq. سجّل الدخول إلى Pilot، أو أضف مفتاح المزوّد من الإعدادات ← المزوّدون.', 'Dictation needs a Pilot account or a speech-to-text provider such as OpenAI, OpenRouter or Groq. Sign in to Pilot, or add a key in Settings → Providers.')
+  if (detail === 'dictation_credits') return L(lang, 'رصيد Pilot لا يكفي للإملاء — اشحن رصيدك من الحساب ثم حاول مجددًا', 'Not enough Pilot credits for dictation — top up your account and try again')
+  if (detail === 'account_required') return L(lang, 'انتهت جلسة حساب Pilot — سجّل الدخول مجددًا ليعمل الإملاء', 'Your Pilot session ended — sign in again to use dictation')
   if (code === 'unsupported') return L(lang, 'الإملاء الصوتي غير متاح في هذا الإصدار من التطبيق', 'Voice dictation is not available in this app build')
   if (code === 'denied') return L(lang, 'رُفض إذن الميكروفون — اسمح بالوصول إلى الميكروفون ثم حاول مجددًا', 'Microphone permission denied — allow microphone access and try again')
   return L(lang, 'تعذّر الإملاء الصوتي', 'Voice dictation failed') + (detail ? ' · ' + detail : L(lang, ' — حاول مجددًا أو اكتب النص', ' — try again or type instead'))
