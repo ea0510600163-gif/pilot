@@ -105,7 +105,7 @@ test('أخطاء Pilot تصل برموز يفهمها الواجهة أو بال
   mockFetch(() => Response.json({ error: 'unauthorized' }, { status: 401 }))
   await assert.rejects(transcribeAudio(webm(), 'audio/webm', 'ar'), /^Error: account_required$/)
   mockFetch(() => Response.json({ error: 'provider_500' }, { status: 502 }))
-  await assert.rejects(transcribeAudio(webm(), 'audio/webm', 'ar'), /HTTP 502\): provider_500$/)
+  await assert.rejects(transcribeAudio(webm(), 'audio/webm', 'ar'), /^Error: dictation_service$/)
   mockFetch(() => Response.json({ error: 'daily_limit', limit_ms: 7200000 }, { status: 429 }))
   await assert.rejects(transcribeAudio(webm(), 'audio/webm', 'ar'), /^Error: dictation_daily_limit$/)
   mockFetch(() => Response.json({ error: 'rate_limited' }, { status: 429 }))

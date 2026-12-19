@@ -5,6 +5,7 @@ import type { ProviderPublic } from '@shared/types'
 import { transcribeMaxBytes } from '../../supabase/functions/_shared/transcribe'
 import { accountMadarHeaders, accountUserId, scheduleAccountWalletRefresh } from './account'
 import { getKey, listProviders, getSettings } from './store/providers'
+import { log } from './logger'
 
 const AUDIO_MODEL_RE = /whisper|transcri|speech/i
 const MAX_AUDIO_BASE64 = 32_000_000
@@ -116,7 +117,8 @@ async function transcribeWithPilot(audio: Audio): Promise<string> {
   if (!res.ok) {
     const detail = await providerErrorDetail(res, '')
     if (res.status === 429 && (detail === 'daily_limit' || detail === 'rate_limited')) throw new Error('dictation_' + detail)
-    throw new Error(detail ? `فشل تحويل الصوت إلى نص في Pilot (HTTP ${res.status}): ${detail}` : `فشل تحويل الصوت إلى نص في Pilot (HTTP ${res.status})`)
+    log.warn('رفضت خدمة الإملاء في Pilot الطلب', `HTTP ${res.status} ${detail}`)
+    throw new Error(res.status >= 500 ? 'dictation_service' : detail ? `فشل تحويل الصوت إلى نص في Pilot (HTTP ${res.status}): ${detail}` : `فشل تحويل الصوت إلى نص في Pilot (HTTP ${res.status})`)
   }
   const data = (await res.json().catch(() => null)) as { text?: unknown; charged?: unknown } | null
   if (!data || typeof data.text !== 'string') throw new Error('استجابة Pilot لتحويل الصوت غير صالحة')

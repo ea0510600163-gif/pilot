@@ -229,18 +229,12 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
 
   const submit = async () => {
     if (submitting.current) return
-    const spoken = dictation.recording ? dictation.peekFinalText() : ''
-    const mergedText = spoken
-      ? text && !text.endsWith(' ') && !text.endsWith('\n')
-        ? `${text} ${spoken}`
-        : `${text}${spoken}`
-      : text
     if (noModel || !sessionId || reading !== 0) return
-    if (!mergedText.trim() && !hasAttachments) return
+    if (!text.trim() && !hasAttachments) return
     submitting.current = true
-    if (dictation.recording) dictation.stop()
+    if (dictation.recording || dictation.finishing) dictation.cancel()
     const finalMessage = buildComposerMessage({
-      text: mergedText,
+      text,
       skills: activeSkills,
       connectors: pickedConnectors,
       folder: pickedFolder,
@@ -376,10 +370,6 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
           className={`block max-h-[200px] w-full resize-none bg-transparent pb-1 pt-0.5 outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:bg-bg/40 disabled:opacity-45 ${text ? '' : lang === 'ar' ? 'text-right' : 'text-left'}`}
         />
 
-        {dictation.recording && dictation.interim && (
-          <div className="dictation-interim" aria-live="polite">{dictation.interim}</div>
-        )}
-
         <div className="flex flex-wrap items-center gap-2 pt-1.5">
           <input
             ref={fileRef}
@@ -436,12 +426,13 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
               type="button"
               className="dictation-btn"
               data-tour="mic"
-              disabled={noModel || !sessionId}
+              disabled={noModel || !sessionId || dictation.finishing}
+              aria-busy={dictation.finishing}
               onClick={() => dictation.start()}
-              aria-label={L(lang, 'إملاء صوتي', 'Dictate')}
-              title={L(lang, 'إملاء صوتي', 'Dictate')}
+              aria-label={dictation.finishing ? L(lang, 'نكتب آخر كلامك…', 'Writing your last words…') : L(lang, 'إملاء صوتي', 'Dictate')}
+              title={dictation.finishing ? L(lang, 'نكتب آخر كلامك…', 'Writing your last words…') : L(lang, 'إملاء صوتي', 'Dictate')}
             >
-              <Mic size={15} />
+              {dictation.finishing ? <LoaderCircle size={15} className="spin" /> : <Mic size={15} />}
             </button>
           )}
           {usage && usage.window > 0 && (

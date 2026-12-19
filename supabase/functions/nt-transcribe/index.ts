@@ -98,6 +98,7 @@ Deno.serve(async (req) => {
   upstream.append('tag_audio_events', 'false')
   upstream.append('diarize', 'false')
   if (language === 'ar' || language === 'en') upstream.append('language_code', language)
+  if (language === 'ar' && tariff.model === 'scribe_v3') upstream.append('secondary_language_codes', 'en')
   let result: { text?: unknown; audio_duration_secs?: unknown; transcription_id?: unknown }
   try {
     const res = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
@@ -106,7 +107,10 @@ Deno.serve(async (req) => {
       body: upstream,
       signal: AbortSignal.timeout(60000)
     })
-    if (!res.ok) return fail('provider_' + res.status, res.status >= 500)
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => null))?.detail?.status
+      return fail('provider_' + res.status + (typeof detail === 'string' && /^[a-z_]{1,48}$/.test(detail) ? '_' + detail : ''), res.status >= 500)
+    }
     result = await res.json()
   } catch {
     return fail('provider_unknown', true)
