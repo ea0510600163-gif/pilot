@@ -44,5 +44,5 @@
 لاختبارات وحدة الدفع وقاعدة PostgreSQL المحلية:
 
 ```powershell
-npx --yes deno test --node-modules-dir=none --no-lock --allow-read --allow-env --allow-net supabase/tests/billing.test.ts
+npx --yes deno test --node-modules-dir=none --no-lock --allow-read --allow-env --allow-net supabase/tests/billing.test.ts supabase/tests/transcribe.test.ts
 ```

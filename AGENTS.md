@@ -169,7 +169,9 @@ supabase/migrations/20261218001102_anchored_yearly_credits.sql  مواعيد ح�
 supabase/migrations/20261219120415_pilot_windows_version_1021.sql  رقم إصدار Windows لروابط التنزيل
 supabase/functions/_shared/voices.ts  كتالوج الأصوات وحساب تكلفة الوحدات
 supabase/functions/nt-voice/index.ts  موصل Pilot Voice عبر MCP والتسوية من استهلاك المزوّد
-supabase/functions/nt-transcribe/index.ts  إملاء Pilot عبر ElevenLabs Scribe: حجز من حجم الملف وتسوية بالمدة الفعلية بهامش Pilot Voice (_shared/transcribe.ts)
+supabase/functions/nt-transcribe/index.ts  إملاء Pilot عبر ElevenLabs Scribe: يقيس مدة Opus من الإطارات قبل الطلب، ويحجز حداً أعلى، ويسوّي بالمدة المفوترة × هامش Pilot Voice، بمعرّف مقطع يمنع الخصم المزدوج وحد يومي وتعرفة موثّقة (_shared/transcribe.ts)
+supabase/migrations/20261219210000_pilot_transcribe.sql  جدول transcribe_jobs ودوال الحجز والتسوية والإفراج والانتهاء
+supabase/tests/transcribe.test.ts  اختبار دفتر الإملاء على PGlite: الخصم والحد الأدنى والإفراج والرصيد والتكرار والحد اليومي
 supabase/migrations/20261218212000_pilot_voice.sql  حجوزات الصوت والتسجيلات المحمية
 tests/core/welcomeTour.test.mjs  تحقق من تسجيلات الجولة وعناصرها باللغتين
 tests/voice.test.mjs      اختبار الخيارات والتسعير وحفظ الأداء

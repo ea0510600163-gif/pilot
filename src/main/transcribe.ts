@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 import { authHeaders, endpointUrl, isMadarEndpoint, resolveHeaderTemplates } from '@shared/endpoint'
 import { ACCOUNT_SERVICE_URL } from '@shared/accountService'
 import type { ProviderPublic } from '@shared/types'
@@ -95,16 +96,26 @@ async function transcribeWithProvider(provider: ProviderPublic, audio: Audio): P
   return data.text.trim()
 }
 
-async function transcribeWithPilot(audio: Audio): Promise<string> {
-  if (audio.file.size > transcribeMaxBytes) throw new Error('التسجيل الصوتي كبير جداً')
+async function postToPilot(audio: Audio, requestId: string): Promise<Response> {
   const form = new FormData()
   form.append('file', audio.file, audio.name)
+  form.append('request_id', requestId)
   if (audio.language) form.append('language', audio.language)
-  const res = await fetch(PILOT_TRANSCRIBE_URL, { method: 'POST', headers: await accountMadarHeaders(), body: form, signal: AbortSignal.timeout(90_000) })
+  return fetch(PILOT_TRANSCRIBE_URL, { method: 'POST', headers: await accountMadarHeaders(), body: form, signal: AbortSignal.timeout(90_000) })
+}
+
+async function transcribeWithPilot(audio: Audio): Promise<string> {
+  if (audio.file.size > transcribeMaxBytes) throw new Error('التسجيل الصوتي كبير جداً')
+  const requestId = randomUUID()
+  const res = await postToPilot(audio, requestId).catch((error: unknown) => {
+    if (error instanceof Error && error.message === 'account_required') throw error
+    return postToPilot(audio, requestId)
+  })
   if (res.status === 401) throw new Error('account_required')
   if (res.status === 402) throw new Error('dictation_credits')
   if (!res.ok) {
     const detail = await providerErrorDetail(res, '')
+    if (res.status === 429 && (detail === 'daily_limit' || detail === 'rate_limited')) throw new Error('dictation_' + detail)
     throw new Error(detail ? `فشل تحويل الصوت إلى نص في Pilot (HTTP ${res.status}): ${detail}` : `فشل تحويل الصوت إلى نص في Pilot (HTTP ${res.status})`)
   }
   const data = (await res.json().catch(() => null)) as { text?: unknown; charged?: unknown } | null

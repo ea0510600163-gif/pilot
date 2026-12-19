@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Lang } from '@shared/types'
 import { L } from './lang'
+import { transcribeDailyMs } from '../../../supabase/functions/_shared/transcribe'
 
 type DictationError = 'unsupported' | 'denied' | 'unavailable' | 'failed'
 
@@ -32,6 +33,9 @@ function dictationMessage(lang: Lang, code: DictationError, error?: unknown): st
   if (code === 'unavailable' || detail === 'dictation_unavailable')
     return L(lang, 'الإملاء يحتاج حساب Pilot أو مزوّدًا يحوّل الصوت إلى نص مثل OpenAI أو OpenRouter أو Groq. سجّل الدخول إلى Pilot، أو أضف مفتاح المزوّد من الإعدادات ← المزوّدون.', 'Dictation needs a Pilot account or a speech-to-text provider such as OpenAI, OpenRouter or Groq. Sign in to Pilot, or add a key in Settings → Providers.')
   if (detail === 'dictation_credits') return L(lang, 'رصيد Pilot لا يكفي للإملاء — اشحن رصيدك من الحساب ثم حاول مجددًا', 'Not enough Pilot credits for dictation — top up your account and try again')
+  const hours = transcribeDailyMs / 3_600_000
+  if (detail === 'dictation_daily_limit') return L(lang, `وصلت إلى حد الإملاء اليومي في Pilot (${hours} ساعة) — يتجدد خلال 24 ساعة، ويمكنك الكتابة الآن`, `You reached the daily Pilot dictation limit (${hours} h) — it renews within 24 hours; you can type for now`)
+  if (detail === 'dictation_rate_limited') return L(lang, 'طلبات كثيرة في دقيقة واحدة — انتظر لحظة ثم أعد المحاولة', 'Too many requests this minute — wait a moment and try again')
   if (detail === 'account_required') return L(lang, 'انتهت جلسة حساب Pilot — سجّل الدخول مجددًا ليعمل الإملاء', 'Your Pilot session ended — sign in again to use dictation')
   if (code === 'unsupported') return L(lang, 'الإملاء الصوتي غير متاح في هذا الإصدار من التطبيق', 'Voice dictation is not available in this app build')
   if (code === 'denied') return L(lang, 'رُفض إذن الميكروفون — اسمح بالوصول إلى الميكروفون ثم حاول مجددًا', 'Microphone permission denied — allow microphone access and try again')

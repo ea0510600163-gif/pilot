@@ -234,7 +234,10 @@ test('فشل التفريغ يوقف التسجيل فوراً ويحفظ الم
 for (const [code, lang, expected] of [
   ['dictation_credits', 'en', /top up your account/],
   ['dictation_credits', 'ar', /رصيد Pilot لا يكفي/],
-  ['account_required', 'en', /sign in again/]
+  ['account_required', 'en', /sign in again/],
+  ['dictation_daily_limit', 'en', /daily Pilot dictation limit \(2 h\)/],
+  ['dictation_daily_limit', 'ar', /حد الإملاء اليومي في Pilot \(2 ساعة\)/],
+  ['dictation_rate_limited', 'en', /Too many requests/]
 ]) {
   test(`رمز ${code} من مسار Pilot يظهر رسالة مفهومة (${lang})`, async () => {
     resetHarness()
