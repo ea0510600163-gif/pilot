@@ -302,7 +302,7 @@ export default function SitePane({ active = true }: { active?: boolean }) {
       <div className="montage-head">
         <span className="montage-title"><Globe size={16} />{L(lang, 'بيئة الموقع', 'Website studio')}</span>
         <span className="flex-1" />
-        <button type="button" className="btn btn-ghost" onClick={openPreview}>
+        <button type="button" className="btn btn-ghost" data-tour="site-preview" onClick={openPreview}>
           <Eye size={14} /> {L(lang, 'فتح المعاينة', 'Open preview')}
         </button>
       </div>
@@ -317,7 +317,7 @@ export default function SitePane({ active = true }: { active?: boolean }) {
         <p className="t-xs text-mute">{L(lang, 'حُذفت حقول غير صالحة من الملف عند التحميل (ألوان/خطوط/ميزانيات/نقاط تحول) — الحفظ التالي سيكتب النسخة النظيفة فقط.', 'Invalid fields were dropped on load (colors/fonts/budgets/breakpoints) — the next save writes only the clean version.')}</p>
       )}
 
-      <div className="ed-section">
+      <div className="ed-section" data-tour="site-design">
         <span className="ed-label">{L(lang, 'الألوان', 'Colors')}</span>
         <div className="ed-rows">
           {tokens.colors.map((c, i) => (

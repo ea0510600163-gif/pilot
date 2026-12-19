@@ -134,7 +134,7 @@ export default function ProjectsDrawer() {
   return (
     <Modal title={lang === 'ar' ? 'المشاريع' : 'Projects'} onClose={() => setOverlay(null)} size="md">
       <div className="projects">
-        <div className="projects-bar">
+        <div className="projects-bar" data-tour="project-list">
           <div className="history-search projects-search">
             <Search size={14} aria-hidden />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={lang === 'ar' ? 'ابحث في المشاريع' : 'Search projects'} aria-label={lang === 'ar' ? 'بحث في المشاريع' : 'Search projects'} />
@@ -169,7 +169,7 @@ export default function ProjectsDrawer() {
                   </span>
                   <span className="project-meta num">{runningFor(p.id) ? <span className="status-dot" /> : when(p.updatedAt)}</span>
                 </button>
-                <div className="project-actions">
+                <div className="project-actions" data-tour="project-actions">
                   <button className="icon-btn" data-active={p.pinned || undefined} disabled={isBusy(p.id)} title={p.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت في الأعلى' : 'Pin to top')} onClick={() => { void (async () => { setBusy(p.id, true); try { await window.nt.projects.setPinned(p.id, !p.pinned); await refreshProjects() } catch (e) { notify(lang === 'ar' ? `تعذّر التثبيت: ${errText(e)}` : `Could not pin: ${errText(e)}`, 'error') } finally { setBusy(p.id, false) } })() }}><Pin size={14} /></button>
                   <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'محادثة جديدة في هذا المشروع' : 'New chat in this project'} onClick={() => void openNewChatFor(p.id)}><MessageSquarePlus size={14} /></button>
                   <button className="icon-btn" disabled={isBusy(p.id)} title={lang === 'ar' ? 'فتح المجلد' : 'Open folder'} onClick={() => reveal(p)}><FolderOpen size={14} /></button>
@@ -182,7 +182,7 @@ export default function ProjectsDrawer() {
         )}
         {removedFailed && <p className="t-2xs text-coral">{lang === 'ar' ? 'تعذّر تحميل قائمة المشاريع المُزالة.' : 'Could not load the removed-projects list.'}</p>}
         {removedList.length > 0 && (
-          <details className="history-group">
+          <details className="history-group" data-tour="project-removed">
             <summary className="history-group-label">{lang === 'ar' ? `المُزالة (${removedList.length})` : `Removed (${removedList.length})`}</summary>
             <ul className="projects-list">
               {removedList.map((p) => (

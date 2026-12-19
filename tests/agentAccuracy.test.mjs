@@ -60,7 +60,8 @@ test('نظام المهارات: مهارة Skill Creator واحدة بالإن�
   assert.ok(DEFAULT_SKILL_FILES['computer-control'])
   assert.ok(DEFAULT_SKILL_FILES['image-studio-pro'])
   assert.ok(DEFAULT_SKILL_FILES['paint-drawing'])
-  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 11)
+  assert.ok(DEFAULT_SKILL_FILES['pilot-voice'])
+  assert.equal(Object.keys(DEFAULT_SKILL_FILES).length, 12)
   const dir = mkdtempSync(join(tmpdir(), 'nt-skills-'))
   try {
     ensureSkillsDir(dir)

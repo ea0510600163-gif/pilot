@@ -123,7 +123,7 @@ export default function AccountChip({ rail = false }: { rail?: boolean }) {
     ? L(lang, 'تعذّر تحديث الرصيد؛ قد لا تكون البيانات محدثة.', 'Could not refresh credits; the balance may be out of date.')
     : `${account.email ?? ''}${wallet && !walletError ? ` · ${wallet.lifetime_access ? '∞' : Math.max(0, wallet.credits).toLocaleString()} ${L(lang, 'كريدت', 'credits')}` : ''}`
   return (
-    <span ref={ref} className={rail ? 'no-drag relative flex min-w-0' : 'no-drag relative flex items-center gap-1'}>
+    <span ref={ref} data-tour={rail ? 'account' : undefined} className={rail ? 'no-drag relative flex min-w-0' : 'no-drag relative flex items-center gap-1'}>
       <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={L(lang, 'الحساب والاشتراك', 'Account & subscription')} className={rail ? 'side-account' : 'flex items-center gap-2 px-3 t-sm text-mute transition-colors hover:text-ink'} title={rail ? railTitle : walletError ? L(lang, 'تعذّر تحديث الرصيد؛ قد لا تكون البيانات محدثة.', 'Could not refresh credits; the balance may be out of date.') : account.email ?? ''}>
         <span className="relative flex shrink-0 items-center justify-center" aria-hidden="true">
           <span className={`flex h-6 w-6 items-center justify-center rounded-full bg-surface font-bold text-ink ${rail ? 't-sm' : 't-xs'}`}>{initial}</span>

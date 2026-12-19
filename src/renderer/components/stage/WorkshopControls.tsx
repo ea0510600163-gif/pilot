@@ -29,7 +29,7 @@ export function useWorkshop<T>(initial: T, write: (sid: string, text: string) =>
     <div className="wb-history" data-status={status}>
       <button type="button" className="icon-btn" disabled={!canUndo} title={L(lang, 'تراجع', 'Undo')} onClick={draft.undo}><Undo2 size={15} /></button>
       <button type="button" className="icon-btn" disabled={!canRedo} title={L(lang, 'إعادة', 'Redo')} onClick={draft.redo}><Redo2 size={15} /></button>
-      <button type="button" className="wb-save" disabled={status !== 'changed' && status !== 'failed'} onClick={() => void draft.flush()}>
+      <button type="button" className="wb-save" data-tour="workshop-save" disabled={status !== 'changed' && status !== 'failed'} onClick={() => void draft.flush()}>
         {status === 'saved' ? <Check size={14} /> : <Save size={14} />}
         <span aria-live="polite">{labels[status]}</span>
       </button>

@@ -132,7 +132,7 @@ export default function TerminalPane({ onProcsChange }: { onProcsChange?: (runni
   const active = procs.find((p) => p.id === cur)
   return (
     <div className="flex h-full flex-col" dir="ltr">
-      <div className="flex min-h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-hair px-3 py-1.5" dir="rtl">
+      <div data-tour="terminal-process" className="flex min-h-11 shrink-0 items-center gap-2 overflow-x-auto border-b border-hair px-3 py-1.5" dir="rtl">
         {procs.length === 0 && <span className="t-sm text-faint">{lang === 'ar' ? 'لا عمليات بعد — ستظهر أوامر الوكيل هنا فور تشغيلها.' : 'No processes yet — agent commands will appear here once started.'}</span>}
         {procs.map((p) => {
           const state = p.running ? 'running' : p.exitCode === 0 ? 'ok' : 'fail'

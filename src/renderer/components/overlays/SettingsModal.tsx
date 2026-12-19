@@ -1,4 +1,4 @@
-import { Bot, Boxes, CreditCard, Plug, SlidersHorizontal, Sparkles, X, type LucideIcon } from 'lucide-react'
+import { Bot, Boxes, CircleHelp, CreditCard, Play, Plug, SlidersHorizontal, Sparkles, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Lang } from '@shared/types'
 import { useStore, type SettingsTab } from '@/lib/store'
@@ -12,6 +12,7 @@ import SkillsTab from './settings/SkillsTab'
 import SubscriptionTab from './settings/SubscriptionTab'
 import SystemTab from './settings/SystemTab'
 import IntegrationsHub from '@/components/integrations/IntegrationsHub'
+import { TOUR_GUIDES, type TourGuideId } from '@/lib/welcomeTour'
 
 const SETTINGS_TABS: { id: SettingsTab; icon: LucideIcon; label: Record<Lang, string> }[] = [
   { id: 'system', icon: SlidersHorizontal, label: { ar: 'عام', en: 'General' } },
@@ -19,14 +20,17 @@ const SETTINGS_TABS: { id: SettingsTab; icon: LucideIcon; label: Record<Lang, st
   { id: 'providers', icon: Boxes, label: { ar: 'النماذج', en: 'Models' } },
   { id: 'skills', icon: Sparkles, label: { ar: 'المهارات', en: 'Skills' } },
   { id: 'integrations', icon: Plug, label: { ar: 'التكاملات', en: 'Integrations' } },
-  { id: 'prompts', icon: Bot, label: { ar: 'التعليمات', en: 'Instructions' } }
+  { id: 'prompts', icon: Bot, label: { ar: 'التعليمات', en: 'Instructions' } },
+  { id: 'help', icon: CircleHelp, label: { ar: 'المساعدة والجولات', en: 'Help and tours' } }
 ]
 
-export default function SettingsModal() {
+export default function SettingsModal({ onReplayTour, tourTab }: { onReplayTour: (id: TourGuideId) => void; tourTab?: SettingsTab }) {
   const canManage = useStore(s => s.canManageProviders)
   const providers = useStore((s) => s.providers)
   const settings = useStore((s) => s.settings)
-  const settingsTab = useStore((s) => s.settingsTab)
+  const running = useStore((s) => s.running)
+  const currentTab = useStore((s) => s.settingsTab)
+  const settingsTab = tourTab ?? currentTab
   const openSettingsTab = useStore((s) => s.openSettingsTab)
   const setOverlay = useStore((s) => s.setOverlay)
   const { lang } = useLang()
@@ -105,13 +109,26 @@ export default function SettingsModal() {
             <button className="icon-btn" onClick={() => void tryCloseSettings()} aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}><X size={17} /></button>
           </header>
 
-          <div className="set-scroll" key={settingsTab} id={`settings-panel-${active.id}`} role="tabpanel" aria-labelledby={`settings-tab-${active.id}`}>
+          <div className="set-scroll" key={settingsTab} id={`settings-panel-${active.id}`} role="tabpanel" data-tour={`settings-${active.id}`} aria-labelledby={`settings-tab-${active.id}`}>
             {settingsTab === 'providers' && <ProvidersTab onEdit={setEditing} />}
             {settingsTab === 'prompts' && <PromptsTab onDirty={setPromptsDirty} />}
             {settingsTab === 'skills' && <SkillsTab />}
             {settingsTab === 'integrations' && <IntegrationsHub />}
             {settingsTab === 'subscription' && <SubscriptionTab />}
             {settingsTab === 'system' && <SystemTab />}
+            {settingsTab === 'help' && (
+              <div className="set-stack">
+                <p className="t-sm text-mute">{L(lang, 'اختر الصفحة اللي تبي تتعرّف على أزرارها.', 'Choose a page to learn what its controls do.')}</p>
+                {running && <p className="t-sm text-mute">{L(lang, 'تتوفر الجولات بعد انتهاء المهمة الحالية.', 'Tours are available after the current task ends.')}</p>}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {(Object.keys(TOUR_GUIDES) as TourGuideId[]).map((id) => (
+                    <button key={id} type="button" className="btn" onClick={() => onReplayTour(id)} disabled={running || providers.length === 0}>
+                      <Play size={15} aria-hidden="true" />{TOUR_GUIDES[id].title[lang === 'ar' ? 0 : 1]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

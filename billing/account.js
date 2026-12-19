@@ -1,6 +1,6 @@
-import { bearerFetch, clearBrowserSession, clearSessionIfUnchanged, readBrowserSession, SESSION_STORE, restoreSession, storeBrowserSession } from './auth-flow.js?v=2'
-import { siteLanguage } from './site-language.js?v=6'
-import './effects.js?v=2'
+import { bearerFetch, clearBrowserSession, clearSessionIfUnchanged, readBrowserSession, SESSION_STORE, restoreSession, storeBrowserSession } from './auth-flow.js?v=121'
+import { siteLanguage } from './site-language.js?v=121'
+import './effects.js?v=121'
 
 const copy = {
   title: ['حسابي — Pilot', 'My account — Pilot'],

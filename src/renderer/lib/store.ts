@@ -25,7 +25,7 @@ function persistTab(tab: Tab): void {
   try { localStorage.setItem('nt.stageTab', tab) } catch {}
 }
 type Overlay = null | 'projects' | 'settings' | 'provider'
-export type SettingsTab = 'providers' | 'prompts' | 'skills' | 'integrations' | 'subscription' | 'system'
+export type SettingsTab = 'providers' | 'prompts' | 'skills' | 'integrations' | 'subscription' | 'system' | 'help'
 
 export interface LogEntry {
   id: number

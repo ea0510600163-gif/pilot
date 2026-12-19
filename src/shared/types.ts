@@ -72,6 +72,8 @@ export type RunEndReason = 'done' | 'stopped' | 'error' | BudgetStopReason
 
 export interface Settings {
   language: Lang
+  languageOnboardingComplete: boolean
+  welcomeTourPending: boolean
   workspaceRoot: string
   maxSteps: number
   commandTimeoutSec: number
@@ -329,6 +331,7 @@ export type ChatItem =
   | { kind: 'ask'; id: string; title?: string; question: string; questions?: AskQuestion[]; options?: string[]; answered?: string; step?: number }
 
 export interface AskOption {
+  voiceId?: string
   label: string
   description?: string
 }

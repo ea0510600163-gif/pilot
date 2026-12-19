@@ -35,6 +35,7 @@ NT Studio بيئة عمل مكتبية عامة على Windows، تمنح نمو
 | تصميم بمقياس واحد | الألوان والمسافات والأنصاف والحركات من متغيرات `styles.css` (`--sp-*`, `--text-*`, `--r-*`, `--dur-*`, `--ease-out`). القيم التعسفية مسموحة فقط لأبعاد تخطيطية دقيقة لا يقابلها رمز، ولا تُستخدم للألوان. |
 | عربي أولاً | الواجهة الرئيسية عربية باتجاه RTL أصلي، ولكل نص مرئي نسخة إنجليزية عبر `L(ar, en)`. قوالب التشغيل الداخلية تُعرّف نصوصها في مكان واحد. |
 | مسار ASCII | مسار المشروع يجب أن يكون ASCII خالصاً، وإلا قد لا يقلع Electron. |
+| شرح كل ميزة جديدة | تُضاف للزر أو الميزة المرئية خطوة في جولة صفحتها، تشمل نصاً وتسجيل نورة باللغتين ومرجعاً لعنصر الواجهة. يقتصر النقر أثناء الشرح على التنقل وفتح القوائم. |
 
 ---
 
@@ -53,7 +54,8 @@ src/shared/              عقود مشتركة بين العمليتين (21 م�
   images.ts diff.ts        تحقق المرفقات وحساب الفروق
   trusted.ts               تمييز الصفحات المحلية (file/loopback/LAN) عن الويب العام
   ask.ts                   حمولة إجابات ask_user وصياغتها وقائمة الأسئلة، واقتراحات الخطوة التالية (suggest_next) وتحليلها
-  montage.ts montageMusic.ts  عقود المونتاج والموسيقى المولّدة برمجياً
+  editing.ts              منحنيات الحركة وقوالب الألوان وتحليل الترجمة وفحص الطبقات وخفض الصوت
+  montage.ts  عقود القص والمسارات والصوت ونقاط الحركة
   appTargets.ts            أدلة اكتشاف المنصات ومعرّفات التطبيقات المشتركة
   gameScene.ts             عقد مشهد اللعبة: تحقق وتطبيع وتحليل نصي
   robotPoseMap.ts robotContact.ts  وضعيات الروبوت ونقطة تماسه البصرية
@@ -90,6 +92,7 @@ src/main/
     browser.ts web.ts computer.ts upload.ts verify.ts imageMeta.ts
     project.ts memory.ts skills.ts subagent.ts worktree.ts publish.ts planMode.ts workflow.ts
     toolGroups.ts          مجموعات الأدوات المؤجلة وأداة load_tools (الأساسية ومنها الوكلاء الفرعيون وsuggest_next تُرسل دائماً، والمتخصصة عند الحاجة)
+    voice.ts               أدوات اختيار صوت التعليق وتسعيره وحفظ تسجيلات المشروع عبر MCP
     montage.ts game.ts site.ts app.ts  أدوات ورش الإنشاء الأربع (فيديو ولعبة وموقع وتطبيق)
   game/                    استوديو الألعاب: glb.ts (قراءة وحزم وفحص GLB) وlibrary.ts (مكتبة CC0 من Poly Haven وKayKit مع سجل .agent/assets.json)
                            وkaykitCatalog.json (يولّده scripts/build-kaykit-catalog.mjs) وkit.ts (نسخ المحرك والقالب) وserver.ts (خادم 127.0.0.1 لتشغيل اللعبة)
@@ -116,18 +119,23 @@ src/main/
   util/                    sensitive.ts وwebUrl.ts وexternalUrl.ts وopenExternal.ts: حساسية المسارات وسياسات الروابط
 
 src/renderer/
+  assets/computer-control-hero.png  صورة شفافة تجمع شعار Pilot والمسارات المتفرعة في شاشة التحكم بالكمبيوتر
   main.tsx index.html      دخول التطبيق الرئيسي
   hud.html hud.tsx         دخول نافذة HUD المنفصلة (HudOverlay)
   env.d.ts                 تعريف window.nt من NtApi
   App.tsx                  التركيب العام والتخطيط (AccountGate يغلّف المحتوى وبوابة الإقلاع)
   styles.css               نظام التصميم كاملاً
   lib/store.ts             Zustand: الحالة ومعالجة أحداث الوكيل (Tab وSettingsTab)
+  lib/welcomeTour.ts       جولة البداية وجولات الصفحات ونصوص نورة بالعربية والإنجليزية
+  assets/voice-samples/     عينات مسجلة محليًا لكل صوت بحسب معرّفه
+  assets/tour/             تسجيلات الجولة المحلية بحسب اللغة ومعرّف الخطوة ومنها montage.mp3 لاستيراد الوسائط وتحريرها
   lib/groups.ts            تجميع المحادثة في أدوار ومجموعات
   lib/toolMeta.tsx         اسم وأيقونة وتصنيف كل أداة
   lib/i18n.tsx lang.ts theme.tsx  اللغة والسمة
-  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine وmontage3d (عارض Three.js لمشاهد model3d في المونتاج) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses (عشرون ملف PNG شفافاً في assets/robot، لكل وضعية حركة في styles.css ونقطتا تماس الإصبع والقلم في robotContact) وrobotVoice (جمل الروبوت الصوتية من assets/voice بلغة الواجهة بلا تداخل أو تكرار مزعج) وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
+  lib/                     clipboard وcomposerSubmit وcomputerUi وhighlight وmd وmontageEngine (تركيب طبقات الوسائط وتحريكها ومزامنة الصوت) وoverlay وplan وplatforms وpopover وproviderIcons وredact وrobotPoses (عشرون ملف PNG شفافاً في assets/robot، لكل وضعية حركة في styles.css ونقطتا تماس الإصبع والقلم في robotContact) وrobotVoice (جمل الروبوت الصوتية من assets/voice بلغة الواجهة بلا تداخل أو تكرار مزعج) وskillDisplay وskillTone وuseDictation (الإملاء الصوتي)
   components/
     AccountGate.tsx AccountChip.tsx  بوابة تسجيل الدخول وشريحة الحساب
+    WelcomeTour.tsx        حركة الروبوت والتظليل وتشغيل الشرح داخل الواجهة
     Chat.tsx               هيكل المحادثة
     chat/items.tsx         عرض الرسائل والأدوات والأدوار
     chat/Composer.tsx      صندوق الكتابة والمرفقات والأوامر السريعة والإملاء
@@ -136,7 +144,9 @@ src/renderer/
     Stage.tsx              هيكل المعاينة والورشة والكود والطرفية والسجل
     stage/PreviewPane.tsx  المعاينة وأدواتها
     stage/WorkshopControls.tsx + lib/workshopDraft.ts  أدوات التراجع والإعادة وحفظ مسودات المونتاج والألعاب والتطبيقات
-    stage/WorkbenchPane.tsx  ورش الإنشاء: GamePane وSitePane وAppPane وMontagePane
+    stage/WorkbenchPane.tsx وMontagePane.tsx  ورش الإنشاء: GamePane وSitePane وAppPane وMontagePane
+    stage/EditDesk.tsx       معاينات الحركات والتصاميم والمزج واستيراد الترجمة ومراجعة المشاهد
+    stage/VoiceStudio.tsx    عينات التعليق المشتركة مع المحادثة وتسجيلات المشروع
     stage/WorkshopStart.tsx  شاشة بداية كل ورشة: أفكار جاهزة بنقرة وفكرتي الخاصة
     stage/CodePane.tsx     شجرة الملفات وعارض الكود
     stage/TerminalPane.tsx طرفية العمليات
@@ -156,7 +166,12 @@ src/renderer/
 billing/                 موقع الفوترة والاشتراك الثابت وصورة المشاركة assets/pilot-windows.png
 scripts/build-pages.mjs  تجهيز نسخة Cloudflare Pages للمعاينة في مجلد مستقل داخل dist
 supabase/migrations/20261218001102_anchored_yearly_credits.sql  مواعيد حصص الاشتراك السنوي حسب تاريخ الشراء
-supabase/migrations/20261217010000_pilot_windows_version.sql  رقم إصدار Windows لروابط التنزيل
+supabase/migrations/20261219120415_pilot_windows_version_1021.sql  رقم إصدار Windows لروابط التنزيل
+supabase/functions/_shared/voices.ts  كتالوج الأصوات وحساب تكلفة الوحدات
+supabase/functions/nt-voice/index.ts  موصل Pilot Voice عبر MCP والتسوية من استهلاك المزوّد
+supabase/migrations/20261218212000_pilot_voice.sql  حجوزات الصوت والتسجيلات المحمية
+tests/core/welcomeTour.test.mjs  تحقق من تسجيلات الجولة وعناصرها باللغتين
+tests/voice.test.mjs      اختبار الخيارات والتسعير وحفظ الأداء
 supabase/                خلفية الحساب والفوترة (26 ملفاً: 9 هجرات و7 دوال Edge و_shared)
 tests/                   register-hooks.mjs وhelpers/ (منها electronHooks.mjs: بديل electron للاختبارات) + حزمة الاختبار الكاملة (مونتاج ولعبة وموقع وتطبيق وفحوص حيّة)
   core/                  الحزمة السريعة: البوابة والأمان والجلسات والمزوّدون والحماية البصرية (بلا نوافذ ولا شبكة)

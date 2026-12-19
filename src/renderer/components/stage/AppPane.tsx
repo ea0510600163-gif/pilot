@@ -160,7 +160,7 @@ export default function AppPane({ active = true }: { active?: boolean }) {
         </div>
       )}
 
-      <div className="ed-section">
+      <div className="ed-section" data-tour="app-identity">
         <span className="ed-label">{L(lang, 'الهوية', 'Identity')}</span>
         <div className="montage-fields">
           <label className="montage-field montage-grow">
@@ -179,7 +179,7 @@ export default function AppPane({ active = true }: { active?: boolean }) {
         {invalidId(cfg) && <p className="t-xs text-coral">{L(lang, 'الحفظ متوقف حتى تصحيح المعرّف — bundleId بصيغة com.example.app وpackageName بأحرف صغيرة وشرطات سفلية فقط.', 'Saving paused until identifiers are valid — bundleId as com.example.app and packageName lowercase with underscores only.')}</p>}
       </div>
 
-      <div className="ed-section">
+      <div className="ed-section" data-tour="app-platforms">
         <span className="ed-label">{L(lang, 'المنصات', 'Platforms')}</span>
         {pkgBad && <p className="t-xs text-coral">{L(lang, 'تعذّرت قراءة تبعيات package.json. قد تكون نتائج الكشف ناقصة.', 'Cannot parse package.json dependencies. Detection may be incomplete.')}</p>}
         {suggestions.length > 0 && <button type="button" className="btn btn-ghost" onClick={() => patch({ platforms: [...cfg.platforms, ...suggestions] })}>

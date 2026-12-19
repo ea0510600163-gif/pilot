@@ -1,5 +1,5 @@
 import { AtSign, Check, ChevronLeft, ExternalLink, FilePlus2, FolderPlus, ImagePlus, ListChecks, LoaderCircle, Plug, Plus, Search, Settings2, Slash, Sparkles, Target, TerminalSquare, Upload, WandSparkles, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import type { IntegrationId, Lang, SkillInfo } from '@shared/types'
 import { CONNECTORS, PLATFORMS, isConnectorEnabled } from '@shared/integrations'
 import { applyPermissionMode } from '@/components/PermissionPicker'
@@ -365,6 +365,25 @@ export function AddMenu({ sessionId, disabled, withGoalPlan, onImage, onFiles, o
   const [query, setQuery] = useState('')
   const [importing, setImporting] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const anchor = wrap.current
+    const panel = menu.current
+    const workspace = anchor?.closest('.chat-workspace')
+    if (!open || !anchor || !panel || !workspace) return
+    const fit = () => {
+      const top = Math.max(0, workspace.getBoundingClientRect().top)
+      panel.style.setProperty('--composer-menu-room', `${Math.max(0, anchor.getBoundingClientRect().top - top)}px`)
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    window.addEventListener('scroll', fit, true)
+    return () => {
+      window.removeEventListener('resize', fit)
+      window.removeEventListener('scroll', fit, true)
+    }
+  }, [open, view])
 
   const close = () => {
     setOpen(false)
@@ -422,7 +441,7 @@ export function AddMenu({ sessionId, disabled, withGoalPlan, onImage, onFiles, o
 
   const header = (icon: ReactNode, placeholder: string, count: string) => (
     <div className="composer-menu-search">
-      <button type="button" onClick={() => go('main')} className="composer-menu-back" aria-label={L(lang, 'رجوع', 'Back')} title={L(lang, 'رجوع', 'Back')}>
+      <button type="button" onClick={() => go('main')} className="composer-menu-back" data-tour="add-back" data-tour-press aria-label={L(lang, 'رجوع', 'Back')} title={L(lang, 'رجوع', 'Back')}>
         <ChevronLeft size={13} className="rotate-180" />
       </button>
       {icon}
@@ -441,8 +460,8 @@ export function AddMenu({ sessionId, disabled, withGoalPlan, onImage, onFiles, o
     </div>
   )
 
-  const item = (icon: ReactNode, label: string, onClick: () => void, extra?: ReactNode, itemDisabled?: boolean) => (
-    <button type="button" role="menuitem" className="composer-menu-item" disabled={itemDisabled} onClick={onClick}>
+  const item = (icon: ReactNode, label: string, onClick: () => void, extra?: ReactNode, itemDisabled?: boolean, tour?: 'skills' | 'connectors' | 'goal' | 'plan') => (
+    <button type="button" role="menuitem" className="composer-menu-item" data-tour={tour} data-tour-press={tour === 'skills' || tour === 'connectors' || undefined} disabled={itemDisabled} onClick={onClick}>
       <span className="composer-menu-icon">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {extra}
@@ -453,6 +472,8 @@ export function AddMenu({ sessionId, disabled, withGoalPlan, onImage, onFiles, o
     <div ref={wrap} className="relative">
       <button
         type="button"
+        data-tour="add"
+        data-tour-press
         className="composer-plus-btn disabled:cursor-not-allowed disabled:opacity-45"
         data-open={open}
         title={L(lang, 'إضافة صورة، ملف، مجلد، مهارات، أو موصلات', 'Add an image, file, folder, skills, or connectors')}
@@ -470,12 +491,14 @@ export function AddMenu({ sessionId, disabled, withGoalPlan, onImage, onFiles, o
       </button>
 
       {open && (
-        <div className="composer-menu rise" data-view={view} role="menu" aria-label={L(lang, 'إضافات المحادثة', 'Conversation attachments')}>
+        <div ref={menu} className="composer-menu rise" data-view={view} data-tour="add-panel" role="menu" aria-label={L(lang, 'إضافات المحادثة', 'Conversation attachments')}>
           {view === 'main' ? (
             <div className="space-y-0.5">
-              {item(<ImagePlus size={12} />, L(lang, 'إضافة صورة', 'Add image'), () => { close(); onImage() }, <kbd className="composer-menu-kbd" dir="ltr">Ctrl+V</kbd>)}
-              {item(<FilePlus2 size={12} />, L(lang, 'إضافة ملف', 'Add file'), () => { close(); onFiles() })}
-              {item(<FolderPlus size={12} />, L(lang, 'إضافة مجلد', 'Add folder'), () => { close(); onFolder() })}
+              <div className="space-y-0.5" data-tour="attachments">
+                {item(<ImagePlus size={12} />, L(lang, 'إضافة صورة', 'Add image'), () => { close(); onImage() }, <kbd className="composer-menu-kbd" dir="ltr">Ctrl+V</kbd>)}
+                {item(<FilePlus2 size={12} />, L(lang, 'إضافة ملف', 'Add file'), () => { close(); onFiles() })}
+                {item(<FolderPlus size={12} />, L(lang, 'إضافة مجلد', 'Add folder'), () => { close(); onFolder() })}
+              </div>
               <div className="composer-menu-sep" />
               {item(<Sparkles size={12} />, L(lang, 'المهارات', 'Skills'), () => go('skills'), (
                 <>
@@ -483,24 +506,24 @@ export function AddMenu({ sessionId, disabled, withGoalPlan, onImage, onFiles, o
                   <kbd className="composer-menu-kbd">/</kbd>
                   <ChevronLeft size={13} className="shrink-0 text-faint" />
                 </>
-              ))}
+              ), undefined, 'skills')}
               {item(<Plug size={12} />, L(lang, 'الموصلات', 'Connectors'), () => go('connectors'), (
                 <>
                   {picked.length > 0 && <span className="badge !h-4 !px-1.5 !text-[9.5px]" data-tone="brass">{picked.length}</span>}
                   <kbd className="composer-menu-kbd">@</kbd>
                   <ChevronLeft size={13} className="shrink-0 text-faint" />
                 </>
-              ), !sessionId)}
+              ), !sessionId, 'connectors')}
               {withGoalPlan && (
                 <>
                   <div className="composer-menu-sep" />
-                  {item(<Target size={12} />, L(lang, 'هدف', 'Goal'), () => { close(); onGoal() })}
+                  {item(<Target size={12} />, L(lang, 'هدف', 'Goal'), () => { close(); onGoal() }, undefined, undefined, 'goal')}
                   {item(<ListChecks size={12} />, L(lang, 'خطة', 'Plan'), () => {
                     close()
                     void applyPermissionMode('plan').then((ok) => {
                       if (ok) notify(L(lang, 'فُعّل وضع الخطة: فحص وعرض خطة دون تنفيذ', 'Plan mode on: inspect and present a plan without executing'), 'info')
                     })
-                  })}
+                  }, undefined, undefined, 'plan')}
                 </>
               )}
             </div>

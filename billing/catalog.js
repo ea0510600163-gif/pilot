@@ -1,4 +1,4 @@
-import { SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=109'
+import { SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=121'
 
 export const planDescriptions = {
   starter: ['للمهام الخفيفة والتجربة المنتظمة.', 'For light tasks and trying things out.'],

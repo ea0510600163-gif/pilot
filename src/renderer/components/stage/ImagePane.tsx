@@ -122,7 +122,7 @@ export default function ImagePane({ active = true }: { active?: boolean }) {
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           rows={2}
-          className="wb-input resize-none"
+          className="wb-input resize-none" data-tour="image-create"
           placeholder={L(lang, 'صورة غروب فوق بحر هادئ بأسلوب سينمائي…', 'A sunset over a calm sea, cinematic style…')}
           aria-label={L(lang, 'وصف الصورة', 'Image prompt')}
         />

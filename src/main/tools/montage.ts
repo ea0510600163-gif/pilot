@@ -1,11 +1,30 @@
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'fs'
 import { randomBytes } from 'crypto'
 import { cpus } from 'os'
 import { basename, dirname, extname, join } from 'path'
 import { Readable } from 'stream'
 import electronPkg from 'electron'
-import { model3dAssetKey, parseTimelineText, timelineDuration, type MontageTimeline } from '../../shared/montage'
-import { generateMusicWav } from '../../shared/montageMusic'
+import {
+  layers,
+  sourceTime,
+  type MontageScene,
+  parseTimelineText,
+  timelineDuration,
+  type MontageTimeline
+} from '../../shared/montage'
+import { duckWindows, reviewEdit } from '../../shared/editing'
+import { copyFile } from 'fs/promises'
+import { constants } from 'fs'
 import { send } from '../bus'
 import { clip, exec, resolvePath, underDir } from '../util/index'
 import { Tool, fail, ok, schema } from './types'
@@ -38,12 +57,16 @@ function bundledBin(name: BinKind): string | null {
     const appPath = (electronPkg as { app?: { getAppPath?: () => string } })?.app?.getAppPath?.()
     if (appPath) {
       candidates.push(join(appPath, 'node_modules', scope, installerPkg(), file))
-      candidates.push(join(appPath.replace(/app\.asar(\.unpacked)?$/, 'app.asar.unpacked'), 'node_modules', scope, installerPkg(), file))
+      candidates.push(
+        join(appPath.replace(/app\.asar(\.unpacked)?$/, 'app.asar.unpacked'), 'node_modules', scope, installerPkg(), file)
+      )
     }
   } catch {}
   candidates.push(join(process.cwd(), 'node_modules', scope, installerPkg(), file))
   for (const c of candidates) {
-    try { if (existsSync(c) && statSync(c).isFile()) return c } catch {}
+    try {
+      if (existsSync(c) && statSync(c).isFile()) return c
+    } catch {}
   }
   return null
 }
@@ -60,7 +83,9 @@ async function findFfprobe(cwd: string, ffmpegBin: string | null): Promise<strin
   if (bundled) return bundled
   if (ffmpegBin && ffmpegBin !== 'ffmpeg') {
     const sibling = join(dirname(ffmpegBin), exeName('ffprobe'))
-    try { if (statSync(sibling).isFile()) return sibling } catch {}
+    try {
+      if (statSync(sibling).isFile()) return sibling
+    } catch {}
   }
   const probe = await exec('ffprobe', ['-version'], { cwd, timeout: 10000 })
   return probe.code === 0 ? 'ffprobe' : null
@@ -182,12 +207,17 @@ export function writeTimelineFile(cwd: string, content: string): { ok: boolean; 
     writeFileSync(tmp, canonical, 'utf8')
     renameSync(tmp, target)
   } catch (e) {
-    try { rmSync(tmp, { force: true }) } catch {}
+    try {
+      rmSync(tmp, { force: true })
+    } catch {}
     return { ok: false, message: `تعذّر حفظ الخط الزمني في ${target}: ${(e as Error).message}` }
   }
   send('fs:changed', Date.now())
-  const total = parsed.value.scenes.reduce((a, sc) => a + Math.max(0, sc.duration), 0)
-  return { ok: true, message: `حُفظ الخط الزمني في ${target} (${parsed.value.scenes.length} مشاهد، المجموع ${total.toFixed(1)}s)` }
+  const total = timelineDuration(parsed.value)
+  return {
+    ok: true,
+    message: `حُفظ الخط الزمني في ${target} (${parsed.value.scenes.length} مشاهد، المجموع ${total.toFixed(1)}s)`
+  }
 }
 
 interface LoudnessData {
@@ -214,14 +244,27 @@ function loudnormBlock(text: string): LoudnessData | null {
       normalizationType: String(j.normalization_type ?? '')
     }
     const inRange = (v: number, lo: number, hi: number): boolean => Number.isFinite(v) && v >= lo && v <= hi
-    return inRange(out.inputI, -70, 10) && inRange(out.inputTp, -70, 20) && inRange(out.inputLra, 0, 60) && inRange(out.inputThresh, -90, 20) && inRange(out.targetOffset, -70, 70) ? out : null
+    return inRange(out.inputI, -70, 10) &&
+      inRange(out.inputTp, -70, 20) &&
+      inRange(out.inputLra, 0, 60) &&
+      inRange(out.inputThresh, -90, 20) &&
+      inRange(out.targetOffset, -70, 70)
+      ? out
+      : null
   } catch {
     return null
   }
 }
 
-async function measureLoudness(cwd: string, bin: string, abs: string): Promise<{ ok: true; data: LoudnessData; meanVolume: number | null; maxVolume: number | null } | { ok: false; error: string }> {
-  const r = await exec(bin, ['-i', abs, '-af', 'loudnorm=print_format=json,volumedetect', '-f', 'null', '-'], { cwd, timeout: 10 * 60_000 })
+async function measureLoudness(
+  cwd: string,
+  bin: string,
+  abs: string
+): Promise<{ ok: true; data: LoudnessData; meanVolume: number | null; maxVolume: number | null } | { ok: false; error: string }> {
+  const r = await exec(bin, ['-i', abs, '-af', 'loudnorm=print_format=json,volumedetect', '-f', 'null', '-'], {
+    cwd,
+    timeout: 10 * 60_000
+  })
   const vtext = `${r.stdout}\n${r.stderr}`
   if (r.code !== 0) return { ok: false, error: `فشل قياس الجهارة (exit ${r.code}) من: ${abs}\n${clip(vtext, 2000)}` }
   const data = loudnormBlock(vtext)
@@ -238,7 +281,13 @@ async function measureLoudness(cwd: string, bin: string, abs: string): Promise<{
 
 const composed = (v: number): string => String(Math.round(v * 100) / 100)
 
-async function normalizeAudioFile(cwd: string, srcAbs: string, outAbs: string, targetLufs: number, truePeak: number): Promise<{ ok: boolean; message: string }> {
+async function normalizeAudioFile(
+  cwd: string,
+  srcAbs: string,
+  outAbs: string,
+  targetLufs: number,
+  truePeak: number
+): Promise<{ ok: boolean; message: string }> {
   const bin = await findFfmpeg(cwd)
   if (!bin) return { ok: false, message: INSTALL_HINT }
   const probe = await probeMedia(cwd, srcAbs)
@@ -246,7 +295,16 @@ async function normalizeAudioFile(cwd: string, srcAbs: string, outAbs: string, t
   if (!probe.data.hasAudio) return { ok: false, message: `الملف بلا تدفق صوتي فلا شيء يُطبَّع: ${srcAbs}` }
   const ext = extname(outAbs).toLowerCase()
   const audioOnlyExts = ['.mp3', '.wav', '.m4a', '.aac', '.opus']
-  const audioCodec = ext === '.mp3' ? 'libmp3lame' : ext === '.wav' ? 'pcm_s16le' : ext === '.webm' ? 'vorbis' : ext === '.opus' ? 'libopus' : 'aac'
+  const audioCodec =
+    ext === '.mp3'
+      ? 'libmp3lame'
+      : ext === '.wav'
+        ? 'pcm_s16le'
+        : ext === '.webm'
+          ? 'vorbis'
+          : ext === '.opus'
+            ? 'libopus'
+            : 'aac'
   const measured = await measureLoudness(cwd, bin, srcAbs)
   if (!measured.ok) return { ok: false, message: measured.error }
   const m = measured.data
@@ -264,12 +322,18 @@ async function normalizeAudioFile(cwd: string, srcAbs: string, outAbs: string, t
   const mode = loudnormBlock(`${r.stdout}\n${r.stderr}`)?.normalizationType ?? ''
   if (r.code !== 0 || !existsSync(tmpOut) || statSync(tmpOut).size === 0) {
     rmSync(tmpOut, { force: true })
-    return { ok: false, message: `فشل التطبيع (exit ${r.code}) — لم يُستبدل ${outAbs}.\n${clip(`${r.stdout}\n${r.stderr}`, 4000)}` }
+    return {
+      ok: false,
+      message: `فشل التطبيع (exit ${r.code}) — لم يُستبدل ${outAbs}.\n${clip(`${r.stdout}\n${r.stderr}`, 4000)}`
+    }
   }
   const after = await measureLoudness(cwd, bin, tmpOut)
   if (!after.ok) {
     rmSync(tmpOut, { force: true })
-    return { ok: false, message: `طُبّع الصوت في ملف مؤقت لكن تعذّر قياسه لإثبات الجهارة، فلم يُستبدل ${outAbs}:\n${clip(after.error, 1200)}` }
+    return {
+      ok: false,
+      message: `طُبّع الصوت في ملف مؤقت لكن تعذّر قياسه لإثبات الجهارة، فلم يُستبدل ${outAbs}:\n${clip(after.error, 1200)}`
+    }
   }
   try {
     renameSync(tmpOut, outAbs)
@@ -326,15 +390,68 @@ export function resolveAssetToken(token: string): string | null {
 }
 
 const ASSET_MIME: Record<string, string> = {
-  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
-  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.opus': 'audio/opus',
-  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json'
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/opus',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json'
+}
+
+export const mediaExtensions = Object.keys(ASSET_MIME)
+  .filter((ext) => !ext.startsWith('.gl'))
+  .map((ext) => ext.slice(1))
+
+function mediaFiles(cwd: string) {
+  const dir = join(cwd, 'media')
+  return existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true })
+        .filter((f) => f.isFile() && mediaExtensions.includes(extname(f.name).slice(1).toLowerCase()))
+        .map((f) => 'media/' + f.name)
+    : []
+}
+
+export async function importMedia(cwd: string, files: string[]) {
+  mkdirSync(join(cwd, 'media'), { recursive: true })
+  const items: MontageScene[] = []
+  const errors: string[] = []
+  for (const file of files) {
+    try {
+      const ext = extname(file).toLowerCase()
+      if (!mediaExtensions.includes(ext.slice(1))) throw new Error('Unsupported format')
+      const probe = await probeMedia(cwd, file)
+      if (!probe.ok) throw new Error(probe.error)
+      const kind = ASSET_MIME[ext].split('/')[0]
+      const duration = kind === 'image' ? 4 : probe.data.durationSec
+      if (!duration || duration <= 0 || !(kind === 'audio' ? probe.data.hasAudio : probe.data.hasVideo))
+        throw new Error('Invalid media')
+      const id = randomBytes(6).toString('hex')
+      let src = 'media/' + basename(file)
+      if (existsSync(join(cwd, src))) src = 'media/' + id + '-' + basename(file)
+      await copyFile(file, join(cwd, src), constants.COPYFILE_EXCL)
+      items.push({ id, kind: kind === 'video' ? 'clip' : kind === 'audio' ? 'audio' : 'image', src, duration })
+    } catch (error) {
+      errors.push(basename(file) + ': ' + String(error))
+    }
+  }
+  return { items, errors }
 }
 
 export function registerMontageAssetProtocol(): void {
   try {
-    const electron = electronPkg as unknown as { protocol?: { handle?: (scheme: string, handler: (req: Request) => Promise<Response>) => void } }
+    const electron = electronPkg as unknown as {
+      protocol?: { handle?: (scheme: string, handler: (req: Request) => Promise<Response>) => void }
+    }
     const proto = electron.protocol
     if (!proto?.handle) return
     proto.handle('nt-asset', async (req: Request) => {
@@ -363,6 +480,7 @@ export function registerMontageAssetProtocol(): void {
           return new Response(stream, {
             status: 206,
             headers: {
+              'Access-Control-Allow-Origin': '*',
               'Content-Type': mime,
               'Content-Length': String(end - start + 1),
               'Content-Range': `bytes ${start}-${end}/${st.size}`,
@@ -373,7 +491,12 @@ export function registerMontageAssetProtocol(): void {
         const stream = Readable.toWeb(createReadStream(abs)) as unknown as ReadableStream
         return new Response(stream, {
           status: 200,
-          headers: { 'Content-Type': mime, 'Content-Length': String(st.size), 'Accept-Ranges': 'bytes' }
+          headers: {
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': mime,
+            'Content-Length': String(st.size),
+            'Accept-Ranges': 'bytes'
+          }
         })
       } catch (e) {
         return new Response(`asset error: ${(e as Error).message}`, { status: 500 })
@@ -389,7 +512,7 @@ export interface ExportJob {
   outAbs: string
   codec: string
   framesDir: string
-  audioAbs: string | null
+  tracks: MontageScene[]
   assets: Record<string, string>
   frameCount: number
   resolve: (r: { ok: boolean; message: string }) => void
@@ -405,9 +528,12 @@ function framesDirFor(cwd: string, jobId: string): string {
 
 function loadRenderableTimeline(cwd: string): { ok: true; tl: MontageTimeline; total: number } | { ok: false; message: string } {
   const target = timelinePath(cwd)
-  if (!existsSync(target)) return { ok: false, message: `لا يوجد خط زمني في ${target} — أنشئه بـ montage_timeline action=write أولاً.` }
-  if (!statSync(target).isFile()) return { ok: false, message: `الخط الزمني في ${target} ليس ملفاً منتظماً — أصلحه بـ montage_timeline action=write.` }
-  if (statSync(target).size > 20_000_000) return { ok: false, message: `الخط الزمني ضخم جداً (${statSync(target).size} بايت) — الحد 20000000 بايت؛ قصّره قبل التصدير.` }
+  if (!existsSync(target))
+    return { ok: false, message: `لا يوجد خط زمني في ${target} — أنشئه بـ montage_timeline action=write أولاً.` }
+  if (!statSync(target).isFile())
+    return { ok: false, message: `الخط الزمني في ${target} ليس ملفاً منتظماً — أصلحه بـ montage_timeline action=write.` }
+  if (statSync(target).size > 20_000_000)
+    return { ok: false, message: `الخط الزمني ضخم جداً (${statSync(target).size} بايت) — الحد 20000000 بايت؛ قصّره قبل التصدير.` }
   const parsed = parseTimelineText(readFileSync(target, 'utf8'))
   if (!parsed.ok) return { ok: false, message: `الخط الزمني غير صالح: ${parsed.error}` }
   const tl = parsed.value
@@ -417,30 +543,22 @@ function loadRenderableTimeline(cwd: string): { ok: true; tl: MontageTimeline; t
   return { ok: true, tl, total }
 }
 
-function collectTimelineAssets(cwd: string, tl: MontageTimeline): { ok: true; assets: Record<string, string> } | { ok: false; message: string } {
+function collectTimelineAssets(
+  cwd: string,
+  tl: MontageTimeline
+): { ok: true; assets: Record<string, string> } | { ok: false; message: string } {
   const assets: Record<string, string> = {}
   for (const sc of tl.scenes) {
     if ((sc.kind === 'clip' || sc.kind === 'image') && sc.src) {
       const abs = resolvePath(cwd, sc.src)
       let assetIsFile = false
-      try { assetIsFile = statSync(abs).isFile() } catch {}
+      try {
+        assetIsFile = statSync(abs).isFile()
+      } catch {}
       if (!assetIsFile) {
         return { ok: false, message: `أصل غير موجود للمشهد ${sc.id}: ${abs} — حدّد مساراً صحيحاً داخل المشروع أو خارجه كاملاً.` }
       }
       if (!(sc.src in assets)) assets[sc.src] = assetUrlFor(abs)
-    }
-    if (sc.kind === 'model3d') {
-      const spec = sc.model3d
-      const key = model3dAssetKey(spec)
-      if (spec?.src) {
-        const abs = resolvePath(cwd, spec.src)
-        let assetIsFile = false
-        try { assetIsFile = statSync(abs).isFile() } catch {}
-        if (!assetIsFile) {
-          return { ok: false, message: `ملف المجسّم غير موجود للمشهد ${sc.id}: ${abs} — حدّد مسار .glb صحيحاً داخل المشروع أو خارجه كاملاً.` }
-        }
-        if (key && !(key in assets)) assets[key] = assetUrlFor(abs)
-      }
     }
   }
   return { ok: true, assets }
@@ -459,35 +577,42 @@ export async function prepareTimelineExport(
   const bin = await findFfmpeg(cwd)
   if (!bin) return { ok: false, message: INSTALL_HINT }
   const codecRaw = String(opts.codec ?? tl.render?.codec ?? '').trim()
-  if (codecRaw && !Object.keys(CODEC_EXTS).includes(codecRaw)) return { ok: false, message: `codec غير معروف: ${codecRaw} — المسموح: ${Object.keys(CODEC_EXTS).join(' | ')}` }
+  if (codecRaw && !Object.keys(CODEC_EXTS).includes(codecRaw))
+    return { ok: false, message: `codec غير معروف: ${codecRaw} — المسموح: ${Object.keys(CODEC_EXTS).join(' | ')}` }
   const codec = codecRaw || 'h264'
-  const outRaw = String(opts.out ?? tl.render?.out ?? '').trim() || `out/montage${codec === 'vp8' || codec === 'vp9' ? '.webm' : '.mp4'}`
+  const outRaw =
+    String(opts.out ?? tl.render?.out ?? '').trim() || `out/montage${codec === 'vp8' || codec === 'vp9' ? '.webm' : '.mp4'}`
   const outAbs = resolvePath(cwd, outRaw)
   const explicitlyChosen = opts.userChosen === true && String(opts.out ?? '').trim() !== ''
   if (!explicitlyChosen && !underDir(cwd, outAbs)) return { ok: false, message: `مسار الإخراج خارج المشروع: ${outAbs}` }
   const outExt = extname(outAbs).toLowerCase()
   if (!CODEC_EXTS[codec].includes(outExt)) {
-    return { ok: false, message: `امتداد الإخراج ${outExt || '(بلا امتداد)'} لا يناسب codec=${codec} — امتدادات ${codec} المسموحة: ${CODEC_EXTS[codec].join(' | ')}` }
+    return {
+      ok: false,
+      message: `امتداد الإخراج ${outExt || '(بلا امتداد)'} لا يناسب codec=${codec} — امتدادات ${codec} المسموحة: ${CODEC_EXTS[codec].join(' | ')}`
+    }
   }
   const collected = collectTimelineAssets(cwd, tl)
   if (!collected.ok) return collected
   const assets = collected.assets
-  let audioAbs: string | null = null
-  if (tl.audio?.generated) {
-    if (total > 60) return { ok: false, message: `الموسيقى المولّدة تُبنى دفعة واحدة بتوليد متزامن يجمّد التطبيق أثناءه، وتقتصر هنا على مدة حتى 60s — لخط أطول حدّد ملف صوت خارجياً عبر audio.src.` }
-    try {
-      const wav = generateMusicWav(tl.audio.generated, total)
-      audioAbs = join(cwd, '.agent', 'montage-music.wav')
-      writeFileSync(audioAbs, wav)
-    } catch (e) {
-      return { ok: false, message: `تعذّر توليد الموسيقى: ${(e as Error).message}` }
+  const tracks: MontageScene[] = []
+  const probed = new Map<string, ProbeData>()
+  for (const sc of layers(tl)) {
+    if (!sc.src) continue
+    const abs = resolvePath(cwd, sc.src)
+    if (abs.toLowerCase() === outAbs.toLowerCase()) return { ok: false, message: 'Output would overwrite source: ' + abs }
+    if (sc.kind !== 'clip' && sc.kind !== 'audio') continue
+    let info = probed.get(abs)
+    if (!info) {
+      const result = await probeMedia(cwd, abs)
+      if (!result.ok) return { ok: false, message: result.error }
+      info = result.data
+      probed.set(abs, info)
     }
-  } else if (tl.audio?.src) {
-    const abs = resolvePath(cwd, tl.audio.src)
-    let audioIsFile = false
-    try { audioIsFile = statSync(abs).isFile() } catch {}
-    if (!audioIsFile) return { ok: false, message: `ملف الصوت غير موجود: ${abs}` }
-    audioAbs = abs
+    if (sc.kind === 'audio' && !info.hasAudio) return { ok: false, message: 'Missing audio: ' + abs }
+    if (sc.kind === 'clip' && info.durationSec && sourceTime(sc, sc.duration) > info.durationSec + 0.05)
+      return { ok: false, message: 'Clip exceeds source: ' + sc.id }
+    if (info.hasAudio && sc.volume !== 0) tracks.push({ ...sc, src: abs })
   }
   jobSeq += 1
   const jobId = `job-${Date.now().toString(36)}-${jobSeq}-${randomBytes(4).toString('hex')}`
@@ -499,7 +624,9 @@ export async function prepareTimelineExport(
     return { ok: false, message: `تعذّر تجهيز مجلدات التصدير: ${(e as Error).message}` }
   }
   let resolveFn: (r: { ok: boolean; message: string }) => void = () => undefined
-  const done = new Promise<{ ok: boolean; message: string }>((res) => { resolveFn = res })
+  const done = new Promise<{ ok: boolean; message: string }>((res) => {
+    resolveFn = res
+  })
   const job: ExportJob = {
     jobId,
     cwd,
@@ -507,7 +634,7 @@ export async function prepareTimelineExport(
     outAbs,
     codec,
     framesDir,
-    audioAbs,
+    tracks,
     assets,
     frameCount,
     resolve: resolveFn
@@ -523,19 +650,31 @@ export function exportDonePromise(jobId: string): Promise<{ ok: boolean; message
   if (!job) return null
   return new Promise((res) => {
     const prev = job.resolve
-    job.resolve = (r) => { prev(r); res(r) }
+    job.resolve = (r) => {
+      prev(r)
+      res(r)
+    }
   })
 }
 
-export function writeExportFrames(jobId: string, frames: Array<{ i: number; data: Uint8Array }>): { ok: boolean; written: number; skipped: number } {
+export function writeExportFrames(
+  jobId: string,
+  frames: Array<{ i: number; data: Uint8Array }>
+): { ok: boolean; written: number; skipped: number } {
   const job = exportJobs.get(jobId)
   const total = Array.isArray(frames) ? frames.length : 0
   if (!job || !Array.isArray(frames) || frames.length > 4096) return { ok: false, written: 0, skipped: total }
   let written = 0
   let skipped = 0
   for (const f of frames) {
-    if (!Number.isInteger(f.i) || f.i < 0 || f.i >= job.frameCount) { skipped++; continue }
-    if (!(f.data instanceof Uint8Array) || f.data.byteLength === 0 || f.data.byteLength > 16 * 1024 * 1024) { skipped++; continue }
+    if (!Number.isInteger(f.i) || f.i < 0 || f.i >= job.frameCount) {
+      skipped++
+      continue
+    }
+    if (!(f.data instanceof Uint8Array) || f.data.byteLength === 0 || f.data.byteLength > 16 * 1024 * 1024) {
+      skipped++
+      continue
+    }
     writeFileSync(join(job.framesDir, `frame-${String(f.i).padStart(5, '0')}.jpg`), Buffer.from(f.data))
     written++
   }
@@ -548,22 +687,24 @@ export async function assembleFrames(opts: {
   fps: number
   codec: string
   outAbs: string
-  audioAbs: string | null
-  audioVolume: number
-  fadeIn: number
-  fadeOut: number
+  tracks: MontageScene[]
   durationSec: number
   expectedFrames?: number
 }): Promise<{ ok: boolean; message: string }> {
-  if (!Number.isFinite(opts.fps) || opts.fps < 1 || opts.fps > 240) return { ok: false, message: `fps غير صالح للتجميع: ${opts.fps} — المسموح رقم منتهٍ بين 1 و240.` }
-  if (!Object.hasOwn(CODEC_EXTS, opts.codec)) return { ok: false, message: `codec غير معروف للتجميع: ${opts.codec} — المسموح: ${Object.keys(CODEC_EXTS).join(' | ')}` }
-  if (!Number.isFinite(opts.durationSec) || opts.durationSec < 0) return { ok: false, message: `durationSec غير صالحة للتجميع: ${opts.durationSec}` }
+  if (!Number.isFinite(opts.fps) || opts.fps < 1 || opts.fps > 240)
+    return { ok: false, message: `fps غير صالح للتجميع: ${opts.fps} — المسموح رقم منتهٍ بين 1 و240.` }
+  if (!Object.hasOwn(CODEC_EXTS, opts.codec))
+    return { ok: false, message: `codec غير معروف للتجميع: ${opts.codec} — المسموح: ${Object.keys(CODEC_EXTS).join(' | ')}` }
+  if (!Number.isFinite(opts.durationSec) || opts.durationSec < 0)
+    return { ok: false, message: `durationSec غير صالحة للتجميع: ${opts.durationSec}` }
   const bin = await findFfmpeg(opts.cwd)
   if (!bin) return { ok: false, message: INSTALL_HINT }
   const firstFrame = join(opts.framesDir, 'frame-00000.jpg')
   if (!existsSync(firstFrame)) {
     let anyFrame = false
-    try { anyFrame = readdirSync(opts.framesDir).some((n) => /^frame-\d+\.jpg$/.test(n)) } catch {}
+    try {
+      anyFrame = readdirSync(opts.framesDir).some((n) => /^frame-\d+\.jpg$/.test(n))
+    } catch {}
     if (!anyFrame) return { ok: false, message: `لا إطارات في ${opts.framesDir} — لم يصل أي إطار من المحرك.` }
     return { ok: false, message: `الإطار الأول frame-00000.jpg مفقود في ${opts.framesDir} — التصدير غير مكتمل.` }
   }
@@ -572,18 +713,33 @@ export async function assembleFrames(opts: {
     for (let i = 0; i < frameTotal; i++) {
       const fp = join(opts.framesDir, `frame-${String(i).padStart(5, '0')}.jpg`)
       if (!existsSync(fp) || statSync(fp).size === 0) {
-        return { ok: false, message: `إطار مفقود أو فارغ عند الرقم ${i} (${frameTotal} متوقع) — التصدير غير مكتمل والفيديو لم يُنتج.` }
+        return {
+          ok: false,
+          message: `إطار مفقود أو فارغ عند الرقم ${i} (${frameTotal} متوقع) — التصدير غير مكتمل والفيديو لم يُنتج.`
+        }
       }
     }
   }
   const pattern = join(opts.framesDir, 'frame-%05d.jpg')
-  const vcodec = opts.codec === 'h265' ? 'libx265' : opts.codec === 'vp8' ? 'libvpx' : opts.codec === 'vp9' ? 'libvpx-vp9' : 'libx264'
+  const vcodec =
+    opts.codec === 'h265' ? 'libx265' : opts.codec === 'vp8' ? 'libvpx' : opts.codec === 'vp9' ? 'libvpx-vp9' : 'libx264'
   const outExtLower = extname(opts.outAbs).toLowerCase()
   const tmpVideo = `${opts.outAbs}.video-tmp${outExtLower || '.mp4'}`
   const threads = String(Math.max(1, Math.min(8, Math.floor((cpus().length || 4) / 2))))
   const vargs: string[] = [
-    '-y', '-framerate', String(opts.fps), '-i', pattern,
-    '-c:v', vcodec, '-pix_fmt', 'yuv420p', '-r', String(opts.fps), '-threads', threads
+    '-y',
+    '-framerate',
+    String(opts.fps),
+    '-i',
+    pattern,
+    '-c:v',
+    vcodec,
+    '-pix_fmt',
+    'yuv420p',
+    '-r',
+    String(opts.fps),
+    '-threads',
+    threads
   ]
   if (vcodec === 'libx264') vargs.push('-crf', '18', '-preset', 'veryfast', '-movflags', '+faststart')
   if (vcodec === 'libx265') vargs.push('-crf', '22', '-preset', 'veryfast', '-movflags', '+faststart', '-tag:v', 'hvc1')
@@ -595,24 +751,38 @@ export async function assembleFrames(opts: {
     rmSync(tmpVideo, { force: true })
     return { ok: false, message: `فشل ترميز الفيديو من الإطارات (exit ${vr.code}).\n${clip(`${vr.stdout}\n${vr.stderr}`, 4000)}` }
   }
-  if (!opts.audioAbs) {
+  if (!opts.tracks.length) {
     try {
       renameSync(tmpVideo, opts.outAbs)
     } catch (e) {
-      return { ok: false, message: `تعذّر نقل الفيديو إلى وجهته (${opts.outAbs}) — بقي الملف المؤقت للاسترجاع اليدوي: ${tmpVideo} (${(e as Error).message})` }
+      return {
+        ok: false,
+        message: `تعذّر نقل الفيديو إلى وجهته (${opts.outAbs}) — بقي الملف المؤقت للاسترجاع اليدوي: ${tmpVideo} (${(e as Error).message})`
+      }
     }
     return { ok: true, message: `أُنتج الفيديو بلا صوت: ${opts.outAbs}` }
   }
-  const vol = Math.max(0, Math.min(2, opts.audioVolume))
-  const filters: string[] = []
-  if (vol !== 1) filters.push(`volume=${composed(vol)}`)
-  filters.push('apad')
-  if (opts.fadeIn > 0) filters.push(`afade=t=in:st=0:d=${composed(opts.fadeIn)}`)
-  if (opts.fadeOut > 0) filters.push(`afade=t=out:st=${composed(Math.max(0, opts.durationSec - opts.fadeOut))}:d=${composed(opts.fadeOut)}`)
-  const acodec = extname(opts.outAbs).toLowerCase() === '.webm' ? 'libopus' : 'aac'
+  const acodec = outExtLower === '.webm' ? 'libopus' : 'aac'
   const muxTmp = `${opts.outAbs}.mux-tmp${outExtLower || '.mp4'}`
-  const margs: string[] = ['-y', '-i', tmpVideo, '-i', opts.audioAbs, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy']
-  if (filters.length) margs.push('-af', filters.join(','))
+  const margs = ['-y', '-i', tmpVideo]
+  const filters = opts.tracks.map((sc, i) => {
+    const speed = sc.speed ?? 1
+    margs.push('-ss', String(sc.trimStart ?? 0), '-t', String(sc.duration * speed), '-i', String(sc.src))
+    const chain = ['asetpts=PTS-STARTPTS', 'aresample=48000']
+    if (speed !== 1) chain.push('atempo=' + Math.sqrt(speed), 'atempo=' + Math.sqrt(speed))
+    chain.push('atrim=duration=' + sc.duration, 'volume=' + (sc.volume ?? 1))
+    const windows = duckWindows(sc, opts.tracks)
+    if (windows.length)
+      chain.push("volume=0.25:enable='" + windows.map((w) => 'gte(t,' + w.from + ')*lt(t,' + w.to + ')').join('+') + "'")
+    if (sc.fadeIn) chain.push('afade=t=in:d=' + sc.fadeIn)
+    if (sc.fadeOut) chain.push('afade=t=out:st=' + Math.max(0, sc.duration - sc.fadeOut) + ':d=' + sc.fadeOut)
+    const delay = Math.round((sc.start ?? 0) * 1000)
+    chain.push('aformat=channel_layouts=stereo', 'adelay=' + delay + '|' + delay, 'apad')
+    return '[' + (i + 1) + ':a:0]' + chain.join(',') + '[a' + i + ']'
+  })
+  const mix =
+    opts.tracks.map((_, i) => '[a' + i + ']').join('') + 'amix=inputs=' + filters.length + ',volume=' + filters.length + '[mix]'
+  margs.push('-filter_complex', [...filters, mix].join(';'), '-map', '0:v:0', '-map', '[mix]', '-c:v', 'copy')
   margs.push('-c:a', acodec, '-b:a', '192k', '-ar', '48000', '-t', composed(Math.max(0.1, opts.durationSec)))
   if (acodec === 'aac') margs.push('-movflags', '+faststart')
   margs.push(muxTmp)
@@ -625,7 +795,10 @@ export async function assembleFrames(opts: {
   try {
     renameSync(muxTmp, opts.outAbs)
   } catch (e) {
-    return { ok: false, message: `تعذّر نقل الفيديو المدموج إلى وجهته (${opts.outAbs}) — بقي الملف المؤقت للاسترجاع اليدوي: ${muxTmp} (${(e as Error).message})` }
+    return {
+      ok: false,
+      message: `تعذّر نقل الفيديو المدموج إلى وجهته (${opts.outAbs}) — بقي الملف المؤقت للاسترجاع اليدوي: ${muxTmp} (${(e as Error).message})`
+    }
   }
   return { ok: true, message: `أُنتج الفيديو مع الصوت: ${opts.outAbs}` }
 }
@@ -657,39 +830,22 @@ async function finishExportJobInner(job: ExportJob): Promise<{ ok: boolean; mess
     fps: tl.fps,
     codec: job.codec,
     outAbs: job.outAbs,
-    audioAbs: job.audioAbs,
-    audioVolume: tl.audio?.volume ?? 0.8,
-    fadeIn: tl.audio?.fadeIn ?? 0.4,
-    fadeOut: tl.audio?.fadeOut ?? 0.8,
+    tracks: job.tracks,
     durationSec: total,
     expectedFrames: job.frameCount
   })
-  if (!asm.ok) { job.resolve({ ok: false, message: asm.message }); return { ok: false, message: asm.message } }
+  if (!asm.ok) {
+    job.resolve({ ok: false, message: asm.message })
+    return { ok: false, message: asm.message }
+  }
   const lines: string[] = [asm.message]
-  if (job.audioAbs) {
+  if (job.tracks.length) {
     const bin = await findFfmpeg(job.cwd)
     if (bin) {
       const measured = await measureLoudness(job.cwd, bin, job.outAbs).catch(() => null)
       if (measured?.ok) {
         const d = measured.data
-        const within = Math.abs(d.inputI + 14) <= 1 && d.inputTp <= -1
-        lines.push(`الجهارة: ${d.inputI.toFixed(2)} LUFS (هدف -14)، ذروة ${d.inputTp.toFixed(2)} dBTP`)
-        if (!within) {
-          const normTmp = `${job.outAbs}.loud-tmp${extname(job.outAbs).toLowerCase()}`
-          const norm = await normalizeAudioFile(job.cwd, job.outAbs, normTmp, -14, -1.5)
-          if (norm.ok) {
-            try {
-              renameSync(normTmp, job.outAbs)
-              lines.push('طُبّع الصوت إلى -14 LUFS وتم التحقق بقياس جديد.')
-              lines.push(clip(norm.message, 900))
-            } catch (e) {
-              lines.push(`[unverified] طُبّع الصوت وتحقق لكن تعذّر استبدال الناتج — بقي الملف المؤقت: ${normTmp} (${(e as Error).message})`)
-            }
-          } else {
-            rmSync(normTmp, { force: true })
-            lines.push(`[unverified] تعذّر تطبيع الجهارة تلقائياً وبقي الناتج بلا تطبيع: ${clip(norm.message, 500)}`)
-          }
-        }
+        lines.push(`الجهارة: ${d.inputI.toFixed(2)} LUFS، ذروة ${d.inputTp.toFixed(2)} dBTP`)
       } else {
         lines.push('[unverified] تعذّر قياس جهارة الناتج تلقائياً.')
       }
@@ -697,7 +853,9 @@ async function finishExportJobInner(job: ExportJob): Promise<{ ok: boolean; mess
   }
   if (existsSync(job.outAbs)) {
     const st = statSync(job.outAbs)
-    lines.push(`الناتج: ${job.outAbs} (${(st.size / 1024 / 1024).toFixed(2)} MB) — ${tl.width}x${tl.height} @ ${tl.fps}fps، ${job.frameCount} إطاراً`)
+    lines.push(
+      `الناتج: ${job.outAbs} (${(st.size / 1024 / 1024).toFixed(2)} MB) — ${tl.width}x${tl.height} @ ${tl.fps}fps، ${job.frameCount} إطاراً`
+    )
     const probe = await probeMedia(job.cwd, job.outAbs)
     if (probe.ok) lines.push(...probe.data.lines)
     else lines.push(`[unverified] تعذّر فحص الناتج: ${clip(probe.error, 600)}`)
@@ -741,7 +899,10 @@ export async function requestTimelineRender(
     if (signal.aborted) onAbort()
     else signal.addEventListener('abort', onAbort, { once: true })
   }
-  const timer = setTimeout(() => failExportJob(job.jobId, 'انتهت مهلة التصدير (30 دقيقة) دون اكتمال الإطارات من الواجهة.'), 30 * 60_000)
+  const timer = setTimeout(
+    () => failExportJob(job.jobId, 'انتهت مهلة التصدير (30 دقيقة) دون اكتمال الإطارات من الواجهة.'),
+    30 * 60_000
+  )
   try {
     const r = await done
     return r.ok ? { ...r, out: job.outAbs } : r
@@ -768,7 +929,10 @@ export function resolveTimelineFrame(requestId: string, result: TimelineFrameRes
   return true
 }
 
-async function requestTimelineFrame(cwd: string, at: number): Promise<{ ok: true; data: string; scene: string } | { ok: false; message: string }> {
+async function requestTimelineFrame(
+  cwd: string,
+  at: number
+): Promise<{ ok: true; data: string; scene: string } | { ok: false; message: string }> {
   const loaded = loadRenderableTimeline(cwd)
   if (!loaded.ok) return loaded
   const { tl, total } = loaded
@@ -782,15 +946,80 @@ async function requestTimelineFrame(cwd: string, at: number): Promise<{ ok: true
       res(null)
     }, 60000)
     framePending.set(requestId, { resolve: res, timer })
-    send('montage:frameRequest', { requestId, timeline: tl, assets: collected.assets, at })
+    send('montage:frameRequest', {
+      requestId,
+      timeline: tl,
+      assets: collected.assets,
+      at: Math.min(at, Math.max(0, total - 0.00001))
+    })
   })
-  if (!r) return { ok: false, message: `لم تُرجع الواجهة إطار الخط الزمني عند ${at}s خلال 60 ثانية — نافذة التطبيق مغلقة أو مشغولة بتصدير.` }
+  if (!r)
+    return {
+      ok: false,
+      message: `لم تُرجع الواجهة إطار الخط الزمني عند ${at}s خلال 60 ثانية — نافذة التطبيق مغلقة أو مشغولة بتصدير.`
+    }
   if (r.error) return { ok: false, message: `المشهد ${r.scene} عند ${at}s فشل في التصيير: ${r.error}` }
   if (!r.data) return { ok: false, message: `أُرجع إطار فارغ للمشهد ${r.scene} عند ${at}s.` }
   return { ok: true, data: r.data, scene: r.scene }
 }
 
 export const montageTools: Tool[] = [
+  {
+    name: 'montage_analyze',
+    parallel: true,
+    timeoutMs: 130000,
+    description:
+      'Analyze a local media segment for cuts, black intervals and silence. Returns source seconds and candidate shot midpoints for montage_frame inspection. Duration default 120s, max 600s.',
+    schema: schema(
+      {
+        path: { type: 'string' },
+        start: { type: 'number', minimum: 0 },
+        duration: { type: 'number', minimum: 0.1, maximum: 600 },
+        threshold: { type: 'number', minimum: 0.01, maximum: 1 }
+      },
+      ['path']
+    ),
+    async run(i, ctx) {
+      const cwd = ctx.cwd()
+      const abs = resolvePath(cwd, i.path)
+      if (!existsSync(abs) || !statSync(abs).isFile()) return fail('Media file not found')
+      const source = await probeMedia(cwd, abs)
+      if (!source.ok) return fail(source.error)
+      const bin = await findFfmpeg(cwd)
+      if (!bin) return fail(INSTALL_HINT)
+      const start = Number(i.start ?? 0),
+        duration = Math.min(Number(i.duration ?? 120), (source.data.durationSec ?? Infinity) - start)
+      if (!(duration > 0)) return fail('Start exceeds source duration')
+      const args = ['-hide_banner', '-nostats', '-ss', String(start), '-i', abs, '-t', String(duration)]
+      if (source.data.hasVideo)
+        args.push(
+          '-vf',
+          "scale=320:-2,blackdetect=d=0.15:pix_th=0.1,select='gt(scene," + Number(i.threshold ?? 0.32) + ")',showinfo"
+        )
+      if (source.data.hasAudio) args.push('-af', 'silencedetect=noise=-38dB:d=0.35')
+      const result = await exec(bin, [...args, '-f', 'null', '-'], { cwd, timeout: 110000 })
+      if (result.code !== 0) return fail(result.stderr.slice(-600))
+      const times = (key: string) =>
+        Array.from(
+          result.stderr.matchAll(new RegExp(key + ': *([-+]?[0-9.]+(?:e[-+]?[0-9]+)?)', 'gi')),
+          (m) => +(Math.max(0,Math.min(duration,Number(m[1]))) + start).toFixed(4)
+        ).filter(Number.isFinite)
+      const cuts = times('pts_time').filter((n) => n > start && n < start + duration)
+      const edges = [start, ...cuts, start + duration]
+      const shots = edges.slice(1).map((to, k) => ({ from: edges[k], to, frame: (edges[k] + to) / 2 }))
+      return ok(
+        JSON.stringify({
+          start,
+          duration,
+          shots,
+          silenceStart: times('silence_start'),
+          silenceEnd: times('silence_end'),
+          blackStart: times('black_start'),
+          blackEnd: times('black_end')
+        })
+      )
+    }
+  },
   {
     name: 'montage_probe',
     parallel: true,
@@ -809,12 +1038,18 @@ export const montageTools: Tool[] = [
   {
     name: 'montage_frame',
     description:
-      'Capture one still frame at a given second and return it as an image when the model supports vision. With path omitted (or set to the timeline .agent/montage.json) the frame is rendered live from the montage timeline by the same engine as the Montage pane and export — no export needed — and a scene that throws (for example a draw-code ReferenceError) returns its scene id and exact error. With a video path the frame is extracted with ffmpeg. Frames are saved inside the project (.agent/frames by default).',
+      'Capture one still frame at a given second and return it as an image when the model supports vision. With path omitted (or set to the timeline .agent/montage.json) the frame is rendered live from the montage timeline by the same engine as the Montage pane and export — no export needed — and a scene that throws returns its scene id and exact error. With a video path the frame is extracted with ffmpeg. Frames are saved inside the project (.agent/frames by default).',
     schema: schema(
       {
-        path: { type: 'string', description: 'Video file path, absolute or relative to the project; omit to render from the montage timeline' },
+        path: {
+          type: 'string',
+          description: 'Video file path, absolute or relative to the project; omit to render from the montage timeline'
+        },
         at: { type: 'number', description: 'Timestamp in seconds to capture' },
-        out: { type: 'string', description: 'Optional output image path (default .agent/frames/<name>-<at>s.jpg); extensions .jpg/.jpeg/.png/.webp' }
+        out: {
+          type: 'string',
+          description: 'Optional output image path (default .agent/frames/<name>-<at>s.jpg); extensions .jpg/.jpeg/.png/.webp'
+        }
       },
       ['at']
     ),
@@ -843,22 +1078,29 @@ export const montageTools: Tool[] = [
       if (!bin) return fail(INSTALL_HINT)
       const probe = await probeMedia(ctx.cwd(), abs)
       if (!probe.ok) return fail(probe.error)
-      if (probe.data.durationSec !== null && at > probe.data.durationSec) return fail(`الوقت ${at}s يتجاوز مدة الملف (${probe.data.durationSec.toFixed(2)}s): ${abs}`)
+      if (probe.data.durationSec !== null && at > probe.data.durationSec)
+        return fail(`الوقت ${at}s يتجاوز مدة الملف (${probe.data.durationSec.toFixed(2)}s): ${abs}`)
       const outRaw = String(i.out ?? '').trim() || join('.agent', 'frames', `${basename(abs, extname(abs))}-${at}s.jpg`)
       const outAbs = resolvePath(ctx.cwd(), outRaw)
       if (!underDir(ctx.cwd(), outAbs)) return fail(`مسار الإخراج خارج المشروع: ${outAbs}`)
       const outExt = extname(outAbs).toLowerCase()
-      if (!['.jpg', '.jpeg', '.png', '.webp'].includes(outExt)) return fail(`امتداد الإطار غير صالح: ${outExt || '(بلا امتداد)'} — المسموح: .jpg | .jpeg | .png | .webp`)
+      if (!['.jpg', '.jpeg', '.png', '.webp'].includes(outExt))
+        return fail(`امتداد الإطار غير صالح: ${outExt || '(بلا امتداد)'} — المسموح: .jpg | .jpeg | .png | .webp`)
       try {
         mkdirSync(dirname(outAbs), { recursive: true })
       } catch (e) {
         return fail(`تعذّر إنشاء مجلد الإطار: ${(e as Error).message}`)
       }
       const tmpAbs = `${outAbs}.frame-tmp${outExt}`
-      const r = await exec(bin, ['-ss', String(at), '-i', abs, '-frames:v', '1', '-y', tmpAbs], { cwd: ctx.cwd(), timeout: 60000 })
+      const r = await exec(bin, ['-ss', String(at), '-i', abs, '-frames:v', '1', '-y', tmpAbs], {
+        cwd: ctx.cwd(),
+        timeout: 60000
+      })
       if (r.code !== 0 || !existsSync(tmpAbs) || statSync(tmpAbs).size === 0) {
         rmSync(tmpAbs, { force: true })
-        return fail(`فشل استخراج الإطار عند ${at}s (لم يُمسّ أي ملف سابق في ${outAbs}).\n${clip(`${r.stdout}\n${r.stderr}`, 3000)}`)
+        return fail(
+          `فشل استخراج الإطار عند ${at}s (لم يُمسّ أي ملف سابق في ${outAbs}).\n${clip(`${r.stdout}\n${r.stderr}`, 3000)}`
+        )
       }
       const size = statSync(tmpAbs).size
       const head = Buffer.alloc(12)
@@ -885,16 +1127,22 @@ export const montageTools: Tool[] = [
       if (ctx.vision && size <= 6_000_000) {
         return ok(`استُخرج إطار عند ${at}s: ${outAbs}`, [{ mediaType, data: buf.toString('base64') }])
       }
-      return ok(`استُخرج إطار عند ${at}s: ${outAbs} (${(size / 1024).toFixed(0)}KB)${ctx.vision ? ' — لم يُرفق كصورة للعرض لضخامته' : ''}`)
+      return ok(
+        `استُخرج إطار عند ${at}s: ${outAbs} (${(size / 1024).toFixed(0)}KB)${ctx.vision ? ' — لم يُرفق كصورة للعرض لضخامته' : ''}`
+      )
     }
   },
   {
     name: 'montage_timeline',
     description:
-      'Read or write the shared montage timeline at .agent/montage.json — the same file the Stage Montage pane renders and edits. Shape: {title,theme,width,height,fps,scenes:[{id,kind:text|clip|image|color|draw|character|model3d,text,src,code,duration,fontSize,color,background,fit,trimStart,theme,character:{path:[{at,value}],mood:[{at,value}],slump:[{at,value}],scale,groundY,shirt,pants,hair},model3d:{src (project .glb path) XOR figure:"cartoon",animation (clip name, case-insensitive substring),skin,shirt,pants,hair,position:[x,y,z],rotation:[x,y,z],scale,spinY,bob,ground,camera:{distance,height,azimuth,orbit}},transitionIn,transitionDuration}],audio:{src,volume,fadeIn,fadeOut,generated:{bpm,root,mode,seed,style}},render:{out,codec}}. Write validates every present field and stores one canonical normalized form (defaults filled once: 1920x1080@30, theme sunrise, duration 3, fontSize 72, fade 0.5). draw scenes carry JS code drawing the frame from local time t (see the video-montage-pro skill); character scenes are declarative animated characters over themed scenery; model3d scenes render a real 3D model (built-in animated cartoon figure, or a project .glb) with a deterministic camera (auto-fit distance, azimuth/orbit turntable, spin and bob) so the same t always yields the same frame; generated audio is synthesized music so no audio file is needed.',
+      'Shared editor .agent/montage.json. media lists imported paths. read returns the edit. write replaces it with {title,preset:youtube|shorts|square|uhd,width,height,fps,scenes:[{id,kind:clip|image|text|audio,src,text,duration,trimStart,speed:0.25..4,volume:0..1,fadeIn,fadeOut,start,fit:cover|contain,voice:narratorID,duck:boolean,mask:none|circle|round|diamond|portrait,blur:0..100,shadow:0..100,stroke:0..50,sepia:0..1,anchorX,anchorY,reveal:words|type|all,highlight,transitionIn:none|fade|slide|zoom|wipe|iris|lift|blur|curtain|spin|flash,transitionDuration,fontSize,color,background,align,brightness,contrast,saturation,motion:[{at,x,y,scale,rotation,opacity}],easing:smooth|linear|easeIn|easeOut|spring}],render:{out,codec}}. All times seconds. Without start, visuals play sequentially. Explicit start layers visuals above the sequence in list order. Audio defaults to start 0. Clips retain audio. Duck reduces a bed to 25% during overlapping voice tracks. review reports gaps and text risks. Motion points require all fields, ordered local seconds, x/y offsets as fractions from center, rotation degrees, scale 1 natural, opacity 0..1. Color controls 0..3 neutral 1.',
     schema: schema(
       {
-        action: { type: 'string', enum: ['read', 'write'], description: 'read returns the timeline JSON; write saves content' },
+        action: {
+          type: 'string',
+          enum: ['media', 'read', 'write', 'review'],
+          description: 'read returns the timeline JSON; write saves content'
+        },
         content: { type: 'string', maxLength: 300000, description: 'Full timeline JSON text (required for write)' }
       },
       ['action']
@@ -902,14 +1150,23 @@ export const montageTools: Tool[] = [
     async run(i, ctx) {
       const action = String(i.action ?? '')
       const target = timelinePath(ctx.cwd())
-      if (action === 'read') {
-        if (!existsSync(target)) return ok(`لا يوجد خط زمني بعد في ${target}. أنشئه بـ montage_timeline action=write بمحتوى JSON كامل (scenes قائمة ولو فارغة عند البدء).`)
-        if (!statSync(target).isFile()) return fail(`الخط الزمني في ${target} ليس ملفاً منتظماً — أصلحه بـ montage_timeline action=write؛ لم يُمسّ شيء.`)
-        if (statSync(target).size > 20_000_000) return fail(`الخط الزمني في ${target} ضخم جداً (${statSync(target).size} بايت) — الحد 20000000 بايت؛ لم يُقرأ.`)
+      if (action === 'media') return ok(JSON.stringify(mediaFiles(ctx.cwd())))
+      if (action === 'read' || action === 'review') {
+        if (!existsSync(target))
+          return ok(
+            `لا يوجد خط زمني بعد في ${target}. وسائط المشروع: ${JSON.stringify(mediaFiles(ctx.cwd()))}. زر استيراد الوسائط متاح في ورشة المونتاج.`
+          )
+        if (!statSync(target).isFile())
+          return fail(`الخط الزمني في ${target} ليس ملفاً منتظماً — أصلحه بـ montage_timeline action=write؛ لم يُمسّ شيء.`)
+        if (statSync(target).size > 20_000_000)
+          return fail(`الخط الزمني في ${target} ضخم جداً (${statSync(target).size} بايت) — الحد 20000000 بايت؛ لم يُقرأ.`)
         const raw = readFileSync(target, 'utf8')
         const parsed = parseTimelineText(raw)
-        if (!parsed.ok) return fail(`الخط الزمني الموجود تالف أو غير صالح: ${parsed.error} — أصلحه بـ montage_timeline action=write بمحتوى صالح؛ لم يُمسّ الملف.`)
-        return ok(raw)
+        if (!parsed.ok)
+          return fail(
+            `الخط الزمني الموجود تالف أو غير صالح: ${parsed.error} — أصلحه بـ montage_timeline action=write بمحتوى صالح؛ لم يُمسّ الملف.`
+          )
+        return ok(action === 'review' ? JSON.stringify(reviewEdit(parsed.value)) : raw)
       }
       if (action !== 'write') return fail('action يجب أن يكون read أو write.')
       const content = String(i.content ?? '')
@@ -951,7 +1208,9 @@ export const montageTools: Tool[] = [
         `الملف: ${abs}`,
         `الجهارة المدمجة (مقاسة): ${d.inputI.toFixed(2)} LUFS — الهدف ${composed(target)} LUFS (الانحراف ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} LU)`,
         `ذروة حقيقية (مقاسة): ${d.inputTp.toFixed(2)} dBTP | نطاق الجهارة: ${d.inputLra.toFixed(2)} LU | عتبة: ${d.inputThresh.toFixed(2)} LUFS`,
-        m.meanVolume !== null ? `volumedetect: متوسط ${m.meanVolume.toFixed(2)} dB، ذروة ${m.maxVolume !== null ? `${m.maxVolume.toFixed(2)} dB` : 'غير مقروءة'}` : 'volumedetect: غير مقروء من مخرجات ffmpeg',
+        m.meanVolume !== null
+          ? `volumedetect: متوسط ${m.meanVolume.toFixed(2)} dB، ذروة ${m.maxVolume !== null ? `${m.maxVolume.toFixed(2)} dB` : 'غير مقروءة'}`
+          : 'volumedetect: غير مقروء من مخرجات ffmpeg',
         within ? 'الحكم: ضمن الهدف (±1 LU وسقف ذروة ‎-1 dBTP‎).' : 'الحكم: خارج الهدف — عالجه بـ montage_normalize ثم أعد القياس.'
       ]
       return ok(lines.join('\n'))
@@ -979,9 +1238,11 @@ export const montageTools: Tool[] = [
       if (!existsSync(abs) || !statSync(abs).isFile()) return fail(`الملف غير موجود أو ليس ملفاً منتظماً: ${abs}`)
       const outAbs = resolvePath(ctx.cwd(), outRaw)
       if (!underDir(ctx.cwd(), outAbs)) return fail(`مسار الإخراج خارج المشروع: ${outAbs}`)
-      if (outAbs.toLowerCase() === abs.toLowerCase()) return fail('out يجب أن تختلف عن path — التطبيع يكتب ملفاً جديداً ولا يمس المصدر.')
+      if (outAbs.toLowerCase() === abs.toLowerCase())
+        return fail('out يجب أن تختلف عن path — التطبيع يكتب ملفاً جديداً ولا يمس المصدر.')
       const ext = extname(outAbs).toLowerCase()
-      if (!['.mp4', '.mov', '.m4a', '.mp3', '.wav', '.aac', '.opus', '.webm', '.mkv'].includes(ext)) return fail(`امتداد الناتج غير مدعوم للتطبيع: ${ext || '(بلا امتداد)'}`)
+      if (!['.mp4', '.mov', '.m4a', '.mp3', '.wav', '.aac', '.opus', '.webm', '.mkv'].includes(ext))
+        return fail(`امتداد الناتج غير مدعوم للتطبيع: ${ext || '(بلا امتداد)'}`)
       const target = Number(i.targetLufs ?? -14)
       const tp = Number(i.truePeakDb ?? -1.5)
       if (!Number.isFinite(target) || target < -40 || target > -5) return fail('targetLufs يجب أن يكون بين -40 و-5')

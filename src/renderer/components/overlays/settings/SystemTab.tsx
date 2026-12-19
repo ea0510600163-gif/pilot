@@ -132,7 +132,7 @@ export default function SystemTab() {
     <div className="set-stack">
       <SetGroup>
         <SetRow label={lang === 'ar' ? 'اللغة' : 'Language'}>
-          <div className="seg set-seg-sm" role="listbox" aria-label={lang === 'ar' ? 'اللغة' : 'Language'}>
+          <div data-tour="settings-display" className="seg set-seg-sm" role="listbox" aria-label={lang === 'ar' ? 'اللغة' : 'Language'}>
             {(['ar', 'en'] as const).map((l) => (
               <button key={l} type="button" role="option" aria-selected={lang === l} onClick={() => setLang(l)} className="seg-item">
                 {l === 'ar' ? 'العربية' : 'English'}
@@ -156,7 +156,7 @@ export default function SystemTab() {
           <Switch on={settings.cronEnabled !== false} label={lang === 'ar' ? 'المهام المجدولة' : 'Scheduled tasks'} onChange={(v) => void setSettings({ cronEnabled: v }).catch(fail)} />
         </SetRow>
         <SetRow label={lang === 'ar' ? 'متصفح الربط' : 'Link browser'} desc={lang === 'ar' ? 'تُفتح فيه روابط ربط الموصلات وتسجيل الدخول.' : 'Opens connector and sign-in links.'}>
-          <select className="field set-select" value={settings.externalBrowser ?? ''} onChange={(e) => saveBrowser({ externalBrowser: e.target.value })} aria-label={lang === 'ar' ? 'متصفح الربط' : 'Link browser'}>
+          <select className="field set-select" data-tour="settings-browser" value={settings.externalBrowser ?? ''} onChange={(e) => saveBrowser({ externalBrowser: e.target.value })} aria-label={lang === 'ar' ? 'متصفح الربط' : 'Link browser'}>
             <option value="">{lang === 'ar' ? 'افتراضي النظام' : 'System default'}</option>
             {BROWSERS.filter((b) => installedBrowsers.includes(b.id) || b.id === settings.externalBrowser).map((b) => (
               <option key={b.id} value={b.id}>{b.name}</option>
@@ -185,6 +185,7 @@ export default function SystemTab() {
             dir="ltr"
             className="field mono set-input"
             value={root}
+            data-tour="settings-workspace"
             onChange={(e) => setRoot(e.target.value)}
             onBlur={commitRoot}
             onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), commitRoot())}
@@ -202,7 +203,7 @@ export default function SystemTab() {
             {sessionOverride && <><br />{lang === 'ar' ? 'للجلسة الحالية تجاوز خاص، والاختيار هنا يغيّرها وحدها.' : 'This session has its own override; choosing here changes it only.'}</>}
           </>}
         >
-          <select className="field set-select" value={effectivePermissionMode} onChange={(e) => void applyPermissionMode(e.target.value as typeof effectivePermissionMode)} aria-label={lang === 'ar' ? 'صلاحيات الأدوات' : 'Tool permissions'}>
+          <select className="field set-select" data-tour="settings-permissions" value={effectivePermissionMode} onChange={(e) => void applyPermissionMode(e.target.value as typeof effectivePermissionMode)} aria-label={lang === 'ar' ? 'صلاحيات الأدوات' : 'Tool permissions'}>
             {PERMISSION_OPTIONS.map((o) => <option key={o.id} value={o.id}>{pickPermissionText(o, lang).label}</option>)}
           </select>
         </SetRow>
@@ -269,7 +270,7 @@ export default function SystemTab() {
                 </button>
               ) : t.hint}
             >
-              <div className="set-num">
+              <div className="set-num" data-tour="settings-limits">
                 <CapNum
                   label={t.label}
                   hint=""
@@ -287,7 +288,7 @@ export default function SystemTab() {
       <SetGroup title={lang === 'ar' ? 'حول التطبيق' : 'About'}>
         {appInfo && <SetRow label={lang === 'ar' ? 'الإصدار' : 'Version'}><span className="mono t-sm text-mute" dir="ltr">{appInfo.version} · {appInfo.platform} {appInfo.arch}</span></SetRow>}
         <SetRow label={lang === 'ar' ? 'مجلد البيانات' : 'Data folder'} desc={appInfo && <span className="mono break-all" dir="ltr">{appInfo.userData}</span>}>
-          <button type="button" className="chip" onClick={() => void window.nt.app.openDataFolder('data').catch(() => {})}>{lang === 'ar' ? 'فتح' : 'Open'}</button>
+          <button type="button" className="chip" data-tour="settings-data" onClick={() => void window.nt.app.openDataFolder('data').catch(() => {})}>{lang === 'ar' ? 'فتح' : 'Open'}</button>
         </SetRow>
         <SetRow label={lang === 'ar' ? 'السجلات' : 'Logs'} desc={appInfo && <span className="mono break-all" dir="ltr">{appInfo.logsDir}</span>}>
           <button type="button" className="chip" onClick={() => void window.nt.app.openDataFolder('logs').catch(() => {})}>{lang === 'ar' ? 'فتح' : 'Open'}</button>

@@ -66,6 +66,11 @@ export function workshopDraft<T>(initial: T, encode: (value: T) => string | null
     }
   }
 
+  function remember() {
+    past.push(value)
+    if (past.length > 60) past.shift()
+  }
+
   function travel(from: T[], to: T[]) {
     if (!from.length) return
     to.push(value)
@@ -79,12 +84,14 @@ export function workshopDraft<T>(initial: T, encode: (value: T) => string | null
     },
     snapshot: () => state,
     revision: () => revision,
-    load(next: T, start: number) {
+    load(next: T, start: number, keepHistory = false) {
       if (revision !== start || writing || text !== saved) return false
       const encoded = encode(next)
       if (encoded === saved && JSON.stringify(next) === JSON.stringify(value)) return true
       if (encoded === saved && encoded !== null && state.status !== 'idle') return true
-      past.length = future.length = 0
+      if (keepHistory && value !== null && next !== null && encoded !== saved) remember()
+      else past.length = 0
+      future.length = 0
       group = undefined
       value = next
       text = saved = encoded
@@ -95,8 +102,7 @@ export function workshopDraft<T>(initial: T, encode: (value: T) => string | null
       const next = typeof update === 'function' ? (update as (prev: T) => T)(value) : update
       if (next === value) return
       if (value !== null && (!key || group !== key || Date.now() - lastEdit > 700 || future.length)) {
-        past.push(value)
-        if (past.length > 60) past.shift()
+        remember()
       }
       future.length = 0
       change(next, key)

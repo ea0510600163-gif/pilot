@@ -89,7 +89,7 @@ export default function WorkspaceRail({ onLayout, onCollapse }: {
     void useStore.getState().refreshSessions().catch(() => useStore.getState().notify(lang === 'ar' ? 'تعذّر تحديث المحادثات' : 'Could not refresh chats', 'error'))
   }, [lang])
 
-  const act = async (action: () => Promise<void>, targetId?: string, layout: WorkspaceLayout = 'split') => {
+  const act = async (action: () => Promise<void>, targetId?: string, layout?: WorkspaceLayout) => {
     if (busy || (running && mode === 'agent')) return
     const target = targetId ? sessions.find((x) => x.id === targetId) : undefined
     if (target && (target.mode ?? 'studio') === 'agent' && agentBusy && !target.running) {
@@ -97,7 +97,7 @@ export default function WorkspaceRail({ onLayout, onCollapse }: {
       return
     }
     setBusy(true)
-    try { await action(); onLayout(layout) }
+    try { await action(); onLayout(layout ?? (useStore.getState().mode === 'agent' ? 'chat' : 'split')) }
     catch (e) { useStore.getState().notify(lang === 'ar' ? `تعذّر فتح المحادثة: ${e instanceof Error ? e.message : String(e)}` : `Could not open the chat: ${e instanceof Error ? e.message : String(e)}`, 'error') }
     finally { setBusy(false) }
   }
@@ -178,7 +178,7 @@ export default function WorkspaceRail({ onLayout, onCollapse }: {
             {s.mode === 'agent' && <span className="history-kind">{lang === 'ar' ? 'تحكم' : 'Control'}</span>}
           </button>
         )}
-        <div className="history-actions">
+        <div className="history-actions" data-tour="history-actions">
           <button type="button" className="icon-btn" data-active={s.pinned || undefined} title={s.pinned ? (lang === 'ar' ? 'إلغاء التثبيت' : 'Unpin') : (lang === 'ar' ? 'تثبيت' : 'Pin')} aria-label={s.pinned ? (lang === 'ar' ? 'إلغاء تثبيت المحادثة' : 'Unpin chat') : (lang === 'ar' ? 'تثبيت المحادثة' : 'Pin chat')} onClick={() => void guarded(() => useStore.getState().setSessionPinned(s.id, !s.pinned))}><Pin size={14} /></button>
           <button type="button" className="icon-btn" title={lang === 'ar' ? 'إعادة تسمية' : 'Rename'} aria-label={lang === 'ar' ? 'إعادة تسمية' : 'Rename'} onClick={() => { setRenameDraft(s.title); setRenaming(s.id) }}><Pencil size={14} /></button>
           <button type="button" className="icon-btn" title={lang === 'ar' ? 'تفرع من هذه المحادثة' : 'Fork this chat'} aria-label={lang === 'ar' ? 'تفرع' : 'Fork'} onClick={() => void act(() => useStore.getState().forkSession(s.id))}><GitFork size={14} /></button>
@@ -195,24 +195,24 @@ export default function WorkspaceRail({ onLayout, onCollapse }: {
     )
   }
 
-  const sideLink = (label: string, icon: React.ReactNode, onClick: () => void, disabled = false) => (
-    <button type="button" className="side-link" disabled={disabled} onClick={onClick}>{icon}<span>{label}</span></button>
+  const sideLink = (tour: string, label: string, icon: React.ReactNode, onClick: () => void, disabled = false) => (
+    <button type="button" className="side-link" data-tour={tour} disabled={disabled} onClick={onClick}>{icon}<span>{label}</span></button>
   )
 
   return (
     <aside className="workspace-rail" aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}>
       <div className="side-head">
-        <button type="button" className="icon-btn side-collapse" aria-label={lang === 'ar' ? 'إخفاء الشريط الجانبي' : 'Hide sidebar'} title={lang === 'ar' ? 'إخفاء الشريط الجانبي' : 'Hide sidebar'} onClick={onCollapse}>
+        <button type="button" className="icon-btn side-collapse" data-tour="sidebar" aria-label={lang === 'ar' ? 'إخفاء الشريط الجانبي' : 'Hide sidebar'} title={lang === 'ar' ? 'إخفاء الشريط الجانبي' : 'Hide sidebar'} onClick={onCollapse}>
           {lang === 'ar' ? <PanelRightClose size={17} /> : <PanelLeftClose size={17} />}
         </button>
       </div>
       <nav className="side-top">
-        {sideLink(mode === 'agent' ? (lang === 'ar' ? 'مهمة تحكم جديدة' : 'New control task') : (lang === 'ar' ? 'مهمة جديدة' : 'New task'), <MessageSquarePlus size={16} />, () => void act(() => useStore.getState().newSession(), undefined, 'chat'), busy || (mode === 'agent' && agentBusy))}
-        {sideLink(lang === 'ar' ? 'المشاريع' : 'Projects', <FolderKanban size={16} />, () => setOverlay('projects'))}
-        {sideLink(lang === 'ar' ? 'المهارات' : 'Skills', <Sparkles size={16} />, () => openSettingsTab('skills'))}
-        {sideLink(lang === 'ar' ? 'التكاملات' : 'Integrations', <Plug size={16} />, () => openSettingsTab('integrations'))}
+        {sideLink('new-task', mode === 'agent' ? (lang === 'ar' ? 'مهمة تحكم جديدة' : 'New control task') : (lang === 'ar' ? 'مهمة جديدة' : 'New task'), <MessageSquarePlus size={16} />, () => void act(() => useStore.getState().newSession(), undefined, 'chat'), busy || (mode === 'agent' && agentBusy))}
+        {sideLink('projects', lang === 'ar' ? 'المشاريع' : 'Projects', <FolderKanban size={16} />, () => setOverlay('projects'))}
+        {sideLink('skill-library', lang === 'ar' ? 'المهارات' : 'Skills', <Sparkles size={16} />, () => openSettingsTab('skills'))}
+        {sideLink('integrations', lang === 'ar' ? 'التكاملات' : 'Integrations', <Plug size={16} />, () => openSettingsTab('integrations'))}
       </nav>
-      <div className="history-search side-search">
+      <div className="history-search side-search" data-tour="task-search">
         <Search size={14} aria-hidden />
         <input value={sq} onChange={(e) => setSq(e.target.value)} placeholder={lang === 'ar' ? 'ابحث في المهام…' : 'Search tasks…'} aria-label={lang === 'ar' ? 'بحث في المحادثات' : 'Search chats'} />
       </div>
@@ -257,9 +257,9 @@ export default function WorkspaceRail({ onLayout, onCollapse }: {
       <footer className="side-foot">
         <AccountChip rail />
         <span className="flex-1" />
-        <button type="button" className="icon-btn" title={lang === 'ar' ? 'الاشتراك والرصيد' : 'Subscription & credits'} aria-label={lang === 'ar' ? 'الاشتراك' : 'Subscription'} onClick={() => { void window.nt.account.openCheckout(null).catch((e) => useStore.getState().notify(lang === 'ar' ? `تعذّر فتح صفحة الدفع: ${e instanceof Error ? e.message : String(e)}` : `Could not open checkout: ${e instanceof Error ? e.message : String(e)}`, 'error')) }}><CreditCard size={16} /></button>
-        <button type="button" className="icon-btn" aria-label={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} title={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} onClick={toggle}>{effective === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
-        <button type="button" className="icon-btn" aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'} title={lang === 'ar' ? 'الإعدادات' : 'Settings'} onClick={() => openSettingsTab('system')}><Settings2 size={16} /></button>
+        <button type="button" className="icon-btn" data-tour="billing" title={lang === 'ar' ? 'الاشتراك والرصيد' : 'Subscription & credits'} aria-label={lang === 'ar' ? 'الاشتراك' : 'Subscription'} onClick={() => { void window.nt.account.openCheckout(null).catch((e) => useStore.getState().notify(lang === 'ar' ? `تعذّر فتح صفحة الدفع: ${e instanceof Error ? e.message : String(e)}` : `Could not open checkout: ${e instanceof Error ? e.message : String(e)}`, 'error')) }}><CreditCard size={16} /></button>
+        <button type="button" className="icon-btn" data-tour="theme" aria-label={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} title={effective === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light mode') : (lang === 'ar' ? 'الوضع الليلي' : 'Dark mode')} onClick={toggle}>{effective === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
+        <button type="button" className="icon-btn" data-tour="settings" aria-label={lang === 'ar' ? 'الإعدادات' : 'Settings'} title={lang === 'ar' ? 'الإعدادات' : 'Settings'} onClick={() => openSettingsTab('system')}><Settings2 size={16} /></button>
       </footer>
     </aside>
   )

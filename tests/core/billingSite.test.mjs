@@ -142,7 +142,7 @@ test('كل صفحات الموقع تحمل عنوانًا ووصفًا وكان
   assert.ok(pages.includes('account.html'))
   for (const page of pages) {
     const body = read('' + page)
-    assert.match(body, /<html lang="en" dir="ltr">/, page)
+    assert.match(body, /^ar(?:-|\.)/.test(page) ? /<html lang="ar" dir="rtl">/ : /<html lang="en" dir="ltr">/, page)
     assert.match(body, /<title>[^<]{6,}<\/title>/, page)
     assert.match(body, /<meta name="description" content="[^"]{40,}"/, page)
     assert.match(body, /<link rel="canonical" href="https:\/\/ea0510600163-gif\.github\.io\/pilot-billing\//, page)

@@ -11,7 +11,8 @@ interface Group {
 
 export const TOOL_GROUPS: Record<string, Group> = {
   desktop: { tools: ['computer', 'progress', 'verify_file'], purpose: 'real mouse/keyboard control of the Windows desktop on screenshots, launching and arranging apps and windows, the floating HUD checklist, on-disk file proof' },
-  montage: { tools: ['montage_probe', 'montage_frame', 'montage_timeline', 'montage_loudness', 'montage_normalize'], purpose: 'video montage timeline (.agent/montage.json) rendered live in the Workbench Montage pane, media probing, still frames, loudness measurement and normalization' },
+  voice: { tools: ['voice_list','voice_select','voice_quote','voice_generate','voice_regenerate','voice_library'], purpose: 'Pilot Voice narration, dialects, playable samples, per-segment credit quotes, generation and recovery' },
+  montage: { tools: ['montage_probe','montage_analyze', 'montage_frame', 'montage_timeline', 'montage_loudness', 'montage_normalize'], purpose: 'video montage timeline (.agent/montage.json) rendered live in the Workbench Montage pane, media probing, still frames, loudness measurement and normalization' },
   game: { tools: ['game_create', 'game_library', 'game_inspect', 'game_play', 'game_assets', 'game_scene'], purpose: 'browser 3D games: a bundled no-build game kit (Three.js, Rapier physics, character controller, HDRI lighting), a free CC0 asset library (KayKit rigged characters and props, Poly Haven photoreal models, HDRIs and textures), GLB inspection, a local game server for the preview, and the .agent/game.json scene rendered in the Workbench Game viewport' },
   image: { tools: ['stock_photos', 'generate_image', 'image_quote', 'image_collection'], purpose: 'free real stock photos saved under assets/photos/, plus built-in image generation saved under generated/ with the shared collection at .agent/images.json rendered in the Workbench Image gallery; server-side credit reservation and settlement per image' },
   site: { tools: ['site_audit', 'site_tokens'], purpose: 'website design tokens (.agent/site.json) edited live in the Workbench Website pane and a static audit of a real HTML file' },
@@ -27,6 +28,7 @@ export const TOOL_GROUPS: Record<string, Group> = {
 
 const SKILL_GROUP: Record<string, string> = {
   'computer-control': 'desktop',
+  'pilot-voice': 'voice',
   'video-montage-pro': 'montage',
   'image-studio-pro': 'image',
   'game-3d-pro': 'game',
@@ -62,6 +64,7 @@ export function activeToolGroups(msgs: Msg[], mode: SessionMode, permission: Per
       if (b.name === 'skill_read' && typeof input.id === 'string' && SKILL_GROUP[input.id]) on.add(SKILL_GROUP[input.id])
     }
   }
+  if (on.has('montage')) on.add('voice')
   return on
 }
 

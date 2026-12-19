@@ -18,9 +18,9 @@ export const RULE_DENIED = 'هذه الأداة ممنوعة في قائمة م�
 
 export const PLAN_EXIT_DENIED = 'ExitPlanMode can only be used while plan mode is active'
 
-const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'make_dir', 'move_path', 'create_project', 'montage_frame', 'montage_timeline', 'montage_normalize', 'game_assets', 'game_scene', 'game_create', 'game_library', 'site_tokens', 'app_config', 'generate_image', 'stock_photos'])
+const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'apply_patch', 'make_dir', 'move_path', 'create_project', 'montage_frame', 'montage_timeline', 'montage_normalize', 'game_assets', 'game_scene', 'game_create', 'game_library', 'site_tokens', 'app_config', 'generate_image', 'stock_photos', 'voice_generate', 'voice_regenerate'])
 
-const READ_TOOLS = new Set(['read_file', 'list_dir', 'glob', 'grep', 'git_status', 'git_diff', 'todo_read', 'todo_write', 'session_context', 'verify_file', 'system_info', 'web_search', 'web_fetch', 'web_open', 'ask_user', 'suggest_next', 'preview_open', 'preview_reload', 'preview_close', 'progress', 'montage_probe', 'montage_loudness', 'site_audit', 'app_targets', 'game_inspect', 'game_play', 'list_projects', 'open_project', 'memory_read', 'list_sessions', 'read_session', 'wait_sessions', 'skill_read', 'skill_list', 'load_tools', 'worktree_list', 'list_processes', 'read_process_output', 'task_output', 'free_port', 'get_workflow_run', 'list_workflow_runs', 'list_saved_workflows', 'image_quote', 'image_collection', 'cron_list'])
+const READ_TOOLS = new Set(['read_file', 'list_dir', 'glob', 'grep', 'git_status', 'git_diff', 'todo_read', 'todo_write', 'session_context', 'verify_file', 'system_info', 'web_search', 'web_fetch', 'web_open', 'ask_user', 'suggest_next', 'preview_open', 'preview_reload', 'preview_close', 'progress', 'montage_probe','montage_analyze', 'montage_loudness', 'site_audit', 'app_targets', 'game_inspect', 'game_play', 'list_projects', 'open_project', 'memory_read', 'list_sessions', 'read_session', 'wait_sessions', 'skill_read', 'skill_list', 'load_tools', 'worktree_list', 'list_processes', 'read_process_output', 'task_output', 'free_port', 'get_workflow_run', 'list_workflow_runs', 'list_saved_workflows', 'image_quote', 'image_collection', 'voice_list', 'voice_select', 'voice_quote', 'voice_library', 'cron_list'])
 
 const AGENT_JSON_TOOLS: Record<string, string> = {
   montage_timeline: 'montage.json',
@@ -115,6 +115,7 @@ const PATH_KEYS: Record<string, string[]> = {
   move_path: ['from', 'to'],
   verify_file: ['path'],
   montage_probe: ['path'],
+  montage_analyze: ['path'],
   montage_frame: ['path', 'out'],
   montage_loudness: ['path'],
   montage_normalize: ['path', 'out'],
@@ -360,7 +361,7 @@ function capabilityOf(toolName: string, args: unknown, verdict: RiskVerdict, tar
   if (toolName === 'browser_console' && !a.clear && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
   const batchSteps = Array.isArray(a.steps) ? (a.steps as Record<string, unknown>[]) : []
   const computerRead = toolName === 'computer' && (COMPUTER_READ_ACTIONS.has(String(a.action ?? '')) || (String(a.action ?? '') === 'batch' && batchSteps.length > 0 && batchSteps.every((s) => COMPUTER_READ_ACTIONS.has(String((s ?? {}).action ?? '')))))
-  if (AGENT_JSON_TOOLS[toolName] && String(a.action ?? '') === 'read' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
+  if ((AGENT_JSON_TOOLS[toolName] && a.action === 'read' || toolName === 'montage_timeline' && (a.action === 'media'||a.action==='review')) && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
   if (toolName === 'game_assets' && String(a.action ?? '') === 'scan' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
   if (toolName === 'game_library' && String(a.action ?? '') === 'search' && !verdict.risky) return { readOnly: true, destructive: false, needsApproval: false, riskLevel: 'low', scope: 'none', edit: false, mcp: false }
   if (READ_TOOLS.has(toolName) || BROWSER_READ_TOOLS.has(toolName) || computerRead) return { readOnly: true, destructive: false, needsApproval: verdict.risky, riskLevel: risk, scope: 'none', edit: false, mcp: false }

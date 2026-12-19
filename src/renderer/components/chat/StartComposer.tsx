@@ -50,7 +50,7 @@ const SKILL_ENV: Record<string, string[]> = {
   'game-3d-pro': ['Three.js', 'Vite + TypeScript', 'glTF + KTX2', 'Blender Pipeline'],
   'interactive-website': ['Design Tokens', 'WCAG 2.2 AA', 'Core Web Vitals', 'Lighthouse CI'],
   'app-builder': ['Flutter / RN / Capacitor', 'fastlane CI', 'Store Signing', 'Emulators & Devices'],
-  'video-montage-pro': ['Canvas Engine', 'FFmpeg', 'Code Draw', 'Generated Music']
+  'video-montage-pro': ['Timeline', 'Keyframes', 'Audio Mix', 'FFmpeg']
 }
 
 const SUGGESTIONS: Suggestion[] = [
@@ -433,6 +433,7 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
                 ? L(lang, 'اطلب من الإيجنت فتح أي برنامج أو تنفيذ مهمة على جهازك…', 'Ask the agent to open any app or perform a task on your device…')
                 : L(lang, 'اكتب ما تريد بناءه…', 'Describe what to build…'))
           }
+          data-tour="prompt"
           className={`block max-h-[200px] w-full resize-none bg-transparent outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:bg-bg/40 disabled:opacity-45 ${text ? '' : lang === 'ar' ? 'text-right' : 'text-left'}`}
         />
 
@@ -488,6 +489,7 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
             <button
               type="button"
               className="dictation-btn"
+              data-tour="mic"
               disabled={noModel || !sessionId}
               onClick={() => dictation.start()}
               aria-label={L(lang, 'إملاء صوتي', 'Dictate')}
@@ -500,6 +502,7 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
           <button
             type="button"
             className="start-send-btn"
+            data-tour="send"
             disabled={!canSubmit}
             onClick={() => void submit()}
             aria-label={L(lang, 'إرسال', 'Send')}
@@ -524,48 +527,49 @@ export default function StartComposer({ sessionId, onLayout }: { sessionId: stri
         </div>
       )}
 
-      {mode === 'studio' && (
+      {mode === 'studio' && <>
         <div className="composer-dock">
           <ProjectPicker />
         </div>
-      )}
 
-      <div className="start-suggest-row" aria-label={L(lang, 'اقتراحات للبدء', 'Starter suggestions')}>
-        {SUGGESTIONS.slice(4).map((suggestion) => {
-          const Icon = suggestion.icon
-          return (
-            <button key={suggestion.labelEn} type="button" className="start-suggest-chip" onClick={() => applySuggestion(suggestion)}>
-              <Icon size={13} className="shrink-0" />
-              <span className="truncate">{lang === 'ar' ? suggestion.labelAr : suggestion.labelEn}</span>
-            </button>
-          )
-        })}
-      </div>
+        <div className="start-suggest-row" aria-label={L(lang, 'اقتراحات للبدء', 'Starter suggestions')}>
+          {SUGGESTIONS.slice(4).map((suggestion) => {
+            const Icon = suggestion.icon
+            return (
+              <button key={suggestion.labelEn} type="button" className="start-suggest-chip" onClick={() => applySuggestion(suggestion)}>
+                <Icon size={13} className="shrink-0" />
+                <span className="truncate">{lang === 'ar' ? suggestion.labelAr : suggestion.labelEn}</span>
+              </button>
+            )
+          })}
+        </div>
 
-      <div className="start-cards" aria-label={L(lang, 'ابدأ بمثال', 'Start with an example')}>
-        {SUGGESTIONS.slice(0, 4).map((suggestion, index) => {
-          const Icon = suggestion.icon
-          return (
-            <button
-              key={suggestion.labelEn}
-              type="button"
-              className="start-card"
-              data-tone={index}
-              data-active={activeSkills.some((s) => s.id === suggestion.skillId) ? true : undefined}
-              onClick={() => applySuggestion(suggestion)}
-            >
-              {suggestion.image && (
-                <>
-                  <img className="start-card-img" src={suggestion.image} alt="" aria-hidden="true" draggable={false} />
-                  <span className="start-card-scrim" aria-hidden="true" />
-                </>
-              )}
-              <span className="start-card-icon"><Icon size={19} strokeWidth={1.4} /></span>
-              <span className="start-card-title">{lang === 'ar' ? suggestion.labelAr : suggestion.labelEn}</span>
-            </button>
-          )
-        })}
-      </div>
+        <div className="start-cards" data-tour="workshops" aria-label={L(lang, 'ابدأ بمثال', 'Start with an example')}>
+          {SUGGESTIONS.slice(0, 4).map((suggestion, index) => {
+            const Icon = suggestion.icon
+            return (
+              <button
+                key={suggestion.labelEn}
+                type="button"
+                className="start-card"
+                data-tone={index}
+                data-tour={suggestion.skillId === 'video-montage-pro' ? 'montage-card' : undefined}
+                data-active={activeSkills.some((s) => s.id === suggestion.skillId) ? true : undefined}
+                onClick={() => applySuggestion(suggestion)}
+              >
+                {suggestion.image && (
+                  <>
+                    <img className="start-card-img" src={suggestion.image} alt="" aria-hidden="true" draggable={false} />
+                    <span className="start-card-scrim" aria-hidden="true" />
+                  </>
+                )}
+                <span className="start-card-icon"><Icon size={19} strokeWidth={1.4} /></span>
+                <span className="start-card-title">{lang === 'ar' ? suggestion.labelAr : suggestion.labelEn}</span>
+              </button>
+            )
+          })}
+        </div>
+      </>}
     </div>
   )
 }

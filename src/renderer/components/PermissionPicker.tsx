@@ -129,7 +129,7 @@ export async function applyPermissionMode(mode: PermissionMode): Promise<boolean
   return true
 }
 
-export default function PermissionPicker({ compact = false }: { compact?: boolean }) {
+export default function PermissionPicker({ compact = false, dropUp = true }: { compact?: boolean; dropUp?: boolean }) {
   const { lang } = useLang()
   const globalMode = useStore((s) => s.settings?.permissionMode ?? 'ask')
   const sessionOverride = useStore((s) => s.sessions.find((x) => x.id === s.sessionId)?.permissionMode ?? null)
@@ -157,7 +157,7 @@ export default function PermissionPicker({ compact = false }: { compact?: boolea
 
   const place = (): CSSProperties => {
     const base = popStyle(btn.current, compact ? 232 : undefined)
-    if (!compact || !btn.current) return base
+    if (!dropUp || !compact || !btn.current) return base
     const r = btn.current.getBoundingClientRect()
     if (window.innerHeight - r.bottom >= 330) return base
     return { ...base, top: 'auto', bottom: window.innerHeight - r.top + 6 }
@@ -172,7 +172,7 @@ export default function PermissionPicker({ compact = false }: { compact?: boolea
       window.removeEventListener('resize', f)
       window.removeEventListener('scroll', f, true)
     }
-  }, [open, compact])
+  }, [open, compact, dropUp])
 
   const toggle = () => {
     if (open) {
@@ -192,6 +192,8 @@ export default function PermissionPicker({ compact = false }: { compact?: boolea
     <div ref={ref} className="no-drag">
       <button
         ref={btn}
+        data-tour="permission"
+        data-tour-press
         className="model-pill"
         onClick={toggle}
         aria-haspopup="listbox"
@@ -205,7 +207,7 @@ export default function PermissionPicker({ compact = false }: { compact?: boolea
       </button>
 
       {open && (
-        <div className={`pop rise z-50 ${compact ? 'p-1' : 'p-1.5'} r-4`} style={style} role="listbox" aria-label={lang === 'ar' ? 'صلاحيات الأدوات' : 'Tool permissions'}>
+        <div data-tour="permission-panel" className={`pop rise z-50 ${compact ? 'p-1' : 'p-1.5'} r-4`} style={style} role="listbox" aria-label={lang === 'ar' ? 'صلاحيات الأدوات' : 'Tool permissions'}>
           {sessionOverride && (
             <p className="px-2.5 pb-1.5 pt-1 t-2xs leading-[1.6] text-faint">
               {lang === 'ar'

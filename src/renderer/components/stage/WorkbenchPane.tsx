@@ -28,12 +28,13 @@ function storedMode(): Mode {
   }
 }
 
-export default function WorkbenchPane({ active = true }: { active?: boolean }) {
+export default function WorkbenchPane({ active = true, tourMode }: { active?: boolean; tourMode?: Mode }) {
   const { lang } = useLang()
   const sessionId = useStore(s => s.sessionId)
   const skillId = useStore((s) => s.activeSkills.findLast((x) => MODE_OF_SKILL[x.id])?.id)
   const wanted = useStore((s) => s.workbench)
-  const [mode, setMode] = useState<Mode>(storedMode)
+  const [currentMode, setMode] = useState<Mode>(storedMode)
+  const mode = tourMode ?? currentMode
   const fresh = useStore((s) => s.items.length === 0 && !s.project)
   const bar = useRef<HTMLDivElement>(null)
 
@@ -81,29 +82,29 @@ export default function WorkbenchPane({ active = true }: { active?: boolean }) {
   return (
     <div className="wb-root">
       <div ref={bar} className="wb-modes" role="tablist" aria-label={L(lang, 'أوضاع بيئة العمل', 'Workbench modes')} onKeyDown={onModeKey}>
-        <button type="button" id="wb-tab-game" role="tab" aria-selected={mode === 'game'} aria-controls="wb-panel-game" tabIndex={mode === 'game' ? 0 : -1} className="wb-mode" data-active={mode === 'game'} onClick={() => pickMode('game')}>
+        <button type="button" id="wb-tab-game" data-tour="workshop-game" role="tab" aria-selected={mode === 'game'} aria-controls="wb-panel-game" tabIndex={mode === 'game' ? 0 : -1} className="wb-mode" data-active={mode === 'game'} onClick={() => pickMode('game')}>
           <Gamepad2 size={14} /> {L(lang, 'لعبة', 'Game')}
         </button>
-        <button type="button" id="wb-tab-site" role="tab" aria-selected={mode === 'site'} aria-controls="wb-panel-site" tabIndex={mode === 'site' ? 0 : -1} className="wb-mode" data-active={mode === 'site'} onClick={() => pickMode('site')}>
+        <button type="button" id="wb-tab-site" data-tour="workshop-site" role="tab" aria-selected={mode === 'site'} aria-controls="wb-panel-site" tabIndex={mode === 'site' ? 0 : -1} className="wb-mode" data-active={mode === 'site'} onClick={() => pickMode('site')}>
           <Globe size={14} /> {L(lang, 'موقع', 'Website')}
         </button>
-        <button type="button" id="wb-tab-app" role="tab" aria-selected={mode === 'app'} aria-controls="wb-panel-app" tabIndex={mode === 'app' ? 0 : -1} className="wb-mode" data-active={mode === 'app'} onClick={() => pickMode('app')}>
+        <button type="button" id="wb-tab-app" data-tour="workshop-app" role="tab" aria-selected={mode === 'app'} aria-controls="wb-panel-app" tabIndex={mode === 'app' ? 0 : -1} className="wb-mode" data-active={mode === 'app'} onClick={() => pickMode('app')}>
           <Smartphone size={14} /> {L(lang, 'تطبيق', 'App')}
         </button>
-        <button type="button" id="wb-tab-montage" role="tab" aria-selected={mode === 'montage'} aria-controls="wb-panel-montage" tabIndex={mode === 'montage' ? 0 : -1} className="wb-mode" data-active={mode === 'montage'} onClick={() => pickMode('montage')}>
+        <button type="button" id="wb-tab-montage" data-tour="workshop-montage" role="tab" aria-selected={mode === 'montage'} aria-controls="wb-panel-montage" tabIndex={mode === 'montage' ? 0 : -1} className="wb-mode" data-active={mode === 'montage'} onClick={() => pickMode('montage')}>
           <Clapperboard size={14} /> {L(lang, 'مونتاج', 'Montage')}
         </button>
-        <button type="button" id="wb-tab-image" role="tab" aria-selected={mode === 'image'} aria-controls="wb-panel-image" tabIndex={mode === 'image' ? 0 : -1} className="wb-mode" data-active={mode === 'image'} onClick={() => pickMode('image')}>
+        <button type="button" id="wb-tab-image" data-tour="workshop-image" role="tab" aria-selected={mode === 'image'} aria-controls="wb-panel-image" tabIndex={mode === 'image' ? 0 : -1} className="wb-mode" data-active={mode === 'image'} onClick={() => pickMode('image')}>
           <Camera size={14} /> {L(lang, 'صور', 'Images')}
         </button>
       </div>
 
-      {fresh && <WorkshopStart kind={mode} />}
+      {fresh && mode !== 'montage' && <WorkshopStart kind={mode} />}
       {!fresh && !sessionId && mode !== 'site' && <p className="t-xs text-mute">{L(lang, 'افتح جلسة لبدء التحرير', 'Open a session to start editing')}</p>}
       {!fresh && sessionId && mode === 'game' && <div id="wb-panel-game" role="tabpanel" aria-labelledby="wb-tab-game" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><GamePane key={sessionId} active={active} /></div>}
       {!fresh && mode === 'site' && <div id="wb-panel-site" role="tabpanel" aria-labelledby="wb-tab-site" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><SitePane active={active} /></div>}
       {!fresh && sessionId && mode === 'app' && <div id="wb-panel-app" role="tabpanel" aria-labelledby="wb-tab-app" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><AppPane key={sessionId} active={active} /></div>}
-      {!fresh && sessionId && mode === 'montage' && <div id="wb-panel-montage" role="tabpanel" aria-labelledby="wb-tab-montage" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><MontagePane key={sessionId} active={active} /></div>}
+      {sessionId && mode === 'montage' && <div id="wb-panel-montage" role="tabpanel" aria-labelledby="wb-tab-montage" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><MontagePane key={sessionId} active={active} /></div>}
       {!fresh && sessionId && mode === 'image' && <div id="wb-panel-image" role="tabpanel" aria-labelledby="wb-tab-image" tabIndex={0} className="flex min-h-0 flex-1 flex-col"><ImagePane key={sessionId} active={active} /></div>}
     </div>
   )

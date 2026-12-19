@@ -9,7 +9,6 @@ await import('./helpers/electronHooks.mjs')
 const { ALL_TOOLS, getTool } = await import('../src/main/tools/registry.ts')
 const { activeToolGroups, selectTools, groupOfTool, loadToolsTool, TOOL_GROUPS } = await import('../src/main/tools/toolGroups.ts')
 const { formatComposerRefs } = await import('../src/shared/composerRefs.ts')
-const { drawFunctionBody, parseTimelineText } = await import('../src/shared/montage.ts')
 const { writeTimelineFile, resolveTimelineFrame } = await import('../src/main/tools/montage.ts')
 const { setWindow } = await import('../src/main/bus.ts')
 const { opaqueReasoning } = await import('../src/main/providers/types.ts')
@@ -30,7 +29,7 @@ test('مجموعات الأدوات: المحادثة الجديدة في الا
 test('مجموعات الأدوات: المهارات والموصلات المحددة في رسالة المستخدم تحمّل مجموعاتها من أول طلب', () => {
   const header = formatComposerRefs(['video-montage-pro', 'interactive-website'], ['instagram'])
   const groups = activeToolGroups([user(`${header}\nاصنع فيديو`)], 'studio', 'ask')
-  assert.deepEqual([...groups].sort(), ['instagram', 'montage', 'site'])
+  assert.deepEqual([...groups].sort(), ['instagram', 'montage', 'site', 'voice'])
   assert.ok(selectTools(ALL_TOOLS, groups).some((t) => t.name === 'montage_frame'))
 })
 
@@ -52,16 +51,6 @@ test('load_tools: يقبل المجموعات المعروفة ويرفض الم
   assert.equal(bad.isError, true)
 })
 
-test('كود الرسم: الدوال المساعدة متاحة مجرّدة وعبر h، ويجوز إعادة تعريفها', () => {
-  const h = { clamp: (v) => v, S: () => 0.5, E: (x) => x, L: () => 0, mix: () => '#000', R: (i) => i / 10, hex: () => [0, 0, 0], path: () => {}, glow: () => {} }
-  const run = (code) => new Function('ctx', 't', 'W', 'H', 'h', 'scene', 'theme', drawFunctionBody(code))(null, 1, 10, 10, h, {}, {})
-  assert.equal(run('return R(3) + h.S(t, 0, 1)'), 0.8)
-  assert.equal(run('var S = 2; return S'), 2)
-  assert.equal(run('const R = () => 7; return R()'), 7)
-  assert.throws(() => run('return missingHelper(1)'), /missingHelper is not defined/)
-  assert.equal(parseTimelineText(JSON.stringify({ scenes: [{ id: 'a', kind: 'draw', duration: 1, code: 'ctx.fillRect(R(1),0,W,H)' }] })).ok, true)
-})
-
 function captureFrameRequests(reply) {
   const seen = []
   setWindow({
@@ -80,8 +69,8 @@ function captureFrameRequests(reply) {
 
 test('montage_frame بلا مسار يصيّر إطار الخط الزمني عبر الواجهة ويحفظه ويعيده صورة', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'nt-tl-frame-'))
-  assert.equal(writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'eid', kind: 'draw', duration: 10, code: 'ctx.fillRect(0,0,W,H)' }] })).ok, true)
-  const seen = captureFrameRequests(() => ({ scene: 'eid (draw)', data: Buffer.from([0xff, 0xd8, 0xff]).toString('base64') }))
+  assert.equal(writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'eid', kind: 'text', duration: 10, text: 'title' }] })).ok, true)
+  const seen = captureFrameRequests(() => ({ scene: 'eid (text)', data: Buffer.from([0xff, 0xd8, 0xff]).toString('base64') }))
   try {
     const r = await getTool('montage_frame').run({ at: 5 }, { cwd: () => dir, vision: true })
     assert.equal(r.isError ?? false, false, JSON.stringify(r))
@@ -99,13 +88,13 @@ test('montage_frame بلا مسار يصيّر إطار الخط الزمني ع
 
 test('montage_frame على مسار الخط الزمني يعيد خطأ المشهد الحقيقي بدل نجاح كاذب', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'nt-tl-frame-err-'))
-  writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'eid', kind: 'draw', duration: 10, code: 'ctx.fillRect(0,0,W,H)' }] }))
-  captureFrameRequests(() => ({ scene: 'eid (draw)', error: 'خطأ في كود المشهد: Q is not defined' }))
+  writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'eid', kind: 'text', duration: 10, text: 'title' }] }))
+  captureFrameRequests(() => ({ scene: 'eid (text)', error: 'خطأ في كود المشهد: Q is not defined' }))
   try {
     const r = await getTool('montage_frame').run({ path: '.agent/montage.json', at: 1 }, { cwd: () => dir, vision: false })
     assert.equal(r.isError, true)
     const text = JSON.stringify(r)
-    assert.match(text, /eid \(draw\)/)
+    assert.match(text, /eid \(text\)/)
     assert.match(text, /Q is not defined/)
     const late = await getTool('montage_frame').run({ at: 99 }, { cwd: () => dir, vision: false })
     assert.match(JSON.stringify(late), /يتجاوز مدة الخط الزمني/)

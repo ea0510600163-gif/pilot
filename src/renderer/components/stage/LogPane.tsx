@@ -48,7 +48,7 @@ export default function LogPane() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-hair px-3 py-1.5">
+      <div data-tour="log-filters" className="flex shrink-0 items-center gap-1.5 border-b border-hair px-3 py-1.5">
         {([
           ['all', lang === 'ar' ? 'الكل' : 'All', counts.all],
           ['tools', lang === 'ar' ? 'الأدوات' : 'Tools', counts.tools],

@@ -88,8 +88,12 @@ const keyCache = new Map<string, string>()
 
 function storedSettings(): Settings {
   if (!settingsCache) {
-    const raw = db().get<Partial<Settings>>('kv', 'settings')
-    settingsCache = freezeSettings(normalizeSettings({ ...DEFAULT_SETTINGS(), ...(raw ?? {}) }))
+    const storage = db()
+    const raw = storage.get<Partial<Settings>>('kv', 'settings')
+    const languageOnboardingComplete = raw?.languageOnboardingComplete ?? (raw !== undefined || storage.all('sessions').length > 0)
+    const settings = normalizeSettings({ ...DEFAULT_SETTINGS(), ...raw, languageOnboardingComplete })
+    if (raw?.languageOnboardingComplete === undefined) storage.put('kv', 'settings', settings)
+    settingsCache = freezeSettings(settings)
   }
   return settingsCache
 }
@@ -105,8 +109,8 @@ export function getSettings(): Settings {
 
 export function setSettings(patch: Partial<Settings>): Settings {
   const next = normalizeSettings({ ...storedSettings(), ...patch })
-  settingsCache = freezeSettings(next)
   db().put('kv', 'settings', next)
+  settingsCache = freezeSettings(next)
   return getSettings()
 }
 

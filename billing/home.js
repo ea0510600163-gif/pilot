@@ -1,7 +1,7 @@
-import { refreshInstaller } from './config.js?v=109'
-import { languageUrl, siteLanguage } from './site-language.js?v=6'
-import { fetchPlans, planDescriptions } from './catalog.js?v=1'
-import './effects.js?v=2'
+import { refreshInstaller } from './config.js?v=121'
+import { languageUrl, siteLanguage } from './site-language.js?v=121'
+import { fetchPlans, planDescriptions } from './catalog.js?v=121'
+import './effects.js?v=121'
 
 const query = new URLSearchParams(location.search)
 const landing = new URLSearchParams(location.hash.slice(1))

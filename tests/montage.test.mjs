@@ -2,13 +2,23 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { execFileSync } from 'node:child_process'
-import vm from 'node:vm'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const ROOT = new URL('..', import.meta.url).href
-const TYPE_ONLY = new Set(['Tool', 'ToolContext', 'ToolResult', 'Settings', 'ProjectInfo', 'ModelInfo', 'TodoItem', 'FileDiff', 'ImageData', 'Phase'])
+const TYPE_ONLY = new Set([
+  'Tool',
+  'ToolContext',
+  'ToolResult',
+  'Settings',
+  'ProjectInfo',
+  'ModelInfo',
+  'TodoItem',
+  'FileDiff',
+  'ImageData',
+  'Phase'
+])
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -36,44 +46,10 @@ registerHooks({
 })
 
 const montageMod = await import(ROOT + '/src/main/tools/montage.ts')
-const { montageTools, parseTimeline, writeTimelineFile, ffmpegResolution, assembleFrames, prepareTimelineExport, failExportJob } = montageMod
-const { pickModel3dClip, model3dAssetKey } = await import(ROOT + '/src/shared/montage.ts')
+const { montageTools, parseTimeline, writeTimelineFile, ffmpegResolution, assembleFrames, prepareTimelineExport, failExportJob } =
+  montageMod
+const { layers, sceneStartTimes, timelineDuration, splitScene, sourceTime } = await import(ROOT + '/src/shared/montage.ts')
 const { DEFAULT_SKILL_FILES } = await import(ROOT + '/src/main/agent/skills.ts')
-const { generateMusicWav, resolveMusicSpec } = await import(ROOT + '/src/shared/montageMusic.ts')
-const blobByUrl = new Map()
-let blobSeq = 0
-URL.createObjectURL = (blob) => { const url = `blob:fake-${++blobSeq}`; blobByUrl.set(url, blob); return url }
-URL.revokeObjectURL = () => {}
-const offscreenCanvases = []
-class FakeOffscreenCanvas {
-  constructor(width, height) { this.width = width; this.height = height; this._ctx = fakeCtx(); offscreenCanvases.push(this) }
-  getContext() { return this._ctx }
-  transferToImageBitmap() { this._ctx.snapshots.push(this._ctx.calls.map((c) => [...c])); this._ctx.calls.length = 0; return { close() {} } }
-}
-class FakeWorker {
-  constructor(url) {
-    this.onmessage = null
-    this.onerror = null
-    this._queue = []
-    this._sandbox = null
-    blobByUrl.get(url).text().then((source) => {
-      const sandbox = { setTimeout, clearTimeout, console, OffscreenCanvas: FakeOffscreenCanvas }
-      sandbox.self = sandbox
-      sandbox.globalThis = sandbox
-      sandbox.postMessage = (msg) => { queueMicrotask(() => this.onmessage?.({ data: msg })) }
-      vm.createContext(sandbox)
-      vm.runInContext(source, sandbox, { filename: 'montage-worker-bootstrap.js' })
-      this._sandbox = sandbox
-      for (const m of this._queue.splice(0)) this._deliver(m)
-    })
-  }
-  _deliver(msg) { this._sandbox?.onmessage?.({ data: msg }) }
-  postMessage(msg) { if (!this._sandbox) { this._queue.push(msg); return } this._deliver(msg) }
-  terminate() {}
-}
-globalThis.Worker = FakeWorker
-const workerCtx = () => offscreenCanvases.at(-1)?._ctx
-
 const engine = await import(ROOT + '/src/renderer/lib/montageEngine.ts')
 
 const tool = (name) => montageTools.find((t) => t.name === name)
@@ -101,9 +77,41 @@ const ffmpegBin = bundled.ffmpeg || 'ffmpeg'
 function genClip(dir, name = 'clip.mp4', withAudio = true) {
   const out = join(dir, name)
   if (withAudio) {
-    execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=1000:duration=6', '-filter_complex', '[1:a]volume=-24dB[a]', '-map', '0:v', '-map', '[a]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', out], { stdio: 'ignore' })
+    execFileSync(
+      ffmpegBin,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc=size=640x360:rate=30:duration=6',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=1000:duration=6',
+        '-filter_complex',
+        '[1:a]volume=-24dB[a]',
+        '-map',
+        '0:v',
+        '-map',
+        '[a]',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-shortest',
+        out
+      ],
+      { stdio: 'ignore' }
+    )
   } else {
-    execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', out], { stdio: 'ignore' })
+    execFileSync(
+      ffmpegBin,
+      ['-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', out],
+      { stdio: 'ignore' }
+    )
   }
   return out
 }
@@ -116,95 +124,87 @@ test('bundled ffmpeg: الثنائي المدمج مع التطبيق موجود
   assert.match(v, /ffmpeg version/)
 })
 
-test('parseTimeline: حد أدنى صالح يُطبَّع مرة واحدة (1920x1080@30، ثيم sunrise، مدة 3، خط 72، fade)', () => {
+test('parseTimeline: حد أدنى صالح يُطبَّع مرة واحدة (1920x1080@30، مدة 3، خط 72، قطع مباشر)', () => {
   const r = parseTimeline(JSON.stringify({ scenes: [{ kind: 'text', text: 'مرحبا' }] }))
   assert.equal(r.ok, true, r.error)
   assert.equal(r.value.width, 1920)
   assert.equal(r.value.height, 1080)
   assert.equal(r.value.fps, 30)
-  assert.equal(r.value.theme, 'sunrise')
   assert.equal(r.value.scenes[0].duration, 3)
   assert.equal(r.value.scenes[0].fontSize, 72)
-  assert.equal(r.value.scenes[0].transitionIn, 'fade')
+  assert.equal(r.value.scenes[0].transitionIn, 'none')
   assert.match(r.value.scenes[0].id, /^scene-1$/)
 })
 
-test('parseTimeline v2: draw/character/theme/music مولّدة — تطبيع افتراضات صحيحة ورفض القيم الخاطئة', () => {
-  const okR = parseTimeline(JSON.stringify({
-    theme: 'neon', preset: 'shorts', width: 1080, height: 1920, fps: 30,
-    scenes: [
-      { id: 'c1', kind: 'character', duration: 6, character: { path: [{ at: 0, value: 0.2 }, { at: 6, value: 0.8 }], mood: [{ at: 0, value: 0.2 }, { at: 5, value: 1 }] } },
-      { id: 'd1', kind: 'draw', duration: 4, code: 'ctx.fillRect(0,0,W,H);' },
-      { id: 'ch1', kind: 'character', duration: 3 }
-    ],
-    audio: { generated: { bpm: 120, root: 'C', mode: 'major', seed: 3, style: 'drive' }, volume: 0.7 }
-  }))
-  assert.equal(okR.ok, true, okR.error)
-  assert.equal(okR.value.theme, 'neon')
-  assert.equal(okR.value.scenes[2].character.path.length, 2, 'character بلا spec يحصل مساراً افتراضياً')
-  assert.equal(okR.value.audio.generated.style, 'drive')
-  assert.equal(resolveMusicSpec(okR.value.audio.generated).rootMidi, 60)
-
-  const bad = [
-    [JSON.stringify({ theme: 'space', scenes: [] }), /theme غير معروف/],
-    [JSON.stringify({ scenes: [{ kind: 'draw', code: 42, duration: 1 }] }), /code يجب أن يكون نص/],
-    [JSON.stringify({ scenes: [{ kind: 'character', duration: 1, character: { path: [{ at: -1, value: 0.5 }] } }] }), /character\.path/],
-    [JSON.stringify({ scenes: [{ kind: 'character', duration: 1, character: { scale: 0 } }] }), /character\.scale/],
-    [JSON.stringify({ scenes: [{ kind: 'clip', duration: 1, fit: 'stretch' }] }), /fit غير معروف/],
-    [JSON.stringify({ scenes: [], audio: { generated: { bpm: 999 } } }), /bpm/],
-    [JSON.stringify({ scenes: [], audio: { generated: { mode: 'weird' } } }), /mode غير معروف/],
-    [JSON.stringify({ scenes: [], audio: { generated: { style: 'metal' } } }), /style غير معروف/],
-    [JSON.stringify({ scenes: [], audio: { generated: { root: 'H' } } }), /root يجب أن يكون/]
-  ]
-  for (const [content, re] of bad) {
-    const r = parseTimeline(content)
-    assert.equal(r.ok, false, content)
-    assert.match(r.error, re, content)
-  }
+test('agent edits can be undone and redone after a timeline refresh', async () => {
+  const { workshopDraft } = await import('../src/renderer/lib/workshopDraft.ts')
+  const writes = []
+  const draft = workshopDraft(
+    null,
+    JSON.stringify,
+    async (text) => {
+      writes.push(text)
+      return { ok: true }
+    },
+    assert.fail
+  )
+  draft.load({ scenes: [1] }, 0, true)
+  draft.load({ scenes: [2] }, 0, true)
+  draft.undo()
+  await draft.flush()
+  draft.redo()
+  await draft.flush()
+  assert.deepEqual(
+    writes.map((s) => JSON.parse(s).scenes),
+    [[1], [2]]
+  )
 })
 
-test('parseTimeline model3d: شخصية كرتونية ومخزون وملف — تطبيع افتراضات ورفض المصادر المتعددة والقيم الخاطئة', () => {
-  const fig = parseTimeline(JSON.stringify({ scenes: [{ id: 'm1', kind: 'model3d', duration: 4, model3d: { figure: 'cartoon', animation: 'wave', shirt: '#ff0000' } }] }))
-  assert.equal(fig.ok, true, fig.error)
-  const spec = fig.value.scenes[0].model3d
-  assert.equal(spec.figure, 'cartoon')
-  assert.deepEqual(spec.position, [0, 0, 0])
-  assert.deepEqual(spec.rotation, [0, 0, 0])
-  assert.equal(spec.scale, 1)
-  assert.equal(spec.spinY, 0)
-  assert.equal(spec.ground, true)
-  assert.equal(spec.camera.azimuth, 0.6)
-  assert.equal(spec.camera.orbit, 0)
-  assert.equal('distance' in spec.camera, false, 'distance غائب = ملاءمة تلقائية للإطار')
-
-  assert.equal(model3dAssetKey(fig.value.scenes[0].model3d), null, 'الشخصية المولّدة لا تحتاج أصلاً خارجياً')
-
-  const file = parseTimeline(JSON.stringify({ scenes: [{ id: 'm3', kind: 'model3d', duration: 3, model3d: { src: 'public/models/car.glb' } }] }))
-  assert.equal(file.ok, true, file.error)
-  assert.equal(model3dAssetKey(file.value.scenes[0].model3d), 'public/models/car.glb')
-
-  assert.equal(pickModel3dClip(['Idle', 'Walk', 'Death'], 'walk'), 'Walk')
-  assert.equal(pickModel3dClip(['Death', 'attack'], undefined), 'Death', 'بلا idle/walk يقع الأول')
-  assert.equal(pickModel3dClip(['run', 'Idle'], 'swim'), 'Idle', 'اسم غير موجود يسقط إلى idle')
-  assert.equal(pickModel3dClip([], 'idle'), null)
-
-  const bad = [
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1 }] }), /model3d مطلوب/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: {} }] }), /بلا مصدر/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { src: 'public/models/car.fbx' } }] }), /model3d\.src/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'robot' } }] }), /model3d\.figure/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', scale: 0 } }] }), /model3d\.scale/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', spinY: 99 } }] }), /spinY/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', bob: -1 } }] }), /bob/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', ground: 'yes' } }] }), /ground/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', position: [0, 1] } }] }), /position/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', camera: { distance: 0 } } }] }), /camera\.distance/],
-    [JSON.stringify({ scenes: [{ kind: 'model3d', duration: 1, model3d: { figure: 'cartoon', hair: 'not-a-color(' } }] }), /model3d\.hair/]
-  ]
-  for (const [content, re] of bad) {
-    const r = parseTimeline(content)
-    assert.equal(r.ok, false, content)
-    assert.match(r.error, re, content)
+test('sequential cuts, overlays and sound have independent clocks', () => {
+  const video = {
+    id: 'v',
+    kind: 'clip',
+    src: 'a.mp4',
+    duration: 4,
+    trimStart: 2,
+    speed: 2,
+    motion: [
+      { at: 0, x: 0, y: 0, rotation: 0, scale: 1, opacity: 1 },
+      { at: 4, x: 0.1, y: 0, rotation: 30, scale: 2, opacity: 0 }
+    ]
+  }
+  const [a, b] = splitScene(video, 1, 'b')
+  assert.equal(sourceTime(b, 0.5), 5)
+  assert.deepEqual(engine.pose(b, 0.5), engine.pose(video, 1.5))
+  assert.equal(engine.pose(video, 2).scale, 1.5)
+  const tl = {
+    scenes: [
+      a,
+      b,
+      { id: 'title', kind: 'text', start: 1, duration: 1 },
+      { id: 'music', kind: 'audio', src: 'm.wav', start: 2, duration: 4 }
+    ]
+  }
+  assert.deepEqual(sceneStartTimes(tl), [0, 1, 1, 2])
+  assert.equal(timelineDuration(tl), 6)
+  assert.deepEqual(
+    engine.activeLayers(tl, 1).map((sc) => sc.id),
+    ['b', 'title']
+  )
+  assert.deepEqual(
+    engine.activeLayers(tl, 2).map((sc) => sc.id),
+    ['b', 'music']
+  )
+  assert.equal(layers(tl)[1].start, 1)
+  assert.equal(parseTimeline(JSON.stringify(tl)).ok, true)
+  for (const edit of [
+    { speed: 0 },
+    { motion: [{ at: 0 }] },
+    { start: -2 },
+    { volume: 4 },
+    { motion: video.motion.slice().reverse() }
+  ]) {
+    assert.equal(parseTimeline(JSON.stringify({ scenes: [{ ...video, ...edit }] })).ok, false)
   }
 })
 
@@ -214,10 +214,18 @@ test('parseTimeline: يرفض JSON تالفاً وkind وduration سالبة و�
     [JSON.stringify({}), /scenes/],
     [JSON.stringify({ scenes: [{ kind: 'hologram', duration: 2 }] }), /kind غير معروف/],
     [JSON.stringify({ scenes: [{ duration: -1 }] }), /duration/],
-    [JSON.stringify({ scenes: [{ id: 'a', duration: 1 }, { id: 'a', duration: 1 }] }), /id مكرر/],
+    [
+      JSON.stringify({
+        scenes: [
+          { id: 'a', duration: 1 },
+          { id: 'a', duration: 1 }
+        ]
+      }),
+      /id مكرر/
+    ],
     [JSON.stringify({ width: 0, scenes: [] }), /width/],
     [JSON.stringify({ fps: 0, scenes: [] }), /fps/],
-    [JSON.stringify({ scenes: [{ duration: 1, transitionIn: 'spin' }] }), /transitionIn/],
+    [JSON.stringify({ scenes: [{ duration: 1, transitionIn: 'unknown-transition' }] }), /transitionIn/],
     [JSON.stringify({ scenes: [{ duration: 1, text: 42 }] }), /text يجب أن يكون نصاً/],
     [JSON.stringify({ scenes: [], audio: { volume: 5 } }), /audio\.volume/],
     [JSON.stringify({ scenes: [], render: { codec: 'prores' } }), /render\.codec/],
@@ -262,7 +270,18 @@ test('montage_timeline: قراءة غائبة توجيهية، كتابة وقر
     const missing = await tool('montage_timeline').run({ action: 'read' }, ctxFor(dir))
     assert.equal(missing.isError, undefined, missing.content)
     assert.match(missing.content, /لا يوجد خط زمني بعد/)
-    const write = await tool('montage_timeline').run({ action: 'write', content: JSON.stringify({ preset: 'shorts', width: 1080, height: 1920, scenes: [{ id: 'a', kind: 'text', text: 'عنوان', duration: 2 }] }) }, ctxFor(dir))
+    const write = await tool('montage_timeline').run(
+      {
+        action: 'write',
+        content: JSON.stringify({
+          preset: 'shorts',
+          width: 1080,
+          height: 1920,
+          scenes: [{ id: 'a', kind: 'text', text: 'عنوان', duration: 2 }]
+        })
+      },
+      ctxFor(dir)
+    )
     assert.equal(write.isError, undefined, write.content)
     const read = await tool('montage_timeline').run({ action: 'read' }, ctxFor(dir))
     assert.equal(JSON.parse(read.content).scenes[0].text, 'عنوان')
@@ -276,94 +295,39 @@ test('montage_timeline: قراءة غائبة توجيهية، كتابة وقر
   }
 })
 
-test('music: توليد حتمي بالبذرة — نفس المواصفات نفس البايتات، بذرة مختلفة مختلفة، ترويسة WAV ومدة صحيحة', () => {
-  const spec = { bpm: 100, root: 'A', mode: 'minor', seed: 42, style: 'drive' }
-  const a = generateMusicWav(spec, 4)
-  const b = generateMusicWav(spec, 4)
-  assert.deepEqual(a, b, 'نفس البذرة يجب أن تنتج نفس الصوت بالبايت')
-  const c = generateMusicWav({ ...spec, seed: 43 }, 4)
-  assert.notDeepEqual(a, c)
-  assert.equal(Buffer.from(a.subarray(0, 4)).toString(), 'RIFF')
-  assert.equal(Buffer.from(a.subarray(8, 12)).toString(), 'WAVE')
-  assert.equal(a.length, 44 + 4 * 44100 * 4)
-  const calm = generateMusicWav({ bpm: 84, root: 'D', mode: 'dorian', seed: 5, style: 'calm' }, 3)
-  assert.ok(calm.length > 100000)
-  let peak = 0
-  const view = new DataView(calm.buffer, calm.byteOffset, calm.byteLength)
-  for (let off = 44; off + 1 < calm.length; off += 4) peak = Math.max(peak, Math.abs(view.getInt16(off, true)))
-  assert.ok(peak > 3000 && peak <= 32767, `peak=${peak}`)
-  assert.ok(peak < 32000, 'الصوت لا يقصّ إلى حد التكسير')
-})
-
-function fakeCtx() {
-  const calls = []
-  const grad = { addColorStop: (...a) => calls.push(['addColorStop', ...a]) }
-  const rec = (name) => (...a) => { calls.push([name, ...a.map((x) => (typeof x === 'number' ? Math.round(x * 100) / 100 : String(x)))]); return grad }
-  return {
-    calls,
-    snapshots: [],
-    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: '', lineJoin: '', globalAlpha: 1,
-    font: '', textAlign: '', textBaseline: '',
-    save: rec('save'), restore: rec('restore'), clearRect: rec('clearRect'), fillRect: rec('fillRect'),
-    setTransform: rec('setTransform'),
-    beginPath: rec('beginPath'), moveTo: rec('moveTo'), lineTo: rec('lineTo'), quadraticCurveTo: rec('quadraticCurveTo'),
-    arc: rec('arc'), ellipse: rec('ellipse'), closePath: rec('closePath'), fill: rec('fill'), stroke: rec('stroke'),
-    translate: rec('translate'), rotate: rec('rotate'), scale: rec('scale'), rect: rec('rect'), clip: rec('clip'),
-    fillText: rec('fillText'), drawImage: rec('drawImage'),
-    createLinearGradient: (...a) => { calls.push(['createLinearGradient']); return grad },
-    createRadialGradient: (...a) => { calls.push(['createRadialGradient']); return grad },
-    measureText: (s) => ({ width: String(s).length * 10 })
+test('media import preserves originals, handles duplicate names and maps source audio', { skip: mediaSkip }, async () => {
+  const dir = fixture()
+  try {
+    genClip(dir)
+    const file = join(dir, 'clip.mp4')
+    const result = await montageMod.importMedia(dir, [file, file])
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.items.length, 2)
+    const [a, b] = result.items
+    assert.notEqual(a.src, b.src)
+    assert.deepEqual(readFileSync(join(dir, a.src)), readFileSync(file))
+    const listed = await tool('montage_timeline').run({ action: 'media' }, ctxFor(dir))
+    assert.equal(JSON.parse(listed.content).length, 2)
+    assert.equal(
+      writeTimelineFile(
+        dir,
+        JSON.stringify({
+          scenes: [
+            { ...a, volume: 0 },
+            { ...b, speed: 2, duration: b.duration / 2 }
+          ]
+        })
+      ).ok,
+      true
+    )
+    const job = await prepareTimelineExport(dir, {})
+    assert.equal(job.ok, true, job.message)
+    assert.equal(job.job.tracks.length, 1)
+    assert.equal(job.job.tracks[0].start, a.duration)
+    failExportJob(job.job.jobId, 'done')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
-}
-
-test('engine: مشهد شخصية يُرسم حتمياً (نفس t = نفس نداءات الرسم)، وكود draw يعمل بالمساعدات عبر العامل المعزول، والكود التالف خطأ صريح', async () => {
-  const tl = {
-    theme: 'sunrise', width: 1280, height: 720, fps: 30,
-    scenes: [
-      { id: 'ch', kind: 'character', duration: 6, text: 'مرحبا بالعالم', fontSize: 64, color: '#ffffff', character: { path: [{ at: 0, value: 0.15 }, { at: 6, value: 0.8 }], mood: [{ at: 0, value: 0.1 }, { at: 5, value: 1 }], scale: 1.1, groundY: 0.78, hair: '#332211' } },
-      { id: 'dr', kind: 'draw', duration: 4, code: 'const k = h.E(h.S(t, 1, 3)); ctx.fillStyle = h.mix("#ff0000", "#0000ff", k); ctx.fillRect(0, 0, W * k, H); h.glow(ctx, W / 2, H / 2, 80, "#ffffff"); h.path(ctx, [0, 0], [W, H]);' }
-    ]
-  }
-  const c1 = fakeCtx()
-  engine.renderMontageFrame(c1, tl, 3, { images: {}, videos: {} })
-  const c2 = fakeCtx()
-  engine.renderMontageFrame(c2, tl, 3, { images: {}, videos: {} })
-  assert.deepEqual(c1.calls, c2.calls, 'render(t) يجب أن يكون دالة خالصة من t')
-  assert.ok(c1.calls.some((c) => c[0] === 'arc'), 'الشخصية ترسم رأساً/أجزاء دائرية')
-  assert.ok(c1.calls.some((c) => c[0] === 'fillText'), 'نص الشخصية يُرسم')
-
-  const c3 = fakeCtx()
-  await engine.renderMontageFrameAsync(c3, tl, 8, { images: {}, videos: {} })
-  assert.ok(c3.calls.some((c) => c[0] === 'drawImage'), 'إطار العامل يُركَّب على سياق الأب')
-  assert.ok(workerCtx().snapshots.at(-1).some((c) => c[0] === 'createRadialGradient'), 'h.glow في كود draw يعمل')
-
-  const bad = { ...tl, scenes: [{ id: 'x', kind: 'draw', duration: 2, code: 'ctx.fillRect(' }] }
-  await assert.rejects(engine.renderMontageFrameAsync(fakeCtx(), bad, 0.5, { images: {}, videos: {} }), /خطأ في كود المشهد/)
-})
-
-test('engine model3d: العارض الثلاثي يُستدعى بالزمن المحلي الصحيح، وغيابه خطأ صريح', () => {
-  const tl = {
-    theme: 'sunrise', width: 1280, height: 720, fps: 30,
-    scenes: [
-      { id: 'intro', kind: 'text', text: 'hi', duration: 2 },
-      { id: 'hero', kind: 'model3d', duration: 5, text: 'البطل', fontSize: 64, color: '#ffffff', model3d: { figure: 'cartoon', animation: 'wave' } }
-    ]
-  }
-  const seen = []
-  const assets = {
-    images: {}, videos: {},
-    renderModel3d: (ctx, req) => {
-      seen.push({ id: req.scene.id, t: req.t, W: req.W, H: req.H, theme: req.theme.skyTop })
-      ctx.fillStyle = '#123456'
-      ctx.fillRect(0, 0, req.W, req.H)
-      return true
-    }
-  }
-  const c1 = fakeCtx()
-  engine.renderMontageFrame(c1, tl, 3.5, assets)
-  assert.deepEqual(seen, [{ id: 'hero', t: 1.5, W: 1280, H: 720, theme: '#5fb7e6' }], 't محلي داخل المشهد لا عالمي')
-  assert.ok(c1.calls.some((c) => c[0] === 'fillText'), 'نص العنوان فوق المجسّم')
-  assert.throws(() => engine.renderMontageFrame(fakeCtx(), tl, 3.5, { images: {}, videos: {} }), /عارض ثلاثي الأبعاد غير متاح/)
 })
 
 test('montage_probe: ملف مفقود خطأ، ووسائط مولّدة حقيقية تُقرأ', async () => {
@@ -396,35 +360,39 @@ test('montage_probe: وسائط مولّدة حقيقية — أبعاد/codec/�
   }
 })
 
-test('montage_frame: إطار حقيقي ببايتات JPEG، وقت خارج المدة مرفوض، امتداد وهروب مرفوضان، وبقايا ملف قديم لا تُباع كنجاح', { skip: mediaSkip }, async () => {
-  const dir = fixture()
-  try {
-    genClip(dir)
-    const okFrame = await tool('montage_frame').run({ path: 'clip.mp4', at: 2, out: '.agent/frames/f.jpg' }, ctxFor(dir, true))
-    assert.equal(okFrame.isError, undefined, okFrame.content)
-    const bytes = readFileSync(join(dir, '.agent', 'frames', 'f.jpg'))
-    assert.ok(bytes.length > 1000)
-    assert.equal(bytes[0], 0xff)
-    assert.equal(bytes[1], 0xd8)
-    assert.equal(okFrame.images?.length, 1)
-    assert.equal(okFrame.images[0].mediaType, 'image/jpeg')
-    const beyond = await tool('montage_frame').run({ path: 'clip.mp4', at: 999 }, ctxFor(dir))
-    assert.equal(beyond.isError, true)
-    assert.match(beyond.content, /يتجاوز مدة الملف/)
-    const badExt = await tool('montage_frame').run({ path: 'clip.mp4', at: 1, out: 'frame.mp4' }, ctxFor(dir))
-    assert.equal(badExt.isError, true)
-    assert.match(badExt.content, /امتداد الإطار غير صالح/)
-    const escape = await tool('montage_frame').run({ path: 'clip.mp4', at: 1, out: '../outside.jpg' }, ctxFor(dir))
-    assert.equal(escape.isError, true)
-    assert.match(escape.content, /خارج المشروع/)
-    writeFileSync(join(dir, '.agent', 'frames', 'stale.jpg'), 'SENTINEL')
-    const stale = await tool('montage_frame').run({ path: 'clip.mp4', at: 3, out: '.agent/frames/stale.jpg' }, ctxFor(dir))
-    assert.equal(stale.isError, undefined, stale.content)
-    assert.notEqual(readFileSync(join(dir, '.agent', 'frames', 'stale.jpg'), 'utf8'), 'SENTINEL')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+test(
+  'montage_frame: إطار حقيقي ببايتات JPEG، وقت خارج المدة مرفوض، امتداد وهروب مرفوضان، وبقايا ملف قديم لا تُباع كنجاح',
+  { skip: mediaSkip },
+  async () => {
+    const dir = fixture()
+    try {
+      genClip(dir)
+      const okFrame = await tool('montage_frame').run({ path: 'clip.mp4', at: 2, out: '.agent/frames/f.jpg' }, ctxFor(dir, true))
+      assert.equal(okFrame.isError, undefined, okFrame.content)
+      const bytes = readFileSync(join(dir, '.agent', 'frames', 'f.jpg'))
+      assert.ok(bytes.length > 1000)
+      assert.equal(bytes[0], 0xff)
+      assert.equal(bytes[1], 0xd8)
+      assert.equal(okFrame.images?.length, 1)
+      assert.equal(okFrame.images[0].mediaType, 'image/jpeg')
+      const beyond = await tool('montage_frame').run({ path: 'clip.mp4', at: 999 }, ctxFor(dir))
+      assert.equal(beyond.isError, true)
+      assert.match(beyond.content, /يتجاوز مدة الملف/)
+      const badExt = await tool('montage_frame').run({ path: 'clip.mp4', at: 1, out: 'frame.mp4' }, ctxFor(dir))
+      assert.equal(badExt.isError, true)
+      assert.match(badExt.content, /امتداد الإطار غير صالح/)
+      const escape = await tool('montage_frame').run({ path: 'clip.mp4', at: 1, out: '../outside.jpg' }, ctxFor(dir))
+      assert.equal(escape.isError, true)
+      assert.match(escape.content, /خارج المشروع/)
+      writeFileSync(join(dir, '.agent', 'frames', 'stale.jpg'), 'SENTINEL')
+      const stale = await tool('montage_frame').run({ path: 'clip.mp4', at: 3, out: '.agent/frames/stale.jpg' }, ctxFor(dir))
+      assert.equal(stale.isError, undefined, stale.content)
+      assert.notEqual(readFileSync(join(dir, '.agent', 'frames', 'stale.jpg'), 'utf8'), 'SENTINEL')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
-})
+)
 
 test('montage_loudness: نغمة مولّدة هادئة تُقاس برقم حقيقي، وملف بلا صوت خطأ صريح', { skip: mediaSkip }, async () => {
   const dir = fixture()
@@ -447,41 +415,59 @@ test('montage_loudness: نغمة مولّدة هادئة تُقاس برقم ح�
   }
 })
 
-test('montage_normalize: من -24dB إلى هدف -14 LUFS مقاساً بعد الكتابة، ومساواة المصدر/الناتج مرفوضة', { skip: mediaSkip }, async () => {
-  const dir = fixture()
-  try {
-    genClip(dir)
-    const same = await tool('montage_normalize').run({ path: 'clip.mp4', out: 'clip.mp4' }, ctxFor(dir))
-    assert.equal(same.isError, true)
-    assert.match(same.content, /تختلف عن path/)
-    const escape = await tool('montage_normalize').run({ path: 'clip.mp4', out: '../x.mp4' }, ctxFor(dir))
-    assert.equal(escape.isError, true)
-    assert.match(escape.content, /خارج المشروع/)
-    const r = await tool('montage_normalize').run({ path: 'clip.mp4', out: 'out/norm.mp4', targetLufs: -14 }, ctxFor(dir))
-    assert.equal(r.isError, undefined, r.content)
-    assert.match(r.content, /قبل: .* LUFS/)
-    const after = /بعد \(مقاس\): (-?[\d.]+) LUFS/.exec(r.content)
-    assert.ok(after, r.content)
-    const lufs = Number(after[1])
-    assert.ok(lufs >= -15.5 && lufs <= -12.5, `after LUFS=${lufs}`)
-    assert.match(r.content, /نوع التطبيع في التمرير الثاني:/)
-    assert.ok(existsSync(join(dir, 'out', 'norm.mp4')))
-    const probe = await tool('montage_probe').run({ path: 'out/norm.mp4' }, ctxFor(dir))
-    assert.match(probe.content, /h264/)
-    assert.match(probe.content, /aac/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+test(
+  'montage_normalize: من -24dB إلى هدف -14 LUFS مقاساً بعد الكتابة، ومساواة المصدر/الناتج مرفوضة',
+  { skip: mediaSkip },
+  async () => {
+    const dir = fixture()
+    try {
+      genClip(dir)
+      const same = await tool('montage_normalize').run({ path: 'clip.mp4', out: 'clip.mp4' }, ctxFor(dir))
+      assert.equal(same.isError, true)
+      assert.match(same.content, /تختلف عن path/)
+      const escape = await tool('montage_normalize').run({ path: 'clip.mp4', out: '../x.mp4' }, ctxFor(dir))
+      assert.equal(escape.isError, true)
+      assert.match(escape.content, /خارج المشروع/)
+      const r = await tool('montage_normalize').run({ path: 'clip.mp4', out: 'out/norm.mp4', targetLufs: -14 }, ctxFor(dir))
+      assert.equal(r.isError, undefined, r.content)
+      assert.match(r.content, /قبل: .* LUFS/)
+      const after = /بعد \(مقاس\): (-?[\d.]+) LUFS/.exec(r.content)
+      assert.ok(after, r.content)
+      const lufs = Number(after[1])
+      assert.ok(lufs >= -15.5 && lufs <= -12.5, `after LUFS=${lufs}`)
+      assert.match(r.content, /نوع التطبيع في التمرير الثاني:/)
+      assert.ok(existsSync(join(dir, 'out', 'norm.mp4')))
+      const probe = await tool('montage_probe').run({ path: 'out/norm.mp4' }, ctxFor(dir))
+      assert.match(probe.content, /h264/)
+      assert.match(probe.content, /aac/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
-})
+)
 
-test('assembleFrames e2e: إطارات JPEG + موسيقى مولّدة → MP4 حقيقي بأبعاد/fps وصوت مقروء بالمسبار', { skip: mediaSkip }, async () => {
+test('assembleFrames e2e: إطارات JPEG + مزج مسارين → MP4 حقيقي بأبعاد/fps وصوت مقروء بالمسبار', { skip: mediaSkip }, async () => {
   const dir = fixture()
   try {
     const framesDir = join(dir, 'frames')
     mkdirSync(framesDir, { recursive: true })
-    execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=2', '-start_number', '0', join(framesDir, 'frame-%05d.jpg')], { stdio: 'ignore' })
+    execFileSync(
+      ffmpegBin,
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc=size=320x180:rate=15:duration=2',
+        '-start_number',
+        '0',
+        join(framesDir, 'frame-%05d.jpg')
+      ],
+      { stdio: 'ignore' }
+    )
     const wavPath = join(dir, 'music.wav')
-    writeFileSync(wavPath, generateMusicWav({ bpm: 100, root: 'A', mode: 'minor', seed: 9, style: 'drive' }, 2))
+    execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=600:duration=3', wavPath], { stdio: 'ignore' })
+    genClip(dir)
     const outAbs = join(dir, 'out', 'assembled.mp4')
     mkdirSync(join(dir, 'out'), { recursive: true })
     const r = await assembleFrames({
@@ -490,10 +476,10 @@ test('assembleFrames e2e: إطارات JPEG + موسيقى مولّدة → MP4 
       fps: 15,
       codec: 'h264',
       outAbs,
-      audioAbs: wavPath,
-      audioVolume: 0.8,
-      fadeIn: 0.3,
-      fadeOut: 0.5,
+      tracks: [
+        { id:'bed',duck:true,src: wavPath, start: 0.2, duration: 1.7, volume: 0.8, fadeIn: 0.3, fadeOut: 0.5 },
+        { id:'narrator',voice:'test',src: join(dir, 'clip.mp4'), trimStart: 0.1, duration: 0.5, start: 1, speed: 2 }
+      ],
       durationSec: 2
     })
     assert.equal(r.ok, true, r.message)
@@ -506,24 +492,6 @@ test('assembleFrames e2e: إطارات JPEG + موسيقى مولّدة → MP4 
     const loud = await tool('montage_loudness').run({ path: 'out/assembled.mp4' }, ctxFor(dir))
     assert.equal(loud.isError, undefined, loud.content)
     assert.match(loud.content, /الجهارة المدمجة \(مقاسة\): -?\d/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('prepareTimelineExport model3d: الشخصية المولّدة بلا أصول وملف مفقود خطأ صريح', async () => {
-  const dir = fixture()
-  try {
-    writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'm', kind: 'model3d', duration: 1, model3d: { figure: 'cartoon' } }] }))
-    const fig = await prepareTimelineExport(dir, {})
-    assert.equal(fig.ok, true, fig.ok ? '' : fig.message)
-    assert.equal(Object.keys(fig.job.assets).length, 0, 'الشخصية المولّدة بلا أصول خارجية')
-    failExportJob(fig.job.jobId, 'تنظيف اختبار')
-
-    writeTimelineFile(dir, JSON.stringify({ scenes: [{ id: 'm', kind: 'model3d', duration: 1, model3d: { src: 'public/models/nope.glb' } }] }))
-    const missing = await prepareTimelineExport(dir, {})
-    assert.equal(missing.ok, false)
-    assert.match(missing.message, /ملف المجسّم غير موجود/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -560,15 +528,61 @@ test('prepareTimelineExport preflight (مسار زر التصدير اليدوي
   }
 })
 
-test('أدوات المونتاج الخمس مسجلة بلا أداة تصدير للنموذج، والمهارة تصف المحرك المدمج بلا أي تثبيت', () => {
-  assert.deepEqual(
-    montageTools.map((t) => t.name).sort(),
-    ['montage_frame', 'montage_loudness', 'montage_normalize', 'montage_probe', 'montage_timeline']
-  )
+test('أدوات المونتاج الست مسجلة بلا أداة تصدير للنموذج، والمهارة تصف المحرك المدمج بلا أي تثبيت', () => {
+  assert.deepEqual(montageTools.map((t) => t.name).sort(), [
+    'montage_analyze',
+    'montage_frame',
+    'montage_loudness',
+    'montage_normalize',
+    'montage_probe',
+    'montage_timeline'
+  ])
   const skill = DEFAULT_SKILL_FILES['video-montage-pro']
   assert.ok(skill)
-  for (const needle of ['Nothing to install', 'montage_loudness', 'Export video button', 'draw', 'character', 'generated', '-14 LUFS', 'S(t,a,b)', 'Math.random', 'model3d', 'cartoon', 'only when a three-dimensional subject fits'])
+  for (const needle of [
+    'Nothing to install',
+    'montage_loudness',
+    'Export video button',
+    'trimStart',
+    'motion',
+    'ask_user',
+    'action=media'
+  ])
     assert.ok(skill.includes(needle), `skill missing: ${needle}`)
-  assert.ok(!skill.includes('npm install -D') && !skill.includes('npm install remotion') && !skill.includes('@ffmpeg-installer/ffmpeg`'), 'المهارة يجب ألا تأمر بتثبيت أي شيء')
+  assert.ok(
+    !skill.includes('npm install -D') && !skill.includes('npm install remotion') && !skill.includes('@ffmpeg-installer/ffmpeg`'),
+    'المهارة يجب ألا تأمر بتثبيت أي شيء'
+  )
   assert.ok(!skill.includes('Remotion compositions'), 'المهارة يجب ألا ترجع إلى Remotion')
+})
+
+test('Creative desk validates styles, reads timed captions, interpolates motion, and flags uncovered frames',async()=>{
+ const {movements,movement,reviewEdit,readCaptions,duckWindows}=await import('../src/shared/editing.ts')
+ const cues=readCaptions('WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nأهلاً\n\n00:03.000 --> 00:04.000\nPilot')
+ assert.equal(cues[0].duration,1.5)
+ assert.equal(readCaptions('1\r\n00:00:01,020 --> 00:00:04,000\r\nنص')[0].start,1.02)
+ assert.throws(()=>readCaptions('1\n00:00:03,000 --> 00:00:01,000\nخطأ'))
+ assert.deepEqual(reviewEdit({scenes:cues,fps:30,height:1080}).gaps,[{from:0,to:1},{from:2.5,to:3}])
+ for(const name of movements){
+  const scene={...cues[0],easing:'spring',motion:movement(name,2)}
+  for(const at of [0,.05,.45,.75,1,2]){const p=engine.pose(scene,at);assert.ok(p.scale>0&&p.opacity>=0&&p.opacity<=1)}
+  assert.ok(parseTimeline(JSON.stringify({scenes:[scene]})).ok,name)
+ }
+ for(const edit of [{mask:'unknown'},{blur:-1},{duck:'yes'},{anchorX:2},{reveal:'other'}])assert.equal(parseTimeline(JSON.stringify({scenes:[{...cues[0],...edit}]})).ok,false)
+ assert.deepEqual(duckWindows({id:'music',duck:true,start:2,duration:5},[{id:'v',voice:'noura',start:1,duration:2},{id:'x',voice:'upload',start:5,duration:5}]),[{from:0,to:1},{from:3,to:5}])
+ const dir=fixture()
+ assert.equal(writeTimelineFile(dir,JSON.stringify({scenes:cues})).ok,true)
+ const report=await tool('montage_timeline').run({action:'review'},ctxFor(dir))
+ assert.equal(JSON.parse(report.content).gaps.length,2)
+})
+
+test('montage_analyze detects a cut and silence in real encoded media',{skip:mediaSkip},async()=>{
+ const dir=fixture()
+ const path=join(dir,'shots.mp4')
+ execFileSync(ffmpegBin,['-y','-f','lavfi','-i','color=black:s=320x180:r=25:d=1','-f','lavfi','-i','color=white:s=320x180:r=25:d=1','-f','lavfi','-i','anullsrc=r=44100:cl=stereo','-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0[v]','-map','[v]','-map','2:a','-t','2','-c:v','libx264','-c:a','aac',path],{stdio:'ignore'})
+ const result=await tool('montage_analyze').run({path},ctxFor(dir))
+ assert.ok(!result.isError,result.content)
+ const report=JSON.parse(result.content)
+ assert.ok(report.shots.some(s=>Math.abs(s.from-1)<0.05),result.content)
+ assert.ok(report.silenceStart.length&&report.blackStart.length,result.content)
 })

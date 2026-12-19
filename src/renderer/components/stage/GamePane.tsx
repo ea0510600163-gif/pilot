@@ -244,7 +244,7 @@ export default function GamePane({ active = true }: { active?: boolean }) {
       <div className="game-head">
         {scene ? (
           <>
-            <input className="montage-input game-title" value={scene.title ?? ''} dir="auto" placeholder={L(lang, 'عنوان اللعبة', 'Game title')} aria-label={L(lang, 'عنوان اللعبة', 'Game title')} onChange={(e) => patchScene({ title: e.target.value })} />
+            <input data-tour="game-scene" className="montage-input game-title" value={scene.title ?? ''} dir="auto" placeholder={L(lang, 'عنوان اللعبة', 'Game title')} aria-label={L(lang, 'عنوان اللعبة', 'Game title')} onChange={(e) => patchScene({ title: e.target.value })} />
             <input className="montage-input mono game-entry" value={scene.entry ?? ''} dir="ltr" placeholder="src/main.ts" aria-label={L(lang, 'نقطة الدخول', 'Entry')} onChange={(e) => patchScene({ entry: e.target.value })} />
           </>
         ) : (

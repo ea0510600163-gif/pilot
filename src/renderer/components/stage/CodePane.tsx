@@ -211,7 +211,7 @@ export default function CodePane() {
     <div className="flex h-full flex-row-reverse @container">
       <aside className={`shrink-0 overflow-auto border-s border-hair py-2 [scrollbar-gutter:stable] ${sideOpen ? 'w-52' : 'w-11'} @max-[520px]:w-11`}>
         <div className={`flex items-center gap-1.5 px-2 pb-2 ${sideOpen ? '' : 'justify-center'}`}>
-          <button className="icon-btn" onClick={() => setSideOpen((v) => !v)} aria-expanded={sideOpen} aria-controls="stage-tree" title={sideOpen ? (lang === 'ar' ? 'طيّ الشجرة' : 'Collapse tree') : (lang === 'ar' ? 'توسيع الشجرة' : 'Expand tree')} aria-label={sideOpen ? (lang === 'ar' ? 'طيّ الشجرة' : 'Collapse tree') : (lang === 'ar' ? 'توسيع الشجرة' : 'Expand tree')}>
+          <button className="icon-btn" onClick={() => setSideOpen((v) => !v)} data-tour="code-files" aria-expanded={sideOpen} aria-controls="stage-tree" title={sideOpen ? (lang === 'ar' ? 'طيّ الشجرة' : 'Collapse tree') : (lang === 'ar' ? 'توسيع الشجرة' : 'Expand tree')} aria-label={sideOpen ? (lang === 'ar' ? 'طيّ الشجرة' : 'Collapse tree') : (lang === 'ar' ? 'توسيع الشجرة' : 'Expand tree')}>
             {sideOpen ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
           </button>
           {sideOpen && <span className="t-xs font-medium text-faint">{project ? (lang === 'ar' ? 'ملفات المشروع' : 'Project files') : (lang === 'ar' ? 'مساحة العمل' : 'Workspace')}</span>}

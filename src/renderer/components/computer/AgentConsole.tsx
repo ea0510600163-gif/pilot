@@ -64,7 +64,7 @@ export default function AgentConsole() {
   return (
     <div dir={ar ? 'rtl' : 'ltr'} className="flex h-full min-h-0 flex-col overflow-auto bg-bg">
       <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col justify-center gap-3 p-4">
-        <section className="overflow-hidden rounded-xl border border-hair bg-surface/45">
+        <section data-tour="computer-control" className="overflow-hidden rounded-xl border border-hair bg-surface/45">
           <div className="flex items-center justify-between gap-3 px-4 py-3">
             <div className="flex min-w-0 items-center gap-3">
               <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-hair bg-bg/70">

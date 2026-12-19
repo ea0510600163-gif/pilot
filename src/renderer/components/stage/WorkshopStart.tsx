@@ -22,7 +22,7 @@ export default function WorkshopStart({ kind }: { kind: WorkbenchMode }) {
   const Icon = w.icon
 
   return (
-    <section className="ws-start rise" aria-labelledby={`ws-start-${kind}`}>
+    <section data-tour="workshop-start" className="ws-start rise" aria-labelledby={`ws-start-${kind}`}>
       <span className="ws-start-icon" aria-hidden><Icon size={26} strokeWidth={1.2} /></span>
       <h2 id={`ws-start-${kind}`} className="font-display t-xl font-bold text-ink">{L(lang, w.titleAr, w.titleEn)}</h2>
     </section>

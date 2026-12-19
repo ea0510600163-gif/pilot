@@ -37,13 +37,13 @@ function UpdateButton() {
     if (result === 'busy') notify(L(lang, 'انتظر انتهاء المهام الجارية قبل التحديث.', 'Wait for running tasks to finish before updating.'), 'info')
     if (result === 'unavailable') setUpdate(await window.nt.app.updateState())
   }
-  return <button type="button" className="btn btn-brass no-drag" title={`Pilot ${update.version}`} disabled={loading}
+  return <button type="button" className="btn btn-brass no-drag" data-tour="app-update" title={`Pilot ${update.version}`} disabled={loading}
     onClick={() => void apply().catch(() => notify(L(lang, 'تعذّر بدء التحديث', 'Could not start the update'), 'error'))}>
     {loading ? <Download size={15} /> : <RefreshCw size={15} />} {label}
   </button>
 }
 
-function WindowControls() {
+export function WindowControls() {
   const { lang } = useLang()
   const [max, setMax] = useState(false)
   useEffect(() => {
@@ -54,7 +54,7 @@ function WindowControls() {
   const maximizeLabel = max ? L(lang, 'استعادة', 'Restore') : L(lang, 'تكبير', 'Maximize')
   const closeLabel = L(lang, 'إغلاق إلى روبوت سطح المكتب', 'Close to desktop robot')
   return (
-    <div className="no-drag flex h-full items-stretch">
+    <div className="no-drag flex h-full items-stretch" data-tour="window-controls">
       <button className="win-btn" title={minimizeLabel} aria-label={minimizeLabel} onClick={() => void window.nt.window.minimize()}><Minus size={15} /></button>
       <button className="win-btn" title={maximizeLabel} aria-label={maximizeLabel} onClick={() => { void window.nt.window.toggleMaximize().then(() => window.nt.window.isMaximized()).then(setMax).catch(() => {}) }}>
         <Square size={11} strokeWidth={2.4} />
@@ -74,29 +74,25 @@ export default function TopBar({ layout, onLayout, mode, onMode, agentRunning = 
         void window.nt.window.toggleMaximize()
       }}
     >
-      <div className="studio-brand no-drag">
+      <div className="studio-brand no-drag" data-tour="brand">
         <span className="brand-symbol"><img src={logoUrl} width={31} height={31} className="brand-img" alt="" draggable={false} /></span>
         <span className="brand-wordmark" dir="ltr">Pilot</span>
       </div>
 
       <div className="layout-switch no-drag" role="group" aria-label={L(lang, 'وضع العمل', 'Work mode')}>
         {([['studio', Code2, L(lang, 'وضع Studio — برمجة ومشاريع', 'Studio mode — coding & projects')], ['agent', Bot, L(lang, 'إيجنت — تحكم كامل بالكمبيوتر', 'Agent — full computer control')] ] as const).map(([m, Icon, label]) => (
-          <button key={m} className="icon-btn" data-active={mode === m} aria-pressed={mode === m} aria-label={label} title={label} disabled={m !== 'agent' && agentRunning} onClick={() => onMode(m)}>
+          <button key={m} className="icon-btn" data-tour={`mode-${m}`} data-mode={m} data-active={mode === m} aria-pressed={mode === m} aria-label={label} title={label} disabled={m !== 'agent' && agentRunning} onClick={() => onMode(m)}>
             <Icon size={15} />
           </button>
         ))}
       </div>
 
       <div className="layout-switch no-drag" role="group" aria-label={L(lang, 'تخطيط مساحة العمل', 'Workspace layout')}>
-        {([['split', LayoutPanelLeft, L(lang, 'مساحة متكاملة', 'Split view')], ['chat', MessageSquare, L(lang, 'تركيز المحادثة', 'Chat focus')], ['stage', PanelLeft, L(lang, 'تركيز مساحة العمل', 'Workspace focus')] ] as const).map(([m, Icon, label]) => {
-          const chatBlocked = m === 'chat' && mode === 'agent'
-          const fullLabel = chatBlocked ? `${label} — ${L(lang, 'غير متاح في وضع التحكم', 'unavailable in Agent mode')}` : label
-          return (
-            <button key={m} className="icon-btn" data-active={layout === m} aria-pressed={layout === m} aria-label={fullLabel} title={fullLabel} disabled={chatBlocked} onClick={() => onLayout(m)}>
-              <Icon size={15} />
-            </button>
-          )
-        })}
+        {([['split', LayoutPanelLeft, L(lang, 'مساحة متكاملة', 'Split view')], ['chat', MessageSquare, L(lang, 'تركيز المحادثة', 'Chat focus')], ['stage', PanelLeft, L(lang, 'تركيز مساحة العمل', 'Workspace focus')] ] as const).map(([m, Icon, label]) => (
+          <button key={m} className="icon-btn" data-tour={`layout-${m}`} data-active={layout === m} aria-pressed={layout === m} aria-label={label} title={label} onClick={() => onLayout(m)}>
+            <Icon size={15} />
+          </button>
+        ))}
       </div>
       <span className="flex-1" />
       <UpdateButton />

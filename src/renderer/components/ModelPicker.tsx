@@ -127,6 +127,8 @@ export default function ModelPicker({ dropUp = false }: { dropUp?: boolean }) {
     <div ref={ref} className="no-drag relative">
       <button
         ref={btn}
+        data-tour="model"
+        data-tour-press
         className="model-pill"
         onClick={() => (open ? close() : openList())}
         aria-haspopup="listbox"
@@ -142,7 +144,7 @@ export default function ModelPicker({ dropUp = false }: { dropUp?: boolean }) {
       </button>
 
       {open && (
-        <div className={`pop model-menu rise absolute end-0 z-50 w-80 r-4 ${dropUp ? 'bottom-full mb-[var(--sp-2)]' : 'top-full mt-[var(--sp-2)]'}`}>
+        <div data-tour="model-panel" className={`pop model-menu rise absolute end-0 z-50 w-80 r-4 ${dropUp ? 'bottom-full mb-[var(--sp-2)]' : 'top-full mt-[var(--sp-2)]'}`}>
           {many && (
             <div className="border-b border-hair p-1.5">
               <input

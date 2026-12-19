@@ -9,6 +9,7 @@ import { fileTools } from './files'
 import { memoryTools } from './memory'
 import { appTools } from './app'
 import { gameTools } from './game'
+import { voiceTools } from './voice'
 import { imageTools } from './image'
 import { montageTools } from './montage'
 import { siteTools } from './site'
@@ -48,6 +49,7 @@ export const ALL_TOOLS: Tool[] = [
   ...montageTools,
   ...gameTools,
   ...imageTools,
+  ...voiceTools,
   ...siteTools,
   ...appTools,
   loadToolsTool

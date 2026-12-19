@@ -25,6 +25,7 @@ class FloatingHudManager {
   private lingerTimer: ReturnType<typeof setTimeout> | null = null
   private visible = false
   private docked = false
+  private tourActive = false
   private studioAnchor: HudPoint = { x: 1, y: .34 }
   private settleTimer: ReturnType<typeof setTimeout> | null = null
   private killKey = ''
@@ -327,6 +328,12 @@ class FloatingHudManager {
     if (!this.visible) this.syncVisibility()
   }
 
+  setTourActive(active: boolean) {
+    if (this.tourActive === active) return
+    this.tourActive = active
+    this.syncStudio()
+  }
+
   private syncVisibility() {
     const edge = this.liveEdge()
     const win = this.liveWin()
@@ -340,7 +347,7 @@ class FloatingHudManager {
     }
     if (!win || !this.ready) return
     const host = getWindow()
-    const studio = !this.visible && host && !host.isDestroyed() && host.isVisible() && !host.isMinimized() ? host : null
+    const studio = !this.visible && !this.tourActive && host && !host.isDestroyed() && host.isVisible() && !host.isMinimized() ? host : null
     if (this.hiddenTimer || (!desktop && !studio)) {
       if (win.isVisible()) win.hide()
       this.stopMotion()

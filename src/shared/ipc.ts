@@ -219,6 +219,7 @@ export interface NtApi {
     toggleMaximize(): Promise<void>
     close(): Promise<void>
     isMaximized(): Promise<boolean>
+    setTourActive(active: boolean): Promise<void>
   }
   app: {
     updateState(): Promise<AppUpdate>
@@ -245,7 +246,13 @@ export interface NtApi {
   dictation: {
     transcribe(audioBase64: string, mimeType: string, lang: string): Promise<string>
   }
+  voice: {
+    quote(input:import('../../supabase/functions/_shared/voices').VoiceInput):Promise<import('../../supabase/functions/_shared/voices').VoicePrice>
+    generate(id:string,input:import('../../supabase/functions/_shared/voices').VoiceInput,quote:string):Promise<import('../../supabase/functions/_shared/voices').VoiceClip>
+    library(id:string):Promise<import('../../supabase/functions/_shared/voices').VoiceClip[]>
+  }
   montage: {
+    importMedia(id:string): Promise<{items:import('./montage').MontageScene[];errors:string[]} | null>
     render(sessionId: string, out?: string, codec?: string): Promise<{ ok: boolean; message: string; out?: string }>
     chooseOut(sessionId: string): Promise<string | null>
     openOut(sessionId: string): Promise<string | null>

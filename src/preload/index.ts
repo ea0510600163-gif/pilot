@@ -117,7 +117,8 @@ const api: NtApi = {
     minimize: () => inv('window:minimize'),
     toggleMaximize: () => inv('window:toggleMaximize'),
     close: () => inv('window:close'),
-    isMaximized: () => inv('window:isMaximized')
+    isMaximized: () => inv('window:isMaximized'),
+    setTourActive: (active) => inv('window:setTourActive', active)
   },
   app: {
     updateState: () => inv('app:updateState'),
@@ -144,7 +145,13 @@ const api: NtApi = {
   dictation: {
     transcribe: (audioBase64, mimeType, lang) => inv('dictation:transcribe', audioBase64, mimeType, lang)
   },
+  voice: {
+    quote: input=>inv('voice:quote',input),
+    generate:(id,input,quote)=>inv('voice:generate',id,input,quote),
+    library:id=>inv('voice:library',id)
+  },
   montage: {
+    importMedia: id => inv('montage:import',id),
     render: (id, out, codec) => inv('montage:render', id, out, codec),
     chooseOut: (id) => inv('montage:chooseOut', id),
     openOut: (id) => inv('montage:openOut', id),

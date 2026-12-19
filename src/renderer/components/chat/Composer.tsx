@@ -1,4 +1,4 @@
-import { AlertTriangle, FileText, FolderOpen, LoaderCircle, Mic, RotateCcw, ArrowUp, Sparkles, Square, X } from 'lucide-react'
+import { AlertTriangle, FileText, FolderOpen, LoaderCircle, Mic, RotateCcw, ArrowUp, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Lang, Phase, PickedFile, PickedFolder } from '@shared/types'
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, validateImages } from '@shared/images'
@@ -275,15 +275,6 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
   return (
     <div className="composer-shell">
       <PlanCard />
-      {!hasMessages && !running && !noModel && !text && !activeSkills.length && !pickedConnectors.length && !pickedFolder && !pickedFiles.length && !images.length && mode === 'studio' && (
-        <button type="button" className="btn btn-ghost mb-2 t-xs text-mute" onClick={() => {
-          updateText(L(lang, 'أنشئ صفحة عربية لمقهى مع قائمة أسعار وزر تواصل، ثم اعرضها في المعاينة.', 'Build a café page with a menu, prices and a contact button, then open a live preview.'))
-          ta.current?.focus()
-        }}>
-          <Sparkles size={14} />
-          {L(lang, 'جرّب مثالًا لبناء صفحة مقهى', 'Try a café website prompt')}
-        </button>
-      )}
       <div
         className="composer-box"
         data-running={running}
@@ -351,6 +342,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
         <ComposerPalette kit={kit} />
 
         <textarea
+          data-tour="prompt"
           ref={ta}
           rows={1}
           dir="auto"
@@ -419,7 +411,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
               ta.current?.focus()
             }}
           />
-          <PermissionPicker compact />
+          {wide && <PermissionPicker compact />}
 
           {(running || phase === 'retrying' || phase === 'stopping') && (
             <span className="flex min-w-0 items-center gap-2 t-xs text-mute" role="status">
@@ -430,7 +422,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
             </span>
           )}
           <span className="flex-1" />
-          <ModelPicker dropUp />
+          {wide && <ModelPicker dropUp />}
           {dictation.recording ? (
             <div className="dictation-cluster" role="status" aria-label={L(lang, 'التسجيل الصوتي جارٍ', 'Recording')}>
               <button type="button" className="dictation-icon-btn" onClick={() => dictation.cancel()} aria-label={L(lang, 'إلغاء الإملاء', 'Cancel dictation')} title={L(lang, 'إلغاء الإملاء', 'Cancel dictation')}>
@@ -449,6 +441,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
             <button
               type="button"
               className="dictation-btn"
+              data-tour="mic"
               disabled={noModel || !sessionId}
               onClick={() => dictation.start()}
               aria-label={L(lang, 'إملاء صوتي', 'Dictate')}
@@ -498,7 +491,7 @@ export default function Composer({ sessionId, wide = false, onLayout }: { sessio
               <Square size={11} fill="currentColor" />
             </button>
           ) : (
-            <button type="button" className="composer-send" disabled={!canSubmit} onClick={() => void submit()} title={running ? L(lang, 'إرسال التوجيه', 'Send note') : L(lang, 'إرسال', 'Send')} aria-label={running ? L(lang, 'إرسال التوجيه', 'Send note') : L(lang, 'إرسال', 'Send')}>
+            <button type="button" className="composer-send" data-tour="send" disabled={!canSubmit} onClick={() => void submit()} title={running ? L(lang, 'إرسال التوجيه', 'Send note') : L(lang, 'إرسال', 'Send')} aria-label={running ? L(lang, 'إرسال التوجيه', 'Send note') : L(lang, 'إرسال', 'Send')}>
               <ArrowUp size={16} />
             </button>
           )}

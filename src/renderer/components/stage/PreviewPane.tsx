@@ -95,7 +95,7 @@ export function PreviewToolbar() {
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1.5">
-      <div ref={devWrap} className="relative flex shrink-0 items-center gap-1.5">
+      <div data-tour="preview-device" ref={devWrap} className="relative flex shrink-0 items-center gap-1.5">
         <div className="flex items-center gap-1.5 @max-[560px]:hidden">
           {dev.map((d) => (
             <button key={d.id} className="icon-btn" data-active={preview.device === d.id} aria-pressed={preview.device === d.id} title={d.label} aria-label={d.label} onClick={() => onDevice(d.id)}>
@@ -191,11 +191,10 @@ function PreviewIdle() {
   )
 }
 
-export default function PreviewPane({ active }: { active: boolean }) {
+export default function PreviewPane({ active, mode }: { active: boolean; mode: 'studio' | 'agent' }) {
   const host = useRef<HTMLDivElement>(null)
   const preview = useStore((s) => s.preview)
   const tab = useStore((s) => s.tab)
-  const mode = useStore((s) => s.mode)
   const overlayOpen = useOverlayOpen()
   const webVisible = active && tab === 'preview' && !overlayOpen && mode !== 'agent'
 

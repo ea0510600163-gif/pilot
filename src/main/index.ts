@@ -273,8 +273,10 @@ app.whenReady().then(() => {
   } catch (e) { log.warn('تعذّر قراءة لغة الواجهة', String(e)) }
   floatingHud.warm()
   setActivitySink((event) => floatingHud.onAgentEvent(event))
-  if (app.isPackaged) app.setAsDefaultProtocolClient('nt-studio')
-  else app.setAsDefaultProtocolClient('nt-studio', process.execPath, [app.getAppPath()])
+  if (!testUserData) {
+    if (app.isPackaged) app.setAsDefaultProtocolClient('nt-studio')
+    else app.setAsDefaultProtocolClient('nt-studio', process.execPath, [app.getAppPath()])
+  }
   createWindow()
   const initialLink = deepLinkIn(process.argv)
   if (initialLink) void handleAccountLink(initialLink)

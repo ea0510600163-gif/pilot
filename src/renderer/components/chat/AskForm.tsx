@@ -1,3 +1,4 @@
+import { rememberVoice, VoiceSample } from '../stage/VoiceStudio'
 import { Check, Plus, Send } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { AskQuestion, ChatItem } from '@shared/types'
@@ -54,7 +55,13 @@ export default function AskForm({ item }: { item: AskItem }) {
     setBusy(true)
     const answers = questions.map((q) => ({ id: q.id, choices: draftOf(q.id).choices, note: draftOf(q.id).note }))
     try {
+      const {project,sessionId}=useStore.getState()
+      const key=project?.id??sessionId
       await answer(item.id, askAnswerPayload(answers))
+      for(const q of questions){
+        const id=q.options?.find(o=>draftOf(q.id).choices.includes(o.label))?.voiceId
+        if(id&&key)rememberVoice(key,id)
+      }
     } finally {
       setBusy(false)
     }
@@ -114,8 +121,8 @@ export default function AskForm({ item }: { item: AskItem }) {
                         {q.options.map((o) => {
                           const on = d.choices.includes(o.label)
                           return (
+                            <div key={o.label} className={o.voiceId?'voice-option':'ask-option-wrapper'} data-picked={on}>
                             <button
-                              key={o.label}
                               type="button"
                               role={q.multi ? 'checkbox' : 'radio'}
                               aria-checked={on}
@@ -129,6 +136,8 @@ export default function AskForm({ item }: { item: AskItem }) {
                                 {o.description && <span className="ask-opt-desc">{o.description}</span>}
                               </span>
                             </button>
+                            {o.voiceId && <VoiceSample id={o.voiceId}/>}
+                            </div>
                           )
                         })}
                       </div>

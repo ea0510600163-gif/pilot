@@ -208,9 +208,9 @@ export default function SubscriptionTab() {
           </div>
         </details>}
         <div className="flex flex-wrap gap-2 mt-4">
-          <button className="btn btn-brass" disabled={busy} onClick={() => void refresh(true)}><RefreshCw size={14} className={busy ? 'spin' : undefined} /> {L(lang, 'تحديث', 'Refresh')}</button>
+          <button className="btn btn-brass" disabled={busy} data-tour="settings-billing" onClick={() => void refresh(true)}><RefreshCw size={14} className={busy ? 'spin' : undefined} /> {L(lang, 'تحديث', 'Refresh')}</button>
           <button className="btn" disabled={busy} onClick={() => { setBusy(true); void window.nt.account.openCheckout(null).catch(() => setError(true)).finally(() => setBusy(false)) }}><ExternalLink size={14} /> {L(lang, 'عرض الباقات', 'View plans')}</button>
-          <button className="btn" disabled={busy} onClick={() => void signOut()}>{L(lang, 'تسجيل الخروج', 'Sign out')}</button>
+          <button className="btn" disabled={busy} data-tour="settings-account-actions" onClick={() => void signOut()}>{L(lang, 'تسجيل الخروج', 'Sign out')}</button>
         </div>
         {account?.authenticated && <div className="mt-6 border-t border-hair pt-4">
           <p className="set-hint">{L(lang, 'أوقف التجديد أولًا من رابط إدارة الاشتراك في إيصال Gumroad. حذف الحساب يمحو المحادثات السحابية والرصيد وبيانات الاستخدام نهائيًا ولا يلغي الفوترة لدى Gumroad.', 'Cancel renewal first using the subscription link in your Gumroad receipt. Deletion permanently erases cloud chats, credits and usage data. Gumroad billing is managed separately.')}</p>

@@ -1,6 +1,6 @@
-import { refreshInstaller } from './config.js?v=109'
-import { siteLanguage } from './site-language.js?v=6'
-import './effects.js?v=2'
+import { refreshInstaller } from './config.js?v=121'
+import { siteLanguage } from './site-language.js?v=121'
+import './effects.js?v=121'
 
 siteLanguage({
   title: ['تحميل Pilot لنظام Windows — وكيل ذكاء اصطناعي لسطح المكتب', 'Download Pilot for Windows — Desktop AI Agent'],

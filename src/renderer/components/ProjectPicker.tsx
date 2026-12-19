@@ -62,6 +62,7 @@ export default function ProjectPicker() {
       <button
         type="button"
         className="composer-dock-btn"
+        data-tour="project-picker"
         disabled={running}
         aria-haspopup="menu"
         aria-expanded={open}

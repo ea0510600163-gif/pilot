@@ -1,13 +1,17 @@
-import { ArrowDown, Layers3, MessageSquarePlus, PanelLeftOpen, PanelRightOpen } from 'lucide-react'
+import { ArrowDown, MessageSquarePlus, PanelLeftOpen, PanelRightOpen } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { groupHistory, type History } from '@/lib/groups'
 import { useStore } from '@/lib/store'
 import Composer from '@/components/chat/Composer'
 import StartComposer from '@/components/chat/StartComposer'
+import ModelPicker from '@/components/ModelPicker'
+import PermissionPicker from '@/components/PermissionPicker'
 import { MessageItem, PendingAgent, TurnBlock } from '@/components/chat/items'
 import { L, useLang } from '@/lib/i18n'
 import type { WorkspaceLayout } from '@/components/WorkspaceRail'
+import computerHeroUrl from '@/assets/computer-control-hero.png'
 import logoHeroUrl from '@/assets/logo-hero.png'
+import logoUrl from '@/assets/logo.png'
 
 const WINDOW_BLOCKS = 40
 
@@ -122,10 +126,11 @@ export default function Chat({ railOpen, onRail, layout, onLayout, onOpenStage }
   }, [])
 
   const heroEmpty = items.length === 0 && layout === 'chat'
+  const computerMode = mode === 'agent'
 
   return (
-    <section className={heroEmpty ? 'chat-workspace chat-workspace--empty' : 'chat-workspace'} data-skill={skillMark}>
-      {(!railOpen || onOpenStage) && <header className="chat-header">
+    <section className={heroEmpty ? 'chat-workspace chat-workspace--empty' : 'chat-workspace'} data-mode={mode} data-skill={skillMark}>
+      {(!railOpen || onOpenStage || layout === 'split') && <header className="chat-header">
         {!railOpen && <>
           <button
             type="button"
@@ -147,6 +152,10 @@ export default function Chat({ railOpen, onRail, layout, onLayout, onOpenStage }
             <MessageSquarePlus size={14} />
           </button>
         </>}
+        {layout === 'split' && <div className="ms-auto flex min-w-0 items-center gap-2">
+          <PermissionPicker compact dropUp={false} />
+          <ModelPicker />
+        </div>}
         {onOpenStage && <button
           type="button"
           className="icon-btn ms-auto"
@@ -181,7 +190,8 @@ export default function Chat({ railOpen, onRail, layout, onLayout, onOpenStage }
             toBottom()
           }
         }}
-        className="chat-scroll grid-bg"
+        data-tour={!heroEmpty ? "conversation-actions" : undefined}
+        className={computerMode && heroEmpty ? 'chat-scroll' : 'chat-scroll grid-bg'}
       >
         {items.length > 0 && (
           <div ref={thread} className="thread mt-2" role="log" aria-label={L(lang, 'رسائل المحادثة', 'Conversation messages')} aria-live="off">
@@ -207,16 +217,19 @@ export default function Chat({ railOpen, onRail, layout, onLayout, onOpenStage }
         )}
         {items.length === 0 && heroEmpty && (
           <div className="chat-empty">
-            <div className="chat-empty-hero">
-              <img src={logoHeroUrl} width={64} height={64} className="chat-empty-logo" alt="" draggable={false} />
-              <h1 className="chat-empty-title">{mode === 'agent' ? L(lang, 'ماذا تريد أن تنجز على جهازك؟', 'What should Pilot do on your PC?') : L(lang, 'اكتب فكرتك، ودع Pilot يبنيها.', 'Describe it. Pilot builds it.')}</h1>
+            <div key={mode} className="chat-empty-hero chat-intro">
+              {computerMode ? <div className="computer-intro-mark" aria-hidden="true">
+                <img src={computerHeroUrl} className="computer-intro-art" width={450} height={150} alt="" draggable={false} />
+              </div> : <img src={logoHeroUrl} width={64} height={64} className="chat-empty-logo" data-tour="welcome-hero" alt="" draggable={false} />}
+              {computerMode && <span className="computer-intro-label">{L(lang, 'التحكم بالكمبيوتر', 'Computer control')}</span>}
+              <h1 className="chat-empty-title">{computerMode ? L(lang, 'ماذا تريد أن تنجز على جهازك؟', 'What should Pilot do on your PC?') : L(lang, 'اكتب فكرتك، ودع Pilot يبنيها.', 'Describe it. Pilot builds it.')}</h1>
             </div>
           </div>
         )}
         {items.length === 0 && !heroEmpty && (
           <div className="chat-empty" role="status" aria-label={L(lang, 'محادثة فارغة', 'Empty conversation')}>
-            <div className="chat-empty-hero chat-intro">
-              <div className="chat-empty-mark ai-ring" aria-hidden><Layers3 size={26} strokeWidth={1.2} /></div>
+            <div key={mode} className="chat-empty-hero chat-intro">
+              <div className="chat-empty-mark ai-ring" aria-hidden><img src={logoUrl} width={36} height={36} alt="" draggable={false} /></div>
               <h2 className="font-display t-xl font-bold">
                 {mode === 'agent' ? L(lang, 'ماذا تريد أن تنجز على جهازك؟', 'What would you like to do on your PC?') : L(lang, 'ماذا تريد أن تبني اليوم؟', 'What would you like to build today?')}
               </h2>

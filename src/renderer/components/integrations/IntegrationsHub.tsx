@@ -617,11 +617,12 @@ export default function IntegrationsHub() {
         <div className="set-toolbar">
           <div className="history-search">
             <Search size={14} aria-hidden />
-            <input type="search" value={query} placeholder={L(lang, 'ابحث عن موصل…', 'Search connectors…')} aria-label={L(lang, 'بحث في الموصلات', 'Search connectors')} onChange={(e) => setQuery(e.target.value)} />
+            <input data-tour="settings-connectors" type="search" value={query} placeholder={L(lang, 'ابحث عن موصل…', 'Search connectors…')} aria-label={L(lang, 'بحث في الموصلات', 'Search connectors')} onChange={(e) => setQuery(e.target.value)} />
           </div>
           <button
             type="button"
             className="btn btn-brass"
+            data-tour="settings-mcp"
             onClick={() => setAdding(true)}
           >
             <Plus size={15} /> {L(lang, 'موصل مخصص', 'Custom connector')}

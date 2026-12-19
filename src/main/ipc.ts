@@ -32,13 +32,15 @@ import { writeAppConfigFile } from './tools/app'
 import { readSceneFile, writeSceneFile } from './tools/game'
 import { generateImage, quoteImage, readCollectionFile } from './tools/image'
 import { writeSiteTokensFile } from './tools/site'
-import { assetUrlFor, failExportJob, finishExportJob, montageOutAbs, requestTimelineRender, resolveTimelineFrame, writeExportFrames, writeTimelineFile } from './tools/montage'
+import { quoteVoice, generateVoice, voiceLibrary } from './tools/voice'
+import { validateVoice, type VoiceInput } from '../../supabase/functions/_shared/voices'
+import { importMedia, mediaExtensions, assetUrlFor, failExportJob, finishExportJob, montageOutAbs, requestTimelineRender, resolveTimelineFrame, writeExportFrames, writeTimelineFile } from './tools/montage'
 import { answerApproval } from './tools/permission'
 import { skillsDir } from './tools/skills'
 import { errMsg, underDir } from './util/index'
 import { installedBrowserIds } from './util/openExternal'
 import { log } from './logger'
-import { SKIP_DIRS, deleteProject, getProject, importProject, listProjects, listRemovedProjects, purgeProject, restoreProject, restoreToCheckpoint, setProjectPinned, undoLast } from './workspace/projects'
+import { createProject, SKIP_DIRS, deleteProject, getProject, importProject, listProjects, listRemovedProjects, purgeProject, restoreProject, restoreToCheckpoint, setProjectPinned, undoLast } from './workspace/projects'
 import { getWindow, send } from './bus'
 
 const IPC_TEXT_CAP = 2_000_000
@@ -543,6 +545,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
   })
   h('window:close', () => own()?.minimize())
   h('window:isMaximized', () => !!own()?.isMaximized())
+  h('window:setTourActive', (_e, active: unknown) => floatingHud.setTourActive(active === true))
 
   h('app:updateState', () => updates.updateState())
   h('app:applyUpdate', () => updates.applyUpdate())
@@ -674,6 +677,37 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
   })
   const renderedOutBySession = new Map<string, string>()
   const chosenOutBySession = new Map<string, string>()
+  h('voice:quote',(_e,input:VoiceInput)=>quoteVoice(validateVoice(input)))
+  h('voice:library',(_e,id:string)=>{
+    const project=sessionFor(id).project
+    return project?voiceLibrary(project.dir):[]
+  })
+  h('voice:generate',async (_e,id:string,input:VoiceInput,quote:string)=>{
+    const session=sessionFor(id)
+    const request=validateVoice(input)
+    if (!session.project) {
+      const {project}=await createProject({name:'Pilot Voice',slug:'voice',description:tr('تعليق صوتي','Voiceover'),stack:'FFmpeg'})
+      attachProject(session,project.id)
+      send('agent:event',{t:'project_bound',sessionId:id,project})
+    }
+    return generateVoice(session.project!.dir,request,quote)
+  })
+  h('montage:import', async (_e,id:string) => {
+    const s = sessionFor(id)
+    const picked = await dialog.showOpenDialog(getWindow()!,{
+      properties:['openFile','multiSelections'],
+      filters:[{name:tr('وسائط المشروع','Project media'),extensions:mediaExtensions}]
+    })
+    if (picked.canceled) return null
+    if (!s.project) {
+      const {project} = await createProject({name:basename(picked.filePaths[0]),slug:'montage',description:tr('مشروع مونتاج','Video edit'),stack:'FFmpeg'})
+      attachProject(s,project.id)
+      send('agent:event',{t:'project_bound',sessionId:id,project})
+    }
+    const result = await importMedia(s.project!.dir,picked.filePaths)
+    send('fs:changed',Date.now())
+    return result
+  })
   h('montage:chooseOut', async (_e, id: string) => {
     const s = sessionFor(id)
     const dir = s.project?.dir ?? getSettings().workspaceRoot
@@ -852,8 +886,7 @@ export function registerIpc(updates: Pick<import('@shared/ipc').NtApi['app'], 'u
     const abs = isAbsolute(rel) ? resolve(rel) : join(dir, rel)
     if (!underDir(dir, abs)) return null
     const ext = extname(abs).toLowerCase()
-    const allowed = ['.mp4', '.webm', '.mov', '.mkv', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp3', '.wav', '.m4a', '.aac', '.opus', '.glb', '.gltf']
-    if (!allowed.includes(ext)) return null
+    if (!mediaExtensions.includes(ext.slice(1)) && !['.glb','.gltf'].includes(ext)) return null
     try {
       if (!(await statAsync(abs)).isFile()) return null
     } catch {

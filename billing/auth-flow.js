@@ -1,4 +1,4 @@
-import { SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=109'
+import { SUPABASE_URL, PUBLISHABLE_KEY } from './config.js?v=121'
 
 export const CODE = /^[A-Za-z0-9_-]{16,256}$/
 export const TOKEN = /^[A-Za-z0-9._~-]{20,8192}$/

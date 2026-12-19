@@ -1,5 +1,5 @@
 import { homedir } from 'os'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { isBrowserId } from '@shared/browsers'
 import {
   DEFAULT_COMMAND_TIMEOUT_SEC,
@@ -13,11 +13,15 @@ import {
 } from '@shared/types'
 
 function defaultWorkspaceRoot(): string {
+  const testUserData = process.env.NT_STUDIO_TEST_USER_DATA?.trim()
+  if (testUserData) return resolve(testUserData, 'workspace')
   return join(homedir(), 'nt')
 }
 
 export const DEFAULT_SETTINGS = (): Settings => ({
   language: 'ar',
+  languageOnboardingComplete: false,
+  welcomeTourPending: false,
   workspaceRoot: defaultWorkspaceRoot(),
   maxSteps: DEFAULT_MAX_STEPS,
   commandTimeoutSec: DEFAULT_COMMAND_TIMEOUT_SEC,
@@ -71,6 +75,8 @@ export function normalizeSettings(s: Settings): Settings {
   }
   return {
     language: src.language === 'en' ? 'en' : 'ar',
+    languageOnboardingComplete: src.languageOnboardingComplete === true,
+    welcomeTourPending: src.welcomeTourPending === true,
     workspaceRoot: text(src.workspaceRoot, d.workspaceRoot, 4096) || d.workspaceRoot,
     maxSteps: Math.floor(bounded(src.maxSteps, d.maxSteps, 1, 100_000)),
     commandTimeoutSec: Math.floor(bounded(src.commandTimeoutSec, d.commandTimeoutSec, 1, 86_400)),

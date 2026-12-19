@@ -5,7 +5,7 @@ import type { Tool, ToolContext, ToolResult } from '../tools/types'
 import { abortable, errMsg, isAbort } from '../util/index'
 
 const BROWSER_TOOLS = new Set(['computer', 'progress', 'browser_screenshot', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_console', 'browser_resize', 'browser_eval', 'browser_audit', 'preview_open', 'preview_reload', 'preview_close', 'visual_check', 'web_open', 'browser_nav', 'browser_upload'])
-const NO_TIMEOUT_TOOLS = new Set(['run_command', 'read_process_output', 'send_process_input', 'stop_process', 'list_processes', 'spawn_agent', 'send_message', 'ask_user', 'publish_site', 'exit_plan_mode', 'eval_workflow_snippet', 'wait_sessions'])
+const NO_TIMEOUT_TOOLS = new Set(['run_command', 'read_process_output', 'send_process_input', 'stop_process', 'list_processes', 'spawn_agent', 'send_message', 'ask_user', 'voice_select', 'publish_site', 'exit_plan_mode', 'eval_workflow_snippet', 'wait_sessions'])
 
 function waitedTimeoutMs(waitMs: number): number {
   return Math.min(Math.max(waitMs, 5_000), 300_000) + 45_000

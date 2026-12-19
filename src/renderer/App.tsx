@@ -1,6 +1,6 @@
 import AccountGate from './components/AccountGate'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { RotateCcw, TriangleAlert, X } from 'lucide-react'
+import { Check, LoaderCircle, RotateCcw, TriangleAlert, X } from 'lucide-react'
 import type { ApprovalRequest, Lang, RobotVoiceCue } from '@shared/types'
 import { speak, stopVoice, warmVoice } from '@/lib/robotVoice'
 import Chat from './components/Chat'
@@ -13,14 +13,16 @@ import ProviderForm from './components/ProviderForm'
 import Stage from './components/Stage'
 import { MontageExportHost } from './components/stage/MontagePane'
 
-import TopBar from './components/TopBar'
+import TopBar, { WindowControls } from './components/TopBar'
 import WorkspaceRail, { type WorkspaceLayout } from './components/WorkspaceRail'
+import WelcomeTour from './components/WelcomeTour'
 import { ThemeProvider } from './lib/theme'
 import { LangProvider } from './lib/i18n'
 import { useLang, L } from './lib/i18n'
 import { toolMeta } from './lib/toolMeta'
 import { useStore } from './lib/store'
 import { isEnglish } from './lib/lang'
+import { tourGuide, type TourGuideId } from './lib/welcomeTour'
 
 const W_MIN = 340
 const W_MAX = 680
@@ -71,6 +73,56 @@ function BootGate() {
   )
 }
 
+const APP_LANGUAGES = [{ id: 'ar', label: 'العربية' }, { id: 'en', label: 'English' }] as const
+
+function LanguageSetup() {
+  const { lang } = useLang()
+  const [selected, setSelected] = useState(lang)
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  const save = async () => {
+    if (saving) return
+    setSaving(true)
+    setFailed(false)
+    try {
+      await useStore.getState().setSettings({ language: selected, languageOnboardingComplete: true, welcomeTourPending: true })
+    } catch {
+      setFailed(true)
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="gate-screen flex h-full flex-col">
+      <header className="drag flex h-[46px] shrink-0 justify-end px-2"><WindowControls /></header>
+      <main className="flex flex-1 flex-col items-center justify-center p-6">
+        <form className="card language-setup" lang={selected} dir={selected === 'ar' ? 'rtl' : 'ltr'} onSubmit={(event) => {
+          event.preventDefault()
+          void save()
+        }}>
+          <img src="./favicon.png" width={48} height={48} alt="" draggable={false} className="gate-mark mx-auto" />
+          <h1 id="language-setup-title" className="mt-4 text-center font-display t-2xl font-bold">{L(selected, 'اختر لغة التطبيق', 'Choose your app language')}</h1>
+          <fieldset className="mt-6 grid gap-2" aria-labelledby="language-setup-title" disabled={saving}>
+            {APP_LANGUAGES.map(({ id, label }) => (
+              <label key={id} className="language-option" data-selected={selected === id}>
+                <input className="sr-only" type="radio" name="app-language" value={id} checked={selected === id} onChange={() => setSelected(id)} />
+                <span lang={id} dir={id === 'ar' ? 'rtl' : 'ltr'}>{label}</span>
+                {selected === id && <Check size={16} aria-hidden="true" />}
+              </label>
+            ))}
+          </fieldset>
+          {failed && <p role="alert" className="mt-3 t-sm text-coral">{L(selected, 'تعذّر حفظ اللغة. حاول مرة أخرى.', 'Could not save your language. Try again.')}</p>}
+          <button type="submit" className="btn btn-brass mt-6 w-full justify-center" disabled={saving}>
+            {saving && <LoaderCircle size={15} className="spin" aria-hidden="true" />}
+            {L(selected, 'متابعة', 'Continue')}
+          </button>
+        </form>
+      </main>
+    </div>
+  )
+}
+
 function FirstRun({ onSaved }: { onSaved: () => void }) {
   const { lang } = useLang()
   return (
@@ -92,6 +144,8 @@ function FirstRun({ onSaved }: { onSaved: () => void }) {
 
 function AppContent() {
   const ready = useStore((s) => s.ready)
+  const languageOnboardingComplete = useStore((s) => s.settings?.languageOnboardingComplete)
+  const welcomeTourPending = useStore((s) => s.settings?.welcomeTourPending)
   const providers = useStore((s) => s.providers)
   const overlay = useStore((s) => s.overlay)
   const toast = useStore((s) => s.toast)
@@ -101,6 +155,8 @@ function AppContent() {
   const running = useStore((s) => s.running)
   const { lang } = useLang()
   const [palette, setPalette] = useState(false)
+  const [tourRequested, setTourRequested] = useState<TourGuideId | null>(null)
+  const [tourDismissed, setTourDismissed] = useState(false)
   const [layout, setLayout] = useState<WorkspaceLayout>('chat')
   const [railOpen, setRailOpen] = useState(true)
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 720px)').matches)
@@ -108,11 +164,29 @@ function AppContent() {
   const drag = useRef(false)
   const wRef = useRef(chatW)
 
+  const introPending = !overlay && welcomeTourPending === true && !tourDismissed
+  const guideId = ready && languageOnboardingComplete !== false && providers.length > 0 && !running
+    ? tourRequested ?? (introPending ? 'welcome' : null)
+    : null
+  const guide = guideId ? tourGuide(guideId) : null
+  const route = guide?.route
+  const stageRoute = route && 'stage' in route ? route : undefined
+  const settingsRoute = route && 'settings' in route ? route.settings : undefined
+  const visibleOverlay = guide ? (settingsRoute ? 'settings' : route && 'projects' in route ? 'projects' : null) : overlay
+  const tourActive = guide !== null
+
   useEffect(() => useStore.getState().bind(), [])
+  useEffect(() => {
+    const update = (active: boolean) => {
+      void window.nt.window.setTourActive(active).catch((error: unknown) => console.warn('could not update tour visibility', error))
+    }
+    update(tourActive)
+    return () => { if (tourActive) update(false) }
+  }, [tourActive])
   useEffect(() => window.nt.on<RobotVoiceCue>('computer:voice', async (cue) => {
-    const playing = useStore.getState().settings?.robotVoice !== false && await speak(cue.event, cue.lang)
+    const playing = !tourActive && useStore.getState().settings?.robotVoice !== false && await speak(cue.event, cue.lang)
     if (cue.playbackId !== undefined) await window.nt.computer.voiceStarted(cue.playbackId, playing)
-  }), [])
+  }), [tourActive])
   const voiceEnabled = useStore(s => s.settings?.robotVoice !== false)
   useEffect(() => {
     if (voiceEnabled) warmVoice(lang)
@@ -161,10 +235,6 @@ function AppContent() {
     if (v) useStore.getState().setChatWidth(clampW(v))
   }, [])
   useEffect(() => { wRef.current = chatW }, [chatW])
-
-  useEffect(() => {
-    if (mode === 'agent' && layout === 'chat') setLayout('split')
-  }, [mode, layout])
 
   useEffect(() => {
     if (!stageRev) return
@@ -218,7 +288,7 @@ function AppContent() {
       const editable = !!el?.closest('input, textarea, select, [contenteditable="true"]')
       if (e.key === 'Escape') { setPalette(false); return }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.key === 'p' || e.key === 'P')) {
-        if (!useStore.getState().ready) return
+        if (!useStore.getState().ready || tourActive) return
         e.preventDefault()
         setPalette(true)
         return
@@ -227,7 +297,7 @@ function AppContent() {
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [])
+  }, [tourActive])
 
   const setWidth = (v: number) => {
     const w = clampW(v)
@@ -236,28 +306,39 @@ function AppContent() {
   }
 
   if (!ready) return <BootGate />
-  const stageHidden = layout === 'chat' || (compact && layout === 'split')
+  if (languageOnboardingComplete === false) return <LanguageSetup />
+  const visibleLayout = stageRoute ? 'stage' : tourActive ? 'chat' : layout
+  const stageHidden = visibleLayout === 'chat' || (compact && visibleLayout === 'split')
+  const replayTour = (id: TourGuideId) => {
+    setPalette(false)
+    setTourRequested(id)
+  }
+  const closeTour = () => {
+    setTourRequested(null)
+    if (guideId !== 'welcome') return
+    setTourDismissed(true)
+    if (welcomeTourPending) {
+      const store = useStore.getState()
+      void store.setSettings({ welcomeTourPending: false }).catch(() => store.notify(L(lang, 'تعذّر حفظ حالة الجولة.', 'Could not save the tour progress.'), 'error'))
+    }
+  }
   const switchMode = (m: typeof mode) => {
     void useStore.getState().setMode(m).then(() => {
-      if (m === 'agent' && layout === 'chat' && useStore.getState().mode === 'agent') setLayout('split')
+      if (mode !== m && m === 'agent' && useStore.getState().mode === m) setLayout('chat')
     }).catch(() => {})
-  }
-  const switchLayout = (l: WorkspaceLayout) => {
-    if (l === 'chat' && useStore.getState().mode === 'agent') { setLayout('split'); return }
-    setLayout(l)
   }
   return (
     <div className="studio-app">
-      <TopBar layout={layout} onLayout={switchLayout} mode={mode} onMode={switchMode} agentRunning={mode === 'agent' && running} />
+      <TopBar layout={visibleLayout} onLayout={setLayout} mode={mode} onMode={switchMode} agentRunning={mode === 'agent' && running} />
       {providers.length === 0 ? (
         <FirstRun onSaved={() => useStore.getState().openSettingsTab('providers')} />
       ) : (
         <main className="studio-main">
-          {railOpen && <WorkspaceRail onLayout={setLayout} onCollapse={() => setRailOpen(false)} />}
-          <div ref={workspace} className="workspace-panels" data-mode={mode} data-layout={layout}>
-            <div style={{ width: chatW }} className="chat-column" hidden={layout === 'stage'}><Chat railOpen={railOpen} onRail={() => setRailOpen(true)} layout={layout} onLayout={setLayout} onOpenStage={layout === 'chat' ? () => setLayout('split') : undefined} /></div>
+          {(railOpen || tourActive) && <WorkspaceRail onLayout={setLayout} onCollapse={() => setRailOpen(false)} />}
+          <div ref={workspace} className="workspace-panels" data-mode={mode} data-layout={visibleLayout}>
+            <div style={{ width: chatW }} className="chat-column" hidden={visibleLayout === 'stage'}><Chat railOpen={railOpen || tourActive} onRail={() => setRailOpen(true)} layout={visibleLayout} onLayout={setLayout} onOpenStage={stageHidden ? () => setLayout(compact ? 'stage' : 'split') : undefined} /></div>
             <div
-              hidden={layout !== 'split' || compact}
+              hidden={visibleLayout !== 'split' || compact}
               role="separator"
               aria-orientation="vertical"
               aria-label={L(lang, 'تغيير عرض لوحة المحادثة', 'Resize chat panel')}
@@ -280,12 +361,13 @@ function AppContent() {
               }}
               className="workspace-divider"
             />
-            <div className="stage-column" hidden={stageHidden}><Stage active={!stageHidden} onClose={mode === 'agent' || compact ? undefined : () => switchLayout('chat')} /></div>
+            <div className="stage-column" hidden={stageHidden}><Stage active={!stageHidden && !tourActive} tour={stageRoute} onClose={() => setLayout('chat')} /></div>
           </div>
         </main>
       )}
-      {overlay === 'projects' && <ProjectsDrawer />}
-      {overlay === 'settings' && <SettingsModal />}
+      {visibleOverlay === 'projects' && <ProjectsDrawer />}
+      {visibleOverlay === 'settings' && <SettingsModal key={settingsRoute ?? 'settings'} onReplayTour={replayTour} tourTab={settingsRoute} />}
+      {guide && <WelcomeTour key={guideId} guide={guide} onClose={closeTour} voiceEnabled={voiceEnabled} />}
       <ConfirmDialogHost />
       <MontageExportHost />
       <IntegrationApprovalHost />
